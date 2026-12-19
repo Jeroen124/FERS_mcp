@@ -1,0 +1,390 @@
+// src/lib/unityCheckAuthoring.ts
+// ─────────────────────────────────────────────────────────────────────────────
+// Authoring support for unity (code) checks — approaches A + C for the MCP tools.
+// (The sibling `unityChecks.ts` handles the RESULTS side; this is the INPUT side.)
+//
+// The unity-check schema is owned by the Rust solver and generated into
+// `src/types/openapi.json` (and the typed models in `src/types/models/`). This
+// module does NOT redefine that shape; it (C) serves the canonical schema
+// straight from openapi.json, and (A) validates a caller-authored check with the
+// GENERATED `instanceOfUnityCheckDefinition` guard before appending it to a
+// model. Zero hand-maintained duplication of the contract.
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { miss, type Miss } from "~/lib/mcp-core/miss";
+import openapiRaw from "~/types/openapi.json";
+import { instanceOfUnityCheckDefinition } from "~/types/models/UnityCheckDefinition";
+
+type SchemaMap = Record<string, unknown>;
+const ALL_SCHEMAS: SchemaMap =
+  (openapiRaw as unknown as { components?: { schemas?: SchemaMap } }).components
+    ?.schemas ?? {};
+
+const ROOT = "UnityCheckDefinition";
+
+function refName(ref: string): string | null {
+  const m = /^#\/components\/schemas\/([A-Za-z0-9_]+)$/.exec(ref);
+  return m ? m[1] : null;
+}
+
+function collectRefs(node: unknown, out: Set<string>): void {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    node.forEach((n) => collectRefs(n, out));
+    return;
+  }
+  for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+    if (k === "$ref" && typeof v === "string") {
+      const n = refName(v);
+      if (n) out.add(n);
+    } else {
+      collectRefs(v, out);
+    }
+  }
+}
+
+/** Transitive closure of every schema reachable from `root` via `$ref`. */
+function schemaClosure(root: string): SchemaMap {
+  const seen = new Set<string>();
+  const queue = [root];
+  while (queue.length) {
+    const name = queue.pop() as string;
+    if (seen.has(name) || !(name in ALL_SCHEMAS)) continue;
+    seen.add(name);
+    const refs = new Set<string>();
+    collectRefs(ALL_SCHEMAS[name], refs);
+    refs.forEach((r) => {
+      if (!seen.has(r)) queue.push(r);
+    });
+  }
+  const out: SchemaMap = {};
+  for (const n of [...seen].sort()) out[n] = ALL_SCHEMAS[n];
+  return out;
+}
+
+/**
+ * A solver-validated Generic check: EN 1993-1-1 elastic bending stress on
+ * every member. Works on any model whose members carry a section (Iz, H) and
+ * a material (Fy), e.g. create_beam output.
+ *
+ * Bending about the strong axis is local z in FERS: Mz with Iz. Until
+ * 2026-12-13 this read My with Iy, which is zero on a beam under gravity, so
+ * the example came back Green at utilization 0.
+ */
+export const UNITY_CHECK_EXAMPLE = {
+  id: "ec3_bending_stress",
+  name: "EN 1993-1-1 elastic bending stress",
+  description: "sigma_Ed = M_Ed * (H/2) / I_z  vs  f_y",
+  applies_to: { type: "AllMembers" },
+  limit_state: null,
+  thresholds: [0.7, 0.9, 1],
+  spec: {
+    Generic: {
+      demand: "M_Ed * c / I_z",
+      capacity: "f_y",
+      variables: [
+        {
+          name: "M_Ed",
+          source: { Quantity: { MemberForce: { component: "Mz" } } },
+        },
+        { name: "I_z", source: { Quantity: { Section: { property: "Iz" } } } },
+        { name: "H", source: { Quantity: { Section: { property: "H" } } } },
+        { name: "c", source: { Expression: "H / 2" } },
+        { name: "f_y", source: { Quantity: { Material: { property: "Fy" } } } },
+      ],
+    },
+  },
+  report_template:
+    "<h3>EN 1993-1-1 &sect;6.2.1(5) &mdash; elastic bending stress</h3><p>sigma_Ed = M_Ed*c/I_z = {{= M_Ed * c / I_z}}; utilisation = {{= M_Ed * c / I_z / f_y}}.</p>",
+} as const;
+
+let cachedSchema: {
+  root: string;
+  note: string;
+  schemas: SchemaMap;
+  example: typeof UNITY_CHECK_EXAMPLE;
+} | null = null;
+
+/**
+ * (C) The canonical unity-check authoring schema — `UnityCheckDefinition` plus
+ * every schema it transitively references — read straight from the generated
+ * openapi.json, so it never drifts from the solver. Plus a worked example.
+ */
+export function getUnityCheckSchema() {
+  if (!cachedSchema) {
+    cachedSchema = {
+      root: ROOT,
+      note: 'Author a UnityCheckDefinition against schemas.UnityCheckDefinition (and its referenced schemas), then pass it to add_unity_check. spec is an externally-tagged union: {"Generic": {...}} or {"Ec3Steel": {...}}. applies_to is internally tagged, e.g. {"type":"AllMembers"}.',
+      schemas: schemaClosure(ROOT),
+      example: UNITY_CHECK_EXAMPLE,
+    };
+  }
+  return cachedSchema;
+}
+
+// ─── (C, generalized) Schema discovery for the WHOLE input contract ──────────
+//
+// `schemaClosure` above was always generic; only `ROOT` was pinned. Exposing it
+// for any root turns the solver's 141-schema OpenAPI — the single source of
+// truth for what the engine accepts — into something an agent can read, instead
+// of guessing field names against a solver that silently ignores unknown keys.
+
+/**
+ * Curated entry points, because the full `FERS` closure is 141 schemas / ~118 KB
+ * and nobody should page that into a context window to find `num_modes`. Each of
+ * these is small and self-contained (Modal and Buckling are under 2 KB).
+ */
+const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
+  {
+    root: "FERS",
+    topic: "document",
+    what: "The whole input document: settings + model + analysis. Large (141 schemas) — prefer a narrower root.",
+  },
+  {
+    root: "Settings",
+    topic: "document",
+    what: "Units and project info. `unit_settings` selects the unit system for every number in the model.",
+  },
+  {
+    root: "Model",
+    topic: "geometry",
+    what: "Nodes, members, member sets, materials, sections, supports, hinges, plates.",
+  },
+  {
+    root: "Node",
+    topic: "geometry",
+    what: "A point: id, X, Y, Z, optional nodal_support reference.",
+  },
+  {
+    root: "Member",
+    topic: "geometry",
+    what: "A 1-D element: end nodes, section, member_type (Normal/Truss/Tension/Compression/Rigid/Cable), releases, offsets, rotation_angle (DEGREES).",
+  },
+  {
+    root: "MemberSet",
+    topic: "geometry",
+    what: "A design group of members: buckling restraints, buckling/LTB lengths, effective-length factors, and an optional scissor_hinge (with scissor_hinge_nodes) that lets the set turn or slide on what it crosses.",
+  },
+  {
+    root: "Section",
+    topic: "geometry",
+    what: "Cross-section properties. Named sections must carry wel/wpl/i_w or EC3 checks silently degrade — see list_library.",
+  },
+  {
+    root: "Material",
+    topic: "geometry",
+    what: "Isotropic material: e_mod, g_mod, density, yield_stress (SI).",
+  },
+  {
+    root: "NodalSupport",
+    topic: "geometry",
+    what: "Per-DOF support conditions: Fixed, Free, Spring (with stiffness), PositiveOnly / NegativeOnly (one-way / lift-off).",
+  },
+  {
+    root: "MemberHinge",
+    topic: "geometry",
+    what: "End releases and rotational/translational springs. NOTE: null = rigid, 0.0 = fully released — they are NOT the same. rotation_axes takes the rotational releases about Global or User axes instead of the member's own.",
+  },
+  {
+    root: "ScissorHinge",
+    topic: "geometry",
+    what: "A continuous beam that turns or slides on the members it crosses (engine 0.2.68): releases about global or User axes, put on a MemberSet. Same tristate: null = held, 0.0 = free, > 0 = spring. See set_scissor_hinge.",
+  },
+  {
+    root: "PlateSurface",
+    topic: "geometry",
+    what: "A meshed plate/shell surface: boundary nodes, thickness, openings, mesh settings, theory and behavior.",
+  },
+  {
+    root: "LoadCase",
+    topic: "loads",
+    what: "One load case and every load kind it can hold: nodal, moments, distributed (incl. partial and trapezoidal), member point loads, surface loads, plate pressures.",
+  },
+  {
+    root: "LoadCombination",
+    topic: "loads",
+    what: "Factored combination of load cases, with situation and limit_state (ULS/SLS/...). Unity checks envelope over COMBINATIONS, not cases.",
+  },
+  {
+    root: "ImperfectionCase",
+    topic: "loads",
+    what: "Geometric imperfections: sway and translation, bound to load combinations.",
+  },
+  {
+    root: "AnalysisOptions",
+    topic: "analysis",
+    what: "Solver controls: order (Linear/Nonlinear), P-Delta, self-weight, dimensionality, tolerances, result_filter.",
+  },
+  {
+    root: "ModalAnalysisSettings",
+    topic: "analysis",
+    what: "Natural-frequency analysis: num_modes, mass_formulation, stiffness_reference, include_geometric_stiffness. Put it at analysis.modal.",
+  },
+  {
+    root: "BucklingAnalysisSettings",
+    topic: "analysis",
+    what: "Linear buckling (alpha_cr): num_modes, reference/references, all_combinations, member_effective_lengths. Put it at analysis.buckling.",
+  },
+  {
+    root: "SeismicAnalysisSettings",
+    topic: "analysis",
+    what: "EN 1998-1 response spectrum / lateral force: method, spectra per direction, modal and directional combination, mass sources. Put it at analysis.seismic.",
+  },
+  {
+    root: "UnityCheckDefinition",
+    topic: "checks",
+    what: "Code checks (EC3 steel or a Generic formula). Prefer get_check_schema, which adds a worked example.",
+  },
+];
+
+/** Conventions the JSON Schema cannot express but that an author will trip on. */
+const WIRE_NOTES = [
+  'Rust enums are EXTERNALLY TAGGED on the wire: a variant with data is {"VariantName": {...}}. e.g. EigenLoadRef is {"LoadCase": 1} or {"LoadCombination": 1}; CheckSpec is {"Generic": {...}} or {"Ec3Steel": {...}}.',
+  'Some unions are INTERNALLY tagged with a `type` field instead, e.g. applies_to: {"type":"AllMembers"}.',
+  "The engine does NOT reject unknown fields on analysis.* — a mistyped key is skipped and you get a default, with only a warning (ignored_input_fields) after the solve. Validate with validate_model before spending a solve.",
+  "Numbers are in the model's units (settings.unit_settings), SI base by default: metres, newtons, pascals, kg/m3.",
+];
+
+const closureCache = new Map<string, SchemaMap>();
+
+/** Every schema name the solver contract defines. */
+export function listSchemaNames(): string[] {
+  return Object.keys(ALL_SCHEMAS).sort();
+}
+
+/**
+ * The legal property names of one schema, or null if it declares none.
+ *
+ * This is the whitelist the analysis-authoring tools validate against. It
+ * matters more than it looks: the engine does NOT set
+ * `serde(deny_unknown_fields)` on the analysis structs, so it accepts a
+ * misspelled field, ignores it, and silently uses the default — an
+ * `options.nonlinear_methd` typo solves happily and quietly gives you
+ * corotational results. Refusing unknown keys here is the only place that
+ * mistake can be caught.
+ */
+export function schemaProperties(schemaName: string): Set<string> | null {
+  const schema = ALL_SCHEMAS[schemaName] as
+    | { properties?: Record<string, unknown> }
+    | undefined;
+  return schema?.properties ? new Set(Object.keys(schema.properties)) : null;
+}
+
+/** The curated index: what to ask for, and how big each answer is. */
+export function getSchemaIndex() {
+  return {
+    note: "Pick a root and call get_schema(root) for its full JSON Schema plus everything it references. Roots not listed here are also valid — see `all_roots`.",
+    conventions: WIRE_NOTES,
+    roots: SCHEMA_GUIDE.map((g) => ({
+      ...g,
+      schemas: Object.keys(schemaClosureCached(g.root)).length,
+    })),
+    all_roots: listSchemaNames(),
+  };
+}
+
+function schemaClosureCached(root: string): SchemaMap {
+  let c = closureCache.get(root);
+  if (!c) {
+    c = schemaClosure(root);
+    closureCache.set(root, c);
+  }
+  return c;
+}
+
+/**
+ * The JSON Schema for `root` plus every schema it transitively references, read
+ * straight from the generated openapi.json so it can never drift from the engine.
+ */
+export function getSchema(
+  root: string,
+):
+  | { ok: true; schema: unknown }
+  | { ok: false; error: string; misses: Miss[] } {
+  if (!(root in ALL_SCHEMAS)) {
+    const names = listSchemaNames();
+    let near = names.filter((n) =>
+      n.toLowerCase().includes(root.toLowerCase()),
+    );
+    // "NodalForce" contains no name; its first word finds NodalLoad.
+    const head = /^[A-Za-z][a-z]+/.exec(root)?.[0]?.toLowerCase();
+    if (!near.length && head && head.length > 2) {
+      near = names.filter((n) => n.toLowerCase().startsWith(head));
+    }
+    return {
+      ok: false,
+      error:
+        `Unknown schema "${root}".` +
+        (near.length
+          ? ` Did you mean: ${near.slice(0, 8).join(", ")}?`
+          : " Call get_schema with no arguments for the index of common roots."),
+      misses: [miss("schema", root)],
+    };
+  }
+  const schemas = schemaClosureCached(root);
+  return {
+    ok: true,
+    schema: {
+      root,
+      conventions: WIRE_NOTES,
+      where: SCHEMA_GUIDE.find((g) => g.root === root)?.what ?? null,
+      schemas,
+    },
+  };
+}
+
+function msg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * (A) Validate a caller-authored check with the GENERATED guard and append it to
+ * the model's `analysis.unity_checks`. Deeper validation (variable sources,
+ * expressions) is delegated to the solver on run_unity_checks — the ultimate
+ * single source of truth.
+ */
+export function addUnityCheckToModel(
+  modelJson: string,
+  checkJson: string,
+): { ok: true; model: Record<string, unknown> } | { ok: false; error: string } {
+  let model: unknown;
+  let check: unknown;
+  try {
+    model = JSON.parse(modelJson);
+  } catch (e) {
+    return { ok: false, error: `model is not valid JSON: ${msg(e)}` };
+  }
+  try {
+    check = JSON.parse(checkJson);
+  } catch (e) {
+    return { ok: false, error: `check is not valid JSON: ${msg(e)}` };
+  }
+
+  if (
+    typeof check !== "object" ||
+    check === null ||
+    Array.isArray(check) ||
+    !instanceOfUnityCheckDefinition(check)
+  ) {
+    return {
+      ok: false,
+      error:
+        "check is not a valid UnityCheckDefinition (requires id, name, applies_to, spec). Call get_check_schema for the schema and a worked example.",
+    };
+  }
+  if (typeof model !== "object" || model === null || Array.isArray(model)) {
+    return { ok: false, error: "model must be a JSON object." };
+  }
+
+  const m = model as Record<string, unknown>;
+  const analysis =
+    typeof m.analysis === "object" && m.analysis !== null
+      ? (m.analysis as Record<string, unknown>)
+      : (m.analysis = {} as Record<string, unknown>);
+  const checks = Array.isArray(analysis.unity_checks)
+    ? (analysis.unity_checks as unknown[])
+    : (analysis.unity_checks = [] as unknown[]);
+  checks.push(check);
+
+  return { ok: true, model: m };
+}

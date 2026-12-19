@@ -1,0 +1,460 @@
+// src/lib/resultVerdict.ts
+//
+// May the numbers of a solve be reported? One rule for every reader of a
+// solve: the connector's answers, the share card, the Studio assistant.
+//
+// It follows the `fers` command's exit codes (FERS_core cli.py: 4 do not use,
+// 6 a check fails, 5 nothing decided), and differs in two places until the
+// command follows: a check that read nothing or reads zero is undecided here,
+// and a load case that fails alone does not stop a model with one-way parts.
+//
+// Pure, no imports: the share page and the in-chat card load this file.
+
+type Rec = Record<string, unknown>;
+
+export type VerdictCode =
+  | "mechanism"
+  | "solver_errors"
+  | "not_converged"
+  | "solve_failed"
+  | "input_not_used"
+  | "load_case_alone"
+  | "check_fails"
+  | "no_limit_state"
+  | "check_undecided";
+
+export interface VerdictReason {
+  code: VerdictCode;
+  message: string;
+  /** The load cases and combinations it is about. */
+  in?: string[];
+}
+
+export interface ResultVerdict {
+  /** false: no number of this solve may be reported. */
+  usable: boolean;
+  /** The code checks together. "none": the model has no check. */
+  checks: "pass" | "fail" | "undecided" | "none";
+  reasons: VerdictReason[];
+  next?: string;
+}
+
+export interface VerdictContext {
+  /** Names of the model's load combinations that carry no limit_state. */
+  combinationsWithoutLimitState?: string[];
+  /** The limit states its combinations do carry. */
+  combinationLimitStates?: string[];
+  /** A support or member works in one direction only (lift-off, tension-only). */
+  oneWay?: boolean;
+  /**
+   * Ids of the load cases that some combination takes with a factor other than
+   * 0. Ids, not names: the engine stores a repeated name as "W (2)", in array
+   * order, so a name can point at the other case.
+   */
+  combinedLoadCaseIds?: string[];
+  /** Analysis settings that never reached the engine (shareSolveJson.ts). */
+  inputNotUsed?: string[];
+}
+
+// Their results leave out part of what was asked for (cli.py _UNTRUSTWORTHY_WARNINGS).
+const UNTRUSTWORTHY_WARNINGS = new Set([
+  "self_weight_not_in_combinations",
+  "ignored_input_fields",
+]);
+
+const WHY_NOT_CONVERGED = new Set([
+  "second_order_residual_floor",
+  "active_set_frozen",
+  "support_secant_not_settled",
+]);
+
+// A set that has no equilibrium by itself. With one-way supports or members
+// that is no fault when it happens to a load case alone: uplift on a support
+// that only takes compression. Its combinations decide.
+const ALONE_CODES = new Set<VerdictCode>([
+  "mechanism",
+  "solve_failed",
+  "not_converged",
+]);
+
+const ONE_WAY_SUPPORT = new Set(["positiveonly", "negativeonly"]);
+const ONE_WAY_MEMBER = new Set([
+  "tension",
+  "tensiononly",
+  "compression",
+  "compressiononly",
+  "cable",
+]);
+
+const IN_MAX_LABELS = 8;
+
+const NOT_USABLE_NEXT =
+  "Report no number from this solve. Fix what `reasons` names and solve again. If the cause is the structure itself (it is unstable under that load), report that finding instead of numbers.";
+
+const rec = (x: unknown): Rec =>
+  x && typeof x === "object" && !Array.isArray(x) ? (x as Rec) : {};
+const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+// The engine reads enum values in any case and with or without separators.
+const flat = (x: unknown) =>
+  String(x ?? "")
+    .toLowerCase()
+    .replace(/[^a-z]/g, "");
+const capped = (labels: string[]) =>
+  labels.length > IN_MAX_LABELS
+    ? [
+        ...labels.slice(0, IN_MAX_LABELS),
+        `and ${labels.length - IN_MAX_LABELS} more`,
+      ]
+    : labels;
+
+// An old engine wrote a message as a bare string.
+const messageOf = (m: unknown): { code: string; message: string } =>
+  typeof m === "string"
+    ? { code: "", message: m }
+    : {
+        code: String(rec(m).code ?? ""),
+        message: String(rec(m).message ?? ""),
+      };
+
+/** What `resultVerdict` needs from the model that was solved: the parsed document, or its JSON. */
+export function verdictContextOf(model: unknown): VerdictContext {
+  let doc = model;
+  if (typeof model === "string") {
+    try {
+      doc = JSON.parse(model);
+    } catch {
+      return {};
+    }
+  }
+  const combinations = list(rec(rec(doc).analysis).load_combinations).map(rec);
+  const structure = rec(rec(doc).model);
+  const members = [
+    ...list(structure.members),
+    ...list(structure.member_sets).flatMap((set) => list(rec(set).members)),
+  ].map(rec);
+  const oneWay =
+    list(structure.nodal_supports).some((support) =>
+      Object.values(rec(support)).some((condition) =>
+        ONE_WAY_SUPPORT.has(flat(rec(condition).condition_type)),
+      ),
+    ) || members.some((m) => ONE_WAY_MEMBER.has(flat(m.member_type)));
+  const combinedLoadCaseIds = [
+    ...new Set(
+      combinations.flatMap((c) =>
+        list(c.load_case_factors)
+          .map(rec)
+          .filter((f) => f.load_case_id != null && Number(f.factor) !== 0)
+          .map((f) => String(f.load_case_id)),
+      ),
+    ),
+  ];
+  return {
+    combinedLoadCaseIds,
+    combinationsWithoutLimitState: combinations
+      .filter((c) => c.limit_state == null)
+      .map((c) => String(c.name ?? c.id ?? "?")),
+    combinationLimitStates: [
+      ...new Set(
+        combinations
+          .filter((c) => c.limit_state != null)
+          .map((c) => String(c.limit_state)),
+      ),
+    ],
+    oneWay,
+  };
+}
+
+/**
+ * Why one check does not pass; null when it does. `membersLeftOut: false`
+ * reads the check for the members it does cover.
+ */
+function checkReason(
+  raw: unknown,
+  context: VerdictContext,
+  membersLeftOut = true,
+): VerdictReason | null {
+  const c = rec(raw);
+  const gov = rec(c.governing);
+  const label = String(c.check_id ?? c.name ?? "check");
+  const util = c.max_utilization ?? gov.utilization;
+  const status = c.status ?? gov.status;
+  if ((typeof util === "number" && util > 1) || status === "Red") {
+    return {
+      code: "check_fails",
+      message:
+        typeof util === "number"
+          ? `${label}: utilization ${util.toFixed(3)}`
+          : `${label} is Red`,
+    };
+  }
+  const undecided = (message: string): VerdictReason => ({
+    code: "check_undecided",
+    message: `${label} ${message}`,
+  });
+  if (status === "Indeterminate") return undecided("is Indeterminate");
+  const unsolved = list(c.unsolved_combination_ids).length;
+  if (unsolved) {
+    return undecided(`left ${count(unsolved, "combination")} unsolved`);
+  }
+  const skipped = list(c.per_entity)
+    .map(rec)
+    .filter((e) => e.status === "NotChecked");
+  // The engine says why itself: "Not checked: a cantilever. Its … deflection is not checked yet."
+  const said = [gov.message, skipped[0]?.message].find(
+    (m): m is string => typeof m === "string" && m !== "",
+  );
+  const why = said?.replace(/^not checked:\s*/i, "");
+  if (status === "NotChecked") {
+    return undecided(
+      why
+        ? `is not checked: ${why}`
+        : "checked nothing: its code does not cover this model",
+    );
+  }
+  if (membersLeftOut && skipped.length) {
+    return undecided(
+      `did not check ${count(skipped.length, "member")}${why ? `: ${why}` : ""}`,
+    );
+  }
+  // A check that selected nothing comes back Green at utilization 0 with an
+  // empty trace: it has not passed.
+  const evaluated = list(gov.trace)
+    .map(rec)
+    .some((s) => typeof s.value === "number" && s.label !== "Governing");
+  if (!evaluated) {
+    const loose = context.combinationsWithoutLimitState ?? [];
+    const own = typeof c.limit_state === "string" ? c.limit_state : null;
+    // Whether a combination of the check's own limit state exists at all. An
+    // engine that does not name the check's limit state leaves it open.
+    const none =
+      own === null
+        ? !("limit_state" in c) && loose.length > 0
+        : context.combinationLimitStates !== undefined &&
+          !context.combinationLimitStates.some((s) => flat(s) === flat(own));
+    if (none && loose.length) {
+      const shown = loose.slice(0, IN_MAX_LABELS).join(", ");
+      const more =
+        loose.length > IN_MAX_LABELS
+          ? ` and ${loose.length - IN_MAX_LABELS} more`
+          : "";
+      return {
+        code: "no_limit_state",
+        message: `${label} evaluated no rule: ${count(loose.length, "load combination")} ${loose.length === 1 ? "carries" : "carry"} no limit_state (${shown}${more}), and a check reads only the combinations of its own limit state${own ? ` (${own})` : ""}. Set limit_state on each combination.`,
+      };
+    }
+    if (none) {
+      return undecided(
+        `evaluated no rule: it reads ${own} combinations and the model has none`,
+      );
+    }
+    return undecided(
+      "evaluated no rule: nothing it selects was loaded or solved",
+    );
+  }
+  // The example check once read My on a beam that bends about z: Green at 0.
+  if (util === 0) {
+    return undecided(
+      "reads zero everywhere (utilization 0), so it has checked no demand: see that it reads the force component that carries the load (bending about the strong axis is Mz) and that its combinations are loaded",
+    );
+  }
+  return null;
+}
+
+/**
+ * One check's own answer for a summary: null when it decides nothing. Members
+ * it left out do not undo the rest: the summary counts them beside it.
+ */
+export function checkPasses(
+  raw: unknown,
+  context: VerdictContext = {},
+): boolean | null {
+  const reason = checkReason(raw, context, false);
+  if (reason === null) return true;
+  return reason.code === "check_fails" ? false : null;
+}
+
+/**
+ * Whether a solve's numbers may be reported, and what its code checks decide
+ * together. `results` is the solver's `results` block.
+ */
+export function resultVerdict(
+  results: unknown,
+  context: VerdictContext = {},
+): ResultVerdict {
+  const r = rec(results);
+  // `caseIds` follows `in`: the load case id of each label, null for a combination.
+  const found = new Map<
+    string,
+    VerdictReason & { in: string[]; caseIds: (string | null)[] }
+  >();
+  const add = (
+    key: string,
+    code: VerdictCode,
+    message: string,
+    label: string,
+    caseId: string | null = null,
+  ) => {
+    const seen = found.get(key);
+    if (seen) {
+      seen.in.push(label);
+      seen.caseIds.push(caseId);
+    } else found.set(key, { code, message, in: [label], caseIds: [caseId] });
+  };
+
+  const sets: [label: string, set: Rec, caseId: string | null][] = [
+    ...Object.entries(rec(r.loadcases)).map(
+      ([name, set]): [string, Rec, string | null] => {
+        const id = rec(rec(set).result_type).Loadcase;
+        return [`load case ${name}`, rec(set), id == null ? null : String(id)];
+      },
+    ),
+    ...Object.entries(rec(r.loadcombinations)).map(
+      ([name, set]): [string, Rec, null] => [
+        `combination ${name}`,
+        rec(set),
+        null,
+      ],
+    ),
+  ];
+  for (const [label, set, caseId] of sets) {
+    const messages = rec(set.errors_and_warnings);
+    const errors = list(messages.errors).map(messageOf);
+    const warnings = list(messages.warnings).map(messageOf);
+    for (const e of errors) {
+      if (e.code === "singular_model") {
+        add("mechanism", "mechanism", e.message, label, caseId);
+      } else {
+        add(
+          `error ${e.code}`,
+          "solver_errors",
+          e.code ? `${e.code}: ${e.message}` : e.message,
+          label,
+          caseId,
+        );
+      }
+    }
+    for (const w of warnings) {
+      if (UNTRUSTWORTHY_WARNINGS.has(w.code)) {
+        add(
+          `warning ${w.code}`,
+          "input_not_used",
+          `${w.code}: ${w.message}`,
+          label,
+          caseId,
+        );
+      }
+    }
+    // A set with an error says why itself; converged:false then repeats it.
+    if (
+      errors.length === 0 &&
+      rec(set.solver_diagnostics).converged === false
+    ) {
+      const why = warnings.find((w) => WHY_NOT_CONVERGED.has(w.code));
+      add(
+        "not_converged",
+        "not_converged",
+        why
+          ? `${why.code}: ${why.message}`
+          : "The iteration stopped before it reached equilibrium.",
+        label,
+        caseId,
+      );
+    }
+  }
+  // A failed load case or combination has no result set to carry its error.
+  for (const f of list(r.load_case_failures).map(rec)) {
+    add(
+      "solve_failed",
+      "solve_failed",
+      String(f.error ?? "The solve failed."),
+      `load case ${String(f.name ?? f.load_case_id ?? "?")}`,
+      f.load_case_id == null ? null : String(f.load_case_id),
+    );
+  }
+  for (const f of list(r.solve_failures).map(rec)) {
+    add(
+      "solve_failed",
+      "solve_failed",
+      String(f.error ?? "The solve failed."),
+      `combination ${String(f.name ?? f.combination_id ?? "?")}`,
+    );
+  }
+
+  const lost = context.inputNotUsed ?? [];
+  if (lost.length) {
+    found.set("input lost", {
+      code: "input_not_used",
+      message: `ignored_input_fields: the solve did not read ${count(lost.length, "field")} of the model: ${capped(lost).join(", ")}. A misspelled field takes its default, so the model solved may not be the one meant. Check the spelling against the schema.`,
+      in: [],
+      caseIds: [],
+    });
+  }
+
+  const troubled = [...found.values()];
+  // Only a case the combinations stand with: one in none of them (a sideways
+  // push added after the combinations) may be the mechanism it looks like.
+  const combined = new Set(context.combinedLoadCaseIds ?? []);
+  const alone =
+    context.oneWay === true &&
+    troubled.length > 0 &&
+    Object.keys(rec(r.loadcombinations)).length > 0 &&
+    troubled.every(
+      (t) =>
+        ALONE_CODES.has(t.code) &&
+        t.caseIds.every((id) => id != null && combined.has(id)),
+    );
+  const usable = troubled.length === 0 || alone;
+  const reasons: VerdictReason[] = alone
+    ? [
+        {
+          code: "load_case_alone",
+          message: `On their own these load cases have no equilibrium. The model has supports or members that work in one direction only, where that can be right: uplift alone lifts a support that only takes compression. Every combination solved: report numbers from the combinations, none from these load cases. The solver said: ${troubled[0]!.message}`,
+          in: capped([...new Set(troubled.flatMap((t) => t.in))]),
+        },
+      ]
+    : troubled.map(({ in: labels, caseIds: _ids, ...reason }) =>
+        labels.length ? { ...reason, in: capped(labels) } : reason,
+      );
+
+  const unity = list(r.unity_check_results);
+  const checkReasons = unity
+    .map((c) => checkReason(c, context))
+    .filter((x): x is VerdictReason => x !== null);
+  // The order of the `fers` command: do not use, then fails, then undecided.
+  const checks: ResultVerdict["checks"] =
+    unity.length === 0
+      ? "none"
+      : !usable
+        ? "undecided"
+        : checkReasons.some((c) => c.code === "check_fails")
+          ? "fail"
+          : checkReasons.length
+            ? "undecided"
+            : "pass";
+  // The checks of a solve that may not be used say nothing yet.
+  if (usable) reasons.push(...checkReasons);
+
+  const next = !usable
+    ? NOT_USABLE_NEXT
+    : checks === "undecided"
+      ? "Not every check is decided: report no overall pass, and say which checks `reasons` leaves open. Where the cause can be fixed, fix it and run the checks again."
+      : undefined;
+  return { usable, checks, reasons, ...(next ? { next } : {}) };
+}
+
+/**
+ * The verdict of a solve the engine refused as a whole (it threw, so there is
+ * no `results` block to read). `message` is the solver's error, as shown.
+ */
+export function failedSolveVerdict(
+  message: string,
+  hasChecks: boolean,
+): ResultVerdict {
+  return {
+    usable: false,
+    checks: hasChecks ? "undecided" : "none",
+    reasons: [{ code: "solve_failed", message }],
+    next: NOT_USABLE_NEXT,
+  };
+}

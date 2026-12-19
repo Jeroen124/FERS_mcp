@@ -1,0 +1,1399 @@
+// src/lib/mcpResults.ts
+// ─────────────────────────────────────────────────────────────────────────────
+// Keeping solver output inside an LLM's context window.
+//
+// The solver emits everything it computed: per-member end forces, envelopes,
+// section forces, a full internal-force series, per-node displacements and
+// reactions, for every load case AND every load combination — plus, because
+// `wasmSolver.withReportRequested` asks for it, a rendered HTML hand-calc
+// report. On the bundled 21-member `simple_shed` template that is ~1.3 MB
+// (~340k tokens), i.e. more than most agents can hold at all.
+//
+// Two independent levers fix that, and they act at different stages:
+//   1. `result_filter` (engine >= 0.2.48) tells the SOLVER which result blocks to
+//      emit. Cheapest possible saving — the data is never serialized.
+//   2. the digest below tells us what to RETURN to the agent, which is usually
+//      "the maxima and where they occur", not 8,000 sample points.
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { planResults } from "./resultPlan";
+import { resultVerdict, verdictContextOf } from "./resultVerdict";
+import { solveAssumptions } from "./solveAssumptions";
+
+/**
+ * `ResultBlock` — the solver's whitelist vocabulary (analysis.options.result_filter).
+ * Absent = emit everything (backward compatible); an EMPTY list is a maximal strip.
+ * Unity checks, `summary`, diagnostics, plate/modal/buckling/seismic results and
+ * `report_html` are never filtered.
+ */
+export const RESULT_BLOCKS = [
+  "local_envelopes",
+  "global_envelopes",
+  "local_end_forces",
+  "global_end_forces",
+  "section_forces",
+  "internal_force_series",
+  "local_displacements",
+  "node_displacements",
+  "reactions",
+] as const;
+
+export type ResultBlock = (typeof RESULT_BLOCKS)[number];
+
+export type DetailLevel = "summary" | "standard" | "full";
+
+/**
+ * Blocks requested from the solver per detail level. Note `summary` still asks
+ * for envelopes: the digest is computed FROM them, then they are dropped before
+ * the response is returned. Filtering them out at the solver would leave nothing
+ * to summarize. The end forces feed the digest's member_end_forces table and
+ * are dropped from a `standard` answer again (stripEndForces).
+ */
+const DETAIL_FILTERS: Record<DetailLevel, ResultBlock[] | null> = {
+  summary: [
+    "local_envelopes",
+    "local_end_forces",
+    "node_displacements",
+    "reactions",
+  ],
+  standard: [
+    "local_envelopes",
+    "local_end_forces",
+    "node_displacements",
+    "reactions",
+  ],
+  full: null,
+};
+
+/** The blocks a request is for: its own filter, else its detail level's. null = every block. */
+export function requestedBlocks(
+  detail: DetailLevel,
+  resultFilter?: ResultBlock[] | null,
+): ResultBlock[] | null {
+  return resultFilter !== undefined ? resultFilter : DETAIL_FILTERS[detail];
+}
+
+export function isDetailLevel(x: unknown): x is DetailLevel {
+  return x === "summary" || x === "standard" || x === "full";
+}
+
+export function isResultBlock(x: unknown): x is ResultBlock {
+  return (
+    typeof x === "string" && (RESULT_BLOCKS as readonly string[]).includes(x)
+  );
+}
+
+export interface SolveShapeOptions {
+  detail?: DetailLevel;
+  /** Explicit block whitelist; overrides the `detail` preset when given. */
+  resultFilter?: ResultBlock[] | null;
+  /** Embed the rendered HTML hand-calc report. Default false for agents. */
+  includeReport?: boolean;
+}
+
+/**
+ * Patch `analysis.options` with the result-shaping flags before solving.
+ *
+ * Returns the model JSON unchanged when it has no `analysis.options` (the same
+ * conservative no-op `wasmSolver.withReportRequested` makes) — a model without
+ * that block is invalid anyway and the solver should be the one to say so.
+ */
+export function applySolveShape(
+  modelJson: string,
+  opts: SolveShapeOptions,
+): string {
+  let model: Record<string, unknown>;
+  try {
+    model = JSON.parse(modelJson) as Record<string, unknown>;
+  } catch {
+    return modelJson; // let the solver report the parse error
+  }
+  const analysis = model?.analysis as Record<string, unknown> | undefined;
+  const options = analysis?.options as Record<string, unknown> | undefined;
+  if (!options || typeof options !== "object") return modelJson;
+
+  const filter = requestedBlocks(opts.detail ?? "standard", opts.resultFilter);
+  if (filter !== null) options.result_filter = filter;
+  else delete options.result_filter;
+  // The model's own result requests are for its own readers; the digest needs
+  // the blocks above, and the solver refuses requests beside a filter.
+  delete options.result_requests;
+  // A span's deflection is in no filter block: the digest reads it from the
+  // deflected shape. A caller's own filter is its own selection.
+  if (opts.resultFilter === undefined && planResults(model) === "full") {
+    options.include_member_deflected_shape = true;
+  }
+
+  // `wasmSolver` force-enables both unless they are explicitly false, so an
+  // agent that did not ask for the report must say so out loud.
+  const includeReport = opts.includeReport ?? false;
+  options.include_report_html = includeReport;
+  options.render_unity_reports = includeReport;
+
+  return JSON.stringify(model);
+}
+
+type NumMap = Record<string, number>;
+type Entry = [id: string, record: Record<string, unknown>];
+
+/** A map keyed by id, or an array, normalized to [id, record] pairs. */
+function asEntries(x: unknown): Entry[] {
+  if (!x || typeof x !== "object") return [];
+  if (Array.isArray(x)) {
+    return x.map(
+      (v, i): Entry => [String(i + 1), v as Record<string, unknown>],
+    );
+  }
+  return Object.entries(x as Record<string, Record<string, unknown>>);
+}
+
+// ─── A solved document held to what the request asked ────────────────────────
+
+// The engine's own table (its functions/result_filter.rs).
+const MEMBER_BLOCK_FIELDS: [ResultBlock, readonly string[]][] = [
+  ["global_end_forces", ["start_node_forces", "end_node_forces"]],
+  ["global_envelopes", ["maximums", "minimums"]],
+  ["local_end_forces", ["local_start_forces", "local_end_forces"]],
+  ["local_envelopes", ["local_maximums", "local_minimums"]],
+  [
+    "local_displacements",
+    ["local_displacement_start_node", "local_displacement_end_node"],
+  ],
+  ["section_forces", ["section_forces"]],
+  ["internal_force_series", ["internal_force_series"]],
+];
+const LIST_FIELDS = new Set(["section_forces", "internal_force_series"]);
+const DEFLECTED_SHAPE_FIELDS = [
+  "member_displacements",
+  "member_displacement_peak",
+];
+
+/** Whether a model, as it goes to the solve, asks for each member's deflected shape. */
+export function requestsDeflectedShape(modelJson: string): boolean {
+  try {
+    const doc = JSON.parse(modelJson) as {
+      analysis?: { options?: Record<string, unknown> };
+    };
+    return doc.analysis?.options?.include_member_deflected_shape === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `result` with only the named blocks, as the engine's result_filter leaves
+ * it. A host whose solve is not the request's to shape (Studio's Calculate)
+ * returns every block, and the filter was then a word with no effect; on a
+ * document the engine already filtered this changes nothing. The deflected
+ * shape is in no block: the engine writes it when the request's own
+ * include_member_deflected_shape says so (requestsDeflectedShape), whatever
+ * the filter. A copy: the document may be the one on screen.
+ */
+export function keepResultBlocks(
+  result: Record<string, unknown>,
+  blocks: readonly ResultBlock[],
+  keepDeflectedShape: boolean,
+): Record<string, unknown> {
+  const results = result.results as Record<string, unknown> | undefined;
+  if (!results || typeof results !== "object") return result;
+  const keep = new Set<string>(blocks);
+  const dropped = [
+    ...MEMBER_BLOCK_FIELDS.filter(([block]) => !keep.has(block)).flatMap(
+      ([, fields]) => fields,
+    ),
+    ...(keepDeflectedShape ? [] : DEFLECTED_SHAPE_FIELDS),
+  ];
+  const strip = (sets: unknown) =>
+    Object.fromEntries(
+      asEntries(sets).map(([name, res]) => {
+        const members = res?.member_results;
+        return [
+          name,
+          {
+            ...res,
+            ...(keep.has("node_displacements")
+              ? {}
+              : { displacement_nodes: {} }),
+            ...(keep.has("reactions") ? {} : { reaction_nodes: {} }),
+            ...(members && typeof members === "object" && dropped.length
+              ? {
+                  member_results: Object.fromEntries(
+                    asEntries(members).map(([id, mr]) => {
+                      const kept: Record<string, unknown> = { ...mr };
+                      for (const field of dropped) {
+                        if (!(field in kept)) continue;
+                        if (LIST_FIELDS.has(field)) kept[field] = [];
+                        else delete kept[field];
+                      }
+                      return [id, kept];
+                    }),
+                  ),
+                }
+              : {}),
+          },
+        ];
+      }),
+    );
+  return {
+    ...result,
+    results: {
+      ...results,
+      ...(results.loadcases ? { loadcases: strip(results.loadcases) } : {}),
+      ...(results.loadcombinations
+        ? { loadcombinations: strip(results.loadcombinations) }
+        : {}),
+    },
+  };
+}
+
+/**
+ * The part of a solve an answer is about. Without it an agent that wants one
+ * node in one combination gets every result set, which on a 28-member frame
+ * was past one answer even for a single block (eval of 2026-12-14).
+ */
+export interface ResultSelection {
+  /** Load combinations by name or id; a load case by its name. */
+  combinations?: string[];
+  nodes?: string[];
+  members?: string[];
+}
+
+export const hasSelection = (s: ResultSelection | undefined): boolean =>
+  !!(s?.combinations?.length || s?.nodes?.length || s?.members?.length);
+
+const sameName = (a: unknown, b: string) =>
+  typeof a === "string" && a.trim().toLowerCase() === b.trim().toLowerCase();
+
+const setId = (res: Record<string, unknown>, kind: string): unknown =>
+  (res?.result_type as Record<string, unknown> | undefined)?.[kind];
+
+type SetKeys = { loadcases: string[]; loadcombinations: string[] };
+
+/**
+ * The result sets `wanted` names. A combination first: by its name (exactly,
+ * then without regard to case), then by its id; else a load case the same way.
+ * A token selects from the first of those that has a match and no further, so
+ * "C3" never also brings "c3", nor id 1 the load case that is named "1".
+ */
+function pickSets(
+  cases: Entry[],
+  combos: Entry[],
+  wanted: string[],
+): SetKeys & { notFound: string[] } {
+  const kept = {
+    loadcombinations: new Set<string>(),
+    loadcases: new Set<string>(),
+  };
+  const notFound: string[] = [];
+  for (const raw of wanted) {
+    const token = raw.trim();
+    const id = /^\d+$/.test(token) ? Number(token) : undefined;
+    const exact = (entries: Entry[]) =>
+      entries.filter(([key, res]) => key === token || res?.name === token);
+    const loose = (entries: Entry[]) =>
+      entries.filter(
+        ([key, res]) => sameName(key, token) || sameName(res?.name, token),
+      );
+    const byId = (entries: Entry[], kind: string) =>
+      id === undefined
+        ? []
+        : entries.filter(([, res]) => setId(res, kind) === id);
+    const tiers: [keyof typeof kept, Entry[]][] = [
+      ["loadcombinations", exact(combos)],
+      ["loadcombinations", loose(combos)],
+      ["loadcombinations", byId(combos, "Loadcombination")],
+      ["loadcases", exact(cases)],
+      ["loadcases", loose(cases)],
+      ["loadcases", byId(cases, "Loadcase")],
+    ];
+    const hit = tiers.find(([, entries]) => entries.length);
+    if (!hit) notFound.push(token);
+    else hit[1].forEach(([key]) => kept[hit[0]].add(key));
+  }
+  return {
+    loadcases: cases.map(([key]) => key).filter((k) => kept.loadcases.has(k)),
+    loadcombinations: combos
+      .map(([key]) => key)
+      .filter((k) => kept.loadcombinations.has(k)),
+    notFound,
+  };
+}
+
+const idsIn = (sets: Entry[], block: string): Set<string> => {
+  const ids = new Set<string>();
+  for (const [, res] of sets) {
+    for (const id of Object.keys((res?.[block] as object | undefined) ?? {})) {
+      ids.add(id);
+    }
+  }
+  return ids;
+};
+
+const LISTED_MAX = 40;
+const listed = (ids: string[]) =>
+  ids.length > LISTED_MAX
+    ? `${ids.slice(0, LISTED_MAX).join(", ")} and ${ids.length - LISTED_MAX} more`
+    : ids.join(", ");
+// A selection of 3,900 nodes, said back whole, is an answer's length by itself.
+const echoed = (ids: string[]) =>
+  ids.length > LISTED_MAX
+    ? [...ids.slice(0, LISTED_MAX), `and ${ids.length - LISTED_MAX} more`]
+    : ids;
+
+export interface SelectionMiss {
+  kind: keyof ResultSelection;
+  asked: string[];
+  /** What the document does hold of that kind. */
+  has: string;
+  /** Why it is missing, when that is known. */
+  reason?: string;
+}
+
+export const selectionMissText = (miss: SelectionMiss) =>
+  `${miss.kind} ${miss.asked.join(", ")}: ${miss.reason ?? `not in the results, which hold ${miss.has}`}`;
+
+export interface ResolvedSelection {
+  /** What the answer is held to, as the document names it. */
+  applied: ResultSelection;
+  /** The result sets it is held to, by their own keys; absent = every set. */
+  sets?: SetKeys;
+  /** Asked for and in no result: per kind, with what the document does hold. */
+  notFound: SelectionMiss[];
+  /** Combinations asked for that did not solve: they are in solve_failures. */
+  failed: string[];
+  /** A kind of which nothing asked for exists: an answer would be empty. */
+  empty: boolean;
+}
+
+/** `selection` held against a solved document. */
+export function resolveSelection(
+  result: Record<string, unknown>,
+  selection: ResultSelection,
+): ResolvedSelection {
+  const results = (result.results ?? {}) as Record<string, unknown>;
+  const cases = asEntries(results.loadcases);
+  const combos = asEntries(results.loadcombinations);
+  const applied: ResultSelection = {};
+  const notFound: SelectionMiss[] = [];
+  let empty = false;
+  let sets = [...combos, ...cases];
+  let keys: SetKeys | undefined;
+  let failed: string[] = [];
+
+  if (selection.combinations?.length) {
+    const picked = pickSets(cases, combos, selection.combinations);
+    applied.combinations = [...picked.loadcombinations, ...picked.loadcases];
+    // A combination that failed has no result set: "not in the results" would
+    // send the reader to the ones that did solve.
+    const failures = [
+      ...asEntries(results.solve_failures),
+      ...asEntries(results.load_case_failures),
+    ].map(([, f]) => f ?? {});
+    failed = picked.notFound.filter((token) =>
+      failures.some(
+        (f) =>
+          sameName(f.name, token) ||
+          String(f.combination_id ?? f.load_case_id ?? "") === token,
+      ),
+    );
+    const unknown = picked.notFound.filter((token) => !failed.includes(token));
+    const has = `combinations ${listed(combos.map(([key]) => key)) || "none"}; load cases ${listed(cases.map(([key]) => key)) || "none"}`;
+    if (failed.length) {
+      notFound.push({
+        kind: "combinations",
+        asked: failed,
+        has,
+        reason: "did not solve, see verdict and solve_failures",
+      });
+    }
+    if (unknown.length) {
+      notFound.push({ kind: "combinations", asked: unknown, has });
+    }
+    if (!applied.combinations.length) empty = true;
+    else {
+      keys = {
+        loadcases: picked.loadcases,
+        loadcombinations: picked.loadcombinations,
+      };
+      sets = [
+        ...combos.filter(([key]) => picked.loadcombinations.includes(key)),
+        ...cases.filter(([key]) => picked.loadcases.includes(key)),
+      ];
+    }
+  }
+  const ids = (
+    kind: "nodes" | "members",
+    blocks: string[],
+    asked: string[] | undefined,
+  ) => {
+    if (!asked?.length) return;
+    const known = new Set(blocks.flatMap((block) => [...idsIn(sets, block)]));
+    const tokens = [...new Set(asked.map((id) => id.trim()))];
+    // A filter can leave a block out of the document: then nothing is known
+    // about its ids, and none of them is wrong.
+    const found = known.size ? tokens.filter((id) => known.has(id)) : tokens;
+    applied[kind] = found;
+    if (found.length < tokens.length) {
+      notFound.push({
+        kind,
+        asked: tokens.filter((id) => !known.has(id)),
+        has: `${kind} ${listed([...known])}`,
+      });
+    }
+    if (!found.length) empty = true;
+  };
+  ids("nodes", ["displacement_nodes", "reaction_nodes"], selection.nodes);
+  ids("members", ["member_results"], selection.members);
+  return { applied, ...(keys ? { sets: keys } : {}), notFound, failed, empty };
+}
+
+// ─── Digest ──────────────────────────────────────────────────────────────────
+
+/**
+ * Component-wise extreme of |value| across [id, record] pairs, keeping the
+ * signed value and the id it came from. Components that are zero everywhere are
+ * dropped — a 2-D frame otherwise reports six zeros for every real number.
+ */
+function peakComponents(entries: Entry[]): {
+  peak: NumMap;
+  at: Record<string, string>;
+} {
+  const peak: NumMap = {};
+  const at: Record<string, string> = {};
+  for (const [id, rec] of entries) {
+    if (!rec || typeof rec !== "object") continue;
+    for (const [k, v] of Object.entries(rec)) {
+      if (typeof v !== "number" || !Number.isFinite(v)) continue;
+      if (!(k in peak) || Math.abs(v) > Math.abs(peak[k])) {
+        peak[k] = v;
+        at[k] = id;
+      }
+    }
+  }
+  for (const k of Object.keys(peak)) {
+    if (Math.abs(peak[k]) <= 1e-9) {
+      delete peak[k];
+      delete at[k];
+    }
+  }
+  return { peak, at };
+}
+
+/**
+ * A table's rows over the components that are non-zero somewhere, at six
+ * significant digits: a 2-D frame keeps fx, fy and mz, and a solver double
+ * costs three times the characters of the number an agent reads off it.
+ */
+function compactRows<T>(
+  rows: [id: string, records: T][],
+  recordsOf: (row: T) => Array<Record<string, unknown> | undefined>,
+  rebuild: (row: T, compact: (rec: unknown) => NumMap) => unknown,
+): Record<string, unknown> {
+  const peak: NumMap = {};
+  for (const [, row] of rows) {
+    for (const rec of recordsOf(row)) {
+      for (const [k, v] of Object.entries(rec ?? {})) {
+        if (typeof v !== "number" || !Number.isFinite(v)) continue;
+        peak[k] = Math.max(peak[k] ?? 0, Math.abs(v));
+      }
+    }
+  }
+  // Round-off, or a real value in a table of small ones: a unit load moves a
+  // stiff column 3e-9 m, and that is its answer.
+  const floor = Math.min(1e-9, 1e-9 * Math.max(0, ...Object.values(peak)));
+  const compact = (rec: unknown): NumMap => {
+    const out: NumMap = {};
+    for (const [k, p] of Object.entries(peak)) {
+      if (p <= floor) continue;
+      const v = (rec as Record<string, unknown> | undefined)?.[k];
+      const n = typeof v === "number" && Number.isFinite(v) ? v : 0;
+      out[k] = Math.abs(n) < p * 1e-9 ? 0 : Number(n.toPrecision(6));
+    }
+    return out;
+  };
+  return Object.fromEntries(
+    rows.map(([id, row]) => [id, rebuild(row, compact)]),
+  );
+}
+
+// A planar model holds every node out of its plane, so most of its "supports"
+// carry nothing: only the ones with a reaction are a row.
+const forcesOf = (row: Record<string, unknown> | undefined) =>
+  (row?.nodal_forces ?? row ?? {}) as Record<string, unknown>;
+
+/** The reaction rows that carry something, by the floor compactRows uses. */
+function carrying(rows: Entry[]): Entry[] {
+  const size = (row: Record<string, unknown>) =>
+    Math.max(
+      0,
+      ...Object.values(forcesOf(row)).map((v) =>
+        typeof v === "number" && Number.isFinite(v) ? Math.abs(v) : 0,
+      ),
+    );
+  const peak = Math.max(0, ...rows.map(([, row]) => size(row)));
+  const floor = Math.min(1e-9, 1e-9 * peak);
+  return rows.filter(([, row]) => size(row) > floor);
+}
+
+const reactionEntries = (res: Record<string, unknown>): Entry[] =>
+  carrying(asEntries(res.reaction_nodes)).map(
+    ([id, r]): Entry => [id, forcesOf(r)],
+  );
+
+// A reaction acts on the structure, so the three add up to minus the load the
+// engine applied: the number to hold against the load that was meant.
+function reactionSum(rows: Entry[]): NumMap | undefined {
+  if (rows.length === 0) return undefined;
+  const sum: NumMap = { fx: 0, fy: 0, fz: 0 };
+  let largest = 0;
+  for (const [, forces] of rows) {
+    for (const k of Object.keys(sum)) {
+      const v = forces?.[k];
+      if (typeof v !== "number" || !Number.isFinite(v)) continue;
+      sum[k] += v;
+      largest = Math.max(largest, Math.abs(v));
+    }
+  }
+  for (const k of Object.keys(sum)) {
+    sum[k] =
+      Math.abs(sum[k]) < largest * 1e-9 ? 0 : Number(sum[k].toPrecision(6));
+  }
+  return sum;
+}
+
+// The engine's fx is the force ON the member at that end, in its local axes: a
+// strut carries +fx at its start and in its envelopes, −fx at its end. Agents in
+// the eval of 2026-12-13 read a chord's +fx as tension, so the answer gives the
+// axial force as N, tension positive, and no fx.
+export const AXIAL_SIGN_CONVENTION =
+  "N is a member's axial force: tension positive, compression negative (N_start and N_end where it changes along the member). axial_extremes names the most tensile and the most compressed member when there are both.";
+
+const finite = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) ? v : undefined;
+
+/** An envelope record with its fx given as N = −fx, in fx's place. */
+const withAxialN = (rec: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(rec).map(([k, v]) => {
+      const fx = k === "fx" ? finite(v) : undefined;
+      return fx === undefined ? [k, v] : ["N", fx === 0 ? 0 : -fx];
+    }),
+  );
+
+const withoutFx = (rec: Record<string, unknown> | undefined) => {
+  const { fx: _fx, ...rest } = rec ?? {};
+  return rest;
+};
+
+type MemberEnds = {
+  start?: Record<string, unknown>;
+  end?: Record<string, unknown>;
+};
+
+const memberEndEntries = (
+  res: Record<string, unknown>,
+): [string, MemberEnds][] =>
+  asEntries(res.member_results)
+    .map(([id, mr]): [string, MemberEnds] => [
+      id,
+      {
+        start: mr?.local_start_forces as Record<string, unknown> | undefined,
+        end: mr?.local_end_forces as Record<string, unknown> | undefined,
+      },
+    ])
+    .filter(([, ends]) => ends.start && ends.end);
+
+type MemberPeak = { x_frac: number; d: NumMap };
+
+// Where each member's deflected shape is largest, between its nodes as well as
+// at them: a single-span beam has no node at mid-span, so the node peaks miss
+// its deflection. Global axes; there only when the model asks for the shape.
+const memberPeakEntries = (
+  res: Record<string, unknown>,
+): [string, MemberPeak][] =>
+  asEntries(res.member_results).flatMap(([id, mr]): [string, MemberPeak][] => {
+    const peak = mr?.member_displacement_peak as
+      | { x_frac?: unknown; displacement?: unknown }
+      | null
+      | undefined;
+    const d = peak?.displacement;
+    if (typeof peak?.x_frac !== "number" || !Array.isArray(d)) return [];
+    const at = (i: number) => {
+      const v: unknown = d[i];
+      return typeof v === "number" && Number.isFinite(v) ? v : 0;
+    };
+    return [
+      [id, { x_frac: peak.x_frac, d: { dx: at(0), dy: at(1), dz: at(2) } }],
+    ];
+  });
+
+/**
+ * Each member's end forces without fx, led by its axial force N (tension
+ * positive): one number when it is the same at both ends, else N_start and
+ * N_end. N and the end blocks are left out where they are zero throughout.
+ */
+function memberEndTable(rows: [string, MemberEnds][]): Record<string, unknown> {
+  const axial = (ends: MemberEnds): [number, number] => [
+    -(finite(ends.start?.fx) ?? 0),
+    finite(ends.end?.fx) ?? 0,
+  ];
+  const peakN = Math.max(
+    0,
+    ...rows.flatMap(([, ends]) => axial(ends).map(Math.abs)),
+  );
+  const roundN = (v: number) =>
+    Math.abs(v) < peakN * 1e-9 ? 0 : Number(v.toPrecision(6));
+  return compactRows(
+    rows,
+    (ends) => [withoutFx(ends.start), withoutFx(ends.end)],
+    (ends, compact) => {
+      const [nStart, nEnd] = axial(ends).map(roundN);
+      const start = compact(withoutFx(ends.start));
+      return {
+        ...(peakN > 1e-9
+          ? nStart === nEnd
+            ? { N: nStart }
+            : { N_start: nStart, N_end: nEnd }
+          : {}),
+        ...(Object.keys(start).length
+          ? { start, end: compact(withoutFx(ends.end)) }
+          : {}),
+      };
+    },
+  );
+}
+
+/**
+ * The most tensile and the most compressed member, when there are both: the
+ * peak N gives only the larger, and a strut's buckling check needs the other.
+ */
+function axialExtremes(records: Entry[]) {
+  let tension: { N: number; member: string } | undefined;
+  let compression: { N: number; member: string } | undefined;
+  for (const [id, rec] of records) {
+    const n = finite(rec.N);
+    if (n === undefined) continue;
+    if (!tension || n > tension.N) tension = { N: n, member: id };
+    if (!compression || n < compression.N) compression = { N: n, member: id };
+  }
+  if (!tension || !compression) return undefined;
+  const floor = 1e-6 * Math.max(tension.N, -compression.N);
+  return tension.N > floor && compression.N < -floor
+    ? { tension, compression }
+    : undefined;
+}
+
+const magnitude = (d: NumMap) => Math.hypot(d.dx ?? 0, d.dy ?? 0, d.dz ?? 0);
+const fracOf = (p: MemberPeak) => Number(p.x_frac.toPrecision(4));
+
+interface TableChoice {
+  reactions: boolean;
+  memberEnds: boolean;
+  memberPeaks: boolean;
+  /** Only for nodes the caller named: every node of every set is `results`' job. */
+  nodeDisplacements: boolean;
+}
+
+/** The nodes and members an answer is held to; absent = all of them. */
+interface RowPick {
+  nodes?: Set<string>;
+  members?: Set<string>;
+}
+
+/**
+ * A selection as row sets. Naming one kind is asking about that kind: nodes
+ * without members leave the member tables out, and the other way round, or
+ * one node's displacement would arrive behind 28 members' end forces.
+ */
+function pickOf(selection: ResultSelection | undefined): RowPick & {
+  tablesOfMembers: boolean;
+  tablesOfNodes: boolean;
+} {
+  const nodes = selection?.nodes?.length ? new Set(selection.nodes) : undefined;
+  const members = selection?.members?.length
+    ? new Set(selection.members)
+    : undefined;
+  return {
+    ...(nodes ? { nodes } : {}),
+    ...(members ? { members } : {}),
+    tablesOfMembers: !nodes || !!members,
+    tablesOfNodes: !members || !!nodes,
+  };
+}
+
+const inPick =
+  <T>(ids: Set<string> | undefined) =>
+  ([id]: [string, T]) =>
+    !ids || ids.has(id);
+
+const rowCount = (block: unknown) =>
+  block && typeof block === "object" ? Object.keys(block).length : 0;
+
+/**
+ * What a result set holds. The engine's own summary counts support
+ * DEFINITIONS as total_reaction_forces: 2 on a frame with four fixed bases,
+ * which four eval sessions of 2026-12-14 could not explain. The supports are
+ * counted here, and only when the answer has the reactions at all.
+ */
+function setCounts(res: Record<string, unknown>, supports: number) {
+  const summary = (res.summary ?? {}) as Record<string, unknown>;
+  // The rows first: the engine counts the pieces of a member it cut at a point
+  // load (6 members in a model of 5), and merges them back in member_results.
+  const count = (key: string, block: unknown) =>
+    rowCount(block) || (finite(summary[key]) ?? 0);
+  const plates = count("total_plate_forces", res.plate_results);
+  return {
+    nodes: count("total_displacements", res.displacement_nodes),
+    members: count("total_member_forces", res.member_results),
+    ...(plates ? { plates } : {}),
+    ...(rowCount(res.reaction_nodes)
+      ? { supports_with_a_reaction: supports }
+      : {}),
+  };
+}
+
+/**
+ * One load case / combination reduced to its extremes: the largest force
+ * component over all members and the largest displacement/reaction over all
+ * nodes, each tagged with where it occurred. With `tables`, also the reaction
+ * at every support and every member's end forces: an agent asked for a moment
+ * over a support otherwise reads it off an envelope and gets the span moment.
+ * With `pick`, the extremes and tables are of those nodes and members only;
+ * the counts and reaction_sum stay the whole model's.
+ */
+function digestOneResult(
+  res: Record<string, unknown>,
+  tables?: TableChoice,
+  pick: RowPick = {},
+) {
+  // Both ends of each member's envelope: maximums AND minimums, since the
+  // governing value can be either (sagging vs hogging).
+  const memberRecords: Entry[] = [];
+  for (const [id, mr] of asEntries(res.member_results).filter(
+    inPick(pick.members),
+  )) {
+    for (const key of ["local_maximums", "local_minimums"]) {
+      const rec = mr?.[key];
+      if (rec && typeof rec === "object") {
+        memberRecords.push([id, withAxialN(rec as Record<string, unknown>)]);
+      }
+    }
+  }
+  const forces = peakComponents(memberRecords);
+  const axial = axialExtremes(memberRecords);
+  const dispRows = asEntries(res.displacement_nodes).filter(inPick(pick.nodes));
+  const disp = peakComponents(dispRows);
+  const everyReaction = reactionEntries(res);
+  const reactionRows = everyReaction.filter(inPick(pick.nodes));
+  const reactions = peakComponents(reactionRows);
+  const reactionTotal = reactionSum(everyReaction);
+  const endRows = tables?.memberEnds
+    ? memberEndEntries(res).filter(inPick(pick.members))
+    : [];
+  const peakRows = memberPeakEntries(res).filter(inPick(pick.members));
+  const largest = peakRows.reduce<[string, MemberPeak] | undefined>(
+    (best, row) =>
+      !best || magnitude(row[1].d) > magnitude(best[1].d) ? row : best,
+    undefined,
+  );
+
+  return {
+    counts: setCounts(res, everyReaction.length),
+    peak_member_forces: forces.peak,
+    peak_member_forces_at_member: forces.at,
+    ...(axial ? { axial_extremes: axial } : {}),
+    peak_node_displacements: disp.peak,
+    peak_node_displacements_at_node: disp.at,
+    ...(tables?.nodeDisplacements && dispRows.length
+      ? {
+          node_displacements: compactRows(
+            dispRows,
+            (rec) => [rec],
+            (rec, compact) => compact(rec),
+          ),
+        }
+      : {}),
+    ...(largest && magnitude(largest[1].d) > 1e-12
+      ? {
+          peak_member_displacement: {
+            member: largest[0],
+            x_frac: fracOf(largest[1]),
+            ...Object.fromEntries(
+              Object.entries(largest[1].d)
+                .filter(([, v]) => Math.abs(v) > 1e-12)
+                .map(([k, v]) => [k, Number(v.toPrecision(6))]),
+            ),
+          },
+        }
+      : {}),
+    peak_reactions: reactions.peak,
+    peak_reactions_at_node: reactions.at,
+    ...(reactionTotal ? { reaction_sum: reactionTotal } : {}),
+    ...(tables?.reactions && reactionRows.length
+      ? {
+          support_reactions: compactRows(
+            reactionRows,
+            (rec) => [rec],
+            (rec, compact) => compact(rec),
+          ),
+        }
+      : {}),
+    ...(endRows.length ? { member_end_forces: memberEndTable(endRows) } : {}),
+    ...(tables?.memberPeaks && peakRows.length
+      ? {
+          member_displacement_peaks: compactRows(
+            peakRows,
+            (p) => [p.d],
+            (p, compact) => ({ x_frac: fracOf(p), ...compact(p.d) }),
+          ),
+        }
+      : {}),
+  };
+}
+
+/** A table is left out once it would run past this many rows over all its result sets. */
+export const TABLE_MAX_ROWS = 150;
+
+const IN_MAX_LABELS = 8;
+
+// The engine writes the set's name and its own magnitudes into a message: one
+// mechanism in ten combinations is one finding, shown in its first wording.
+const sameFinding = (message: string) =>
+  message.replace(/'[^']*'/g, "''").replace(/\d[\d.]*(e[+-]?\d+)?/gi, "#");
+
+interface HoistedMessage {
+  code: string;
+  message: string;
+  in: string[];
+}
+
+/**
+ * Every solver error and warning once, with the result sets that carry it. A
+ * mechanism used to sit inside each load case, behind everything else, and one
+ * warning repeated in each of a few hundred combinations.
+ */
+function hoistMessages(sets: [label: string, res: Record<string, unknown>][]) {
+  const collect = (kind: "errors" | "warnings"): HoistedMessage[] => {
+    const byKey = new Map<string, HoistedMessage>();
+    for (const [label, res] of sets) {
+      const list = (res?.errors_and_warnings as Record<string, unknown>)?.[
+        kind
+      ];
+      if (!Array.isArray(list)) continue;
+      for (const m of list as { code?: unknown; message?: unknown }[]) {
+        const code = String(m?.code ?? "");
+        const message = String(m?.message ?? "");
+        const key = `${code}\u0000${sameFinding(message)}`;
+        const seen = byKey.get(key);
+        if (seen) seen.in.push(label);
+        else byKey.set(key, { code, message, in: [label] });
+      }
+    }
+    return [...byKey.values()].map((m) =>
+      m.in.length > IN_MAX_LABELS
+        ? {
+            ...m,
+            in: [
+              ...m.in.slice(0, IN_MAX_LABELS),
+              `and ${m.in.length - IN_MAX_LABELS} more`,
+            ],
+          }
+        : m,
+    );
+  };
+  return { errors: collect("errors"), warnings: collect("warnings") };
+}
+
+/**
+ * Reduce a full solve result to something an agent can read in one breath:
+ * the verdict and every solver error first, then peak forces / displacements / reactions per
+ * load case and combination, the reaction at each support and each member's end
+ * forces, and the unity-check headline. Units are the model's (SI base by
+ * default: metres, newtons, pascals).
+ */
+export function digestSolveResult(
+  result: Record<string, unknown>,
+  opts: DigestOptions = {},
+): unknown {
+  const results = (result.results ?? {}) as Record<string, unknown>;
+  const everyCase = asEntries(results.loadcases);
+  const everyCombo = asEntries(results.loadcombinations);
+  const selected =
+    opts.resolved ??
+    (hasSelection(opts.selection)
+      ? resolveSelection(result, opts.selection!)
+      : undefined);
+  const sets = selected?.sets;
+  const cases = sets
+    ? everyCase.filter(([key]) => sets.loadcases.includes(key))
+    : everyCase;
+  const combos = sets
+    ? everyCombo.filter(([key]) => sets.loadcombinations.includes(key))
+    : everyCombo;
+  const pick = pickOf(selected?.applied);
+  const maxRows = opts.tableMaxRows ?? TABLE_MAX_ROWS;
+
+  // The tables go on what a design reads: the combinations, or the load cases
+  // of a model that has none; or on the sets the caller named.
+  const tableSets = sets
+    ? [...combos, ...cases]
+    : combos.length
+      ? combos
+      : cases;
+  const most = (count: (res: Record<string, unknown>) => number) =>
+    Math.max(0, ...tableSets.map(([, res]) => count(res)));
+  const supports = pick.tablesOfNodes
+    ? most((res) => reactionEntries(res).filter(inPick(pick.nodes)).length)
+    : 0;
+  const members = pick.tablesOfMembers
+    ? most((res) => memberEndEntries(res).filter(inPick(pick.members)).length)
+    : 0;
+  const peaks = pick.tablesOfMembers
+    ? most((res) => memberPeakEntries(res).filter(inPick(pick.members)).length)
+    : 0;
+  const namedNodes = pick.nodes?.size ?? 0;
+  const tables: TableChoice = {
+    reactions: pick.tablesOfNodes && tableSets.length * supports <= maxRows,
+    memberEnds: pick.tablesOfMembers && tableSets.length * members <= maxRows,
+    memberPeaks: pick.tablesOfMembers && tableSets.length * peaks <= maxRows,
+    nodeDisplacements:
+      namedNodes > 0 && tableSets.length * namedNodes <= maxRows,
+  };
+  const leftOut = [
+    ...(tables.reactions || !pick.tablesOfNodes
+      ? []
+      : [`support_reactions (${supports} supports)`]),
+    ...(tables.memberEnds || !pick.tablesOfMembers
+      ? []
+      : [`member_end_forces (${members} members)`]),
+    ...(namedNodes > 0 && !tables.nodeDisplacements
+      ? [`node_displacements (${namedNodes} nodes)`]
+      : []),
+  ];
+  const peaksLeftOut =
+    tables.memberPeaks || !pick.tablesOfMembers
+      ? []
+      : [`member_displacement_peaks (${peaks} members)`];
+  const digestMap = (entries: Entry[], withTables: boolean) =>
+    Object.fromEntries(
+      entries.map(([name, res]) => [
+        name,
+        digestOneResult(res, withTables ? tables : undefined, pick),
+      ]),
+    );
+
+  // Every set's, whatever the answer is held to: a mechanism in a combination
+  // the caller did not name is still a mechanism.
+  const messages = hoistMessages([
+    ...everyCase.map(([name, res]): [string, typeof res] => [
+      `load case ${name}`,
+      res,
+    ]),
+    ...everyCombo.map(([name, res]): [string, typeof res] => [
+      `combination ${name}`,
+      res,
+    ]),
+  ]);
+  const unitSettings = (result.settings as Record<string, unknown> | undefined)
+    ?.unit_settings as { lengthUnit?: string; forceUnit?: string } | undefined;
+
+  const unity = results.unity_check_results;
+  const unityHeadline = Array.isArray(unity)
+    ? unity.map((c) => {
+        const check = c as Record<string, unknown>;
+        const gov = check.governing as Record<string, unknown> | undefined;
+        return {
+          check_id: check.check_id,
+          name: check.name,
+          status: gov?.status ?? null,
+          utilization: gov?.utilization ?? null,
+          governing_entity: gov?.entity ?? null,
+        };
+      })
+    : [];
+
+  const modal = results.modal as Record<string, unknown> | undefined;
+  const buckling = results.buckling as Record<string, unknown> | undefined;
+  const bucklingRuns = asEntries(results.buckling_runs).map(([, run]) => ({
+    reference: run.reference ?? null,
+    ...(run.error ? { error: run.error } : {}),
+    ...(run.results
+      ? summarizeBuckling(run.results as Record<string, unknown>)
+      : {}),
+  }));
+  const loadCaseFailures = results.load_case_failures;
+  const assumptions = solveAssumptions(result);
+  const caseDigests = digestMap(cases, sets ? true : combos.length === 0);
+  const comboDigests = digestMap(combos, true);
+  const held = selected
+    ? {
+        selection: {
+          ...Object.fromEntries(
+            Object.entries(selected.applied).map(([kind, ids]) => [
+              kind,
+              echoed(ids as string[]),
+            ]),
+          ),
+          ...(selected.notFound.length
+            ? { not_found: selected.notFound.map(selectionMissText) }
+            : {}),
+          covers:
+            "The extremes and tables below, and `results`, are of this selection only; nodes named without members leave the member tables out, and the other way round. verdict, errors, warnings, counts and reaction_sum are the whole model's. `results` has no checks, modes or plate mesh under a selection.",
+        },
+      }
+    : {};
+  const hasAxial = [
+    ...Object.values(caseDigests),
+    ...Object.values(comboDigests),
+  ].some(
+    (d) =>
+      "N" in d.peak_member_forces ||
+      Object.values(d.member_end_forces ?? {}).some(
+        (row) => "N" in (row as object) || "N_start" in (row as object),
+      ),
+  );
+
+  return {
+    detail: "summary",
+    verdict: resultVerdict(results, verdictContextOf(result)),
+    ...held,
+    engine_version: results.engine_version ?? null,
+    ...(unitSettings?.lengthUnit && unitSettings.forceUnit
+      ? {
+          units: {
+            length: unitSettings.lengthUnit,
+            force: unitSettings.forceUnit,
+          },
+        }
+      : {}),
+    ...(hasAxial ? { sign_convention: AXIAL_SIGN_CONVENTION } : {}),
+    ...(assumptions ? { assumptions } : {}),
+    errors: messages.errors,
+    ...(messages.warnings.length ? { warnings: messages.warnings } : {}),
+    load_cases: caseDigests,
+    load_combinations: comboDigests,
+    ...(unityHeadline.length ? { unity_checks: unityHeadline } : {}),
+    ...(modal ? { modal: summarizeModal(modal) } : {}),
+    ...(buckling ? { buckling: summarizeBuckling(buckling) } : {}),
+    ...(bucklingRuns.length ? { buckling_runs: bucklingRuns } : {}),
+    ...(results.seismic ? { seismic: results.seismic } : {}),
+    solve_failures: results.solve_failures ?? [],
+    ...(Array.isArray(loadCaseFailures) && loadCaseFailures.length
+      ? { load_case_failures: loadCaseFailures }
+      : {}),
+    ...(leftOut.length || peaksLeftOut.length
+      ? {
+          tables_left_out: `${[...leftOut, ...peaksLeftOut].join(" and ")} over ${tableSets.length} result sets: ${maxRows > 0 ? `past ${maxRows} rows` : "left out to fit one answer"}.${leftOut.length ? " Name the combinations, nodes or members you need and they fit." : ""}`,
+        }
+      : {}),
+    note: 'Read `verdict` first: with usable false, no number here may be reported. Extremes, with the reaction at every support that carries one (support_reactions) and each member\'s end forces in its own axes (member_end_forces) on the combinations, or on the load cases of a model without any. reaction_sum is every support reaction added up: minus the load that was applied. An end force acts on the member at that end, so the moment over a support is the end moment of a member that meets it. For one value, name it: nodes:[5] adds those nodes\' displacements (node_displacements), combinations and members narrow the rest. detail:"standard" adds per-member envelopes, detail:"full" section forces and the complete internal-force series.',
+  };
+}
+
+/**
+ * The largest of each peak over a digest's result sets, with the set it is in:
+ * what there is to say of forty combinations when their extremes, set by set,
+ * are past one answer.
+ */
+export function governingOverSets(
+  digest: Record<string, unknown>,
+): Record<string, unknown> {
+  type Digests = Record<string, Record<string, unknown>>;
+  const combos = Object.entries((digest.load_combinations ?? {}) as Digests);
+  const cases = Object.entries((digest.load_cases ?? {}) as Digests);
+  const sets = combos.length ? combos : cases;
+  const over = (peakKey: string, atKey: string, where: string) => {
+    const best: Record<string, Record<string, unknown> & { value: number }> =
+      {};
+    for (const [name, set] of sets) {
+      const at = (set[atKey] ?? {}) as Record<string, unknown>;
+      for (const [component, value] of Object.entries(set[peakKey] ?? {})) {
+        if (typeof value !== "number") continue;
+        if (Math.abs(value) > Math.abs(best[component]?.value ?? 0)) {
+          best[component] = { value, in: name, [where]: at[component] };
+        }
+      }
+    }
+    return best;
+  };
+  return {
+    over: `${sets.length} ${combos.length ? "load combinations" : "load cases"}`,
+    member_forces: over(
+      "peak_member_forces",
+      "peak_member_forces_at_member",
+      "member",
+    ),
+    node_displacements: over(
+      "peak_node_displacements",
+      "peak_node_displacements_at_node",
+      "node",
+    ),
+    reactions: over("peak_reactions", "peak_reactions_at_node", "node"),
+  };
+}
+
+export interface DigestOptions {
+  selection?: ResultSelection;
+  /** `selection` already held against this document (resolveSelection). */
+  resolved?: ResolvedSelection;
+  /** Rows a table may run to over all its result sets; a host with a shorter answer gives fewer. */
+  tableMaxRows?: number;
+}
+
+function summarizeModal(modal: Record<string, unknown>) {
+  const modes = asEntries(modal.modes ?? modal).map(([, m]) => ({
+    natural_frequency: m.natural_frequency,
+    period: m.period,
+    effective_mass: m.effective_mass,
+  }));
+  return modes.length ? { modes } : modal;
+}
+
+function summarizeBuckling(buckling: Record<string, unknown>) {
+  const modes = asEntries(buckling.modes ?? buckling).map(([, m]) => ({
+    mode: m.mode ?? null,
+    // The engine's name is critical_load_factor. Reading only the aliases is how
+    // every summary used to drop alpha_cr, the number buckling exists to report.
+    alpha_cr: m.critical_load_factor ?? m.alpha_cr ?? m.eigenvalue ?? null,
+    classification: m.classification ?? null,
+  }));
+  if (!modes.length) return buckling;
+  const warnings = buckling.warnings;
+  return {
+    ...(buckling.reference ? { reference: buckling.reference } : {}),
+    modes,
+    ...(Array.isArray(warnings) && warnings.length ? { warnings } : {}),
+  };
+}
+
+// A member's force and displacement records, in the pairs that share columns.
+const MEMBER_RECORD_PAIRS: [string, string][] = [
+  ["local_maximums", "local_minimums"],
+  ["maximums", "minimums"],
+  ["local_start_forces", "local_end_forces"],
+  ["start_node_forces", "end_node_forces"],
+  ["local_displacement_start_node", "local_displacement_end_node"],
+];
+
+const isEmptyList = (v: unknown) => Array.isArray(v) && v.length === 0;
+
+/** Six significant digits throughout; whole numbers (ids, counts) as they are. */
+function rounded(value: unknown): unknown {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && !Number.isInteger(value)
+      ? Number(value.toPrecision(6))
+      : value;
+  }
+  if (Array.isArray(value)) return value.map(rounded);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, rounded(v)]),
+    );
+  }
+  return value;
+}
+
+/**
+ * One result set as an agent reads it. The engine writes 17 digits and every
+ * component: on a 20-node plane frame a node's displacement was 177
+ * characters, of which the three numbers that are not zero need 50, and 16 of
+ * the 20 reaction rows were nodes without a support. Left out here: components
+ * that are zero in the whole set, a reaction row that carries nothing, a
+ * member with nothing left, each member's deflected-shape stations (its peak
+ * stays) and, unless the caller named them, the end forces the digest tabled.
+ */
+function leanSet(
+  res: Record<string, unknown>,
+  pick: ReturnType<typeof pickOf>,
+  keep: { endForces: boolean; stations: boolean },
+): Record<string, unknown> {
+  const {
+    displacement_nodes,
+    reaction_nodes,
+    member_results,
+    plate_results,
+    summary: _counts,
+    errors_and_warnings,
+    solver_diagnostics,
+    ...rest
+  } = res ?? {};
+
+  const ofNodes = (block: unknown) =>
+    pick.tablesOfNodes ? asEntries(block).filter(inPick(pick.nodes)) : [];
+  const dispRows = ofNodes(displacement_nodes);
+  const reactionRows = carrying(ofNodes(reaction_nodes));
+
+  const memberRows = (
+    pick.tablesOfMembers
+      ? asEntries(member_results).filter(inPick(pick.members))
+      : []
+  ).map(([id, mr]): Entry => {
+    const kept = { ...mr };
+    if (!keep.stations) delete kept.member_displacements;
+    if (!keep.endForces) {
+      delete kept.local_start_forces;
+      delete kept.local_end_forces;
+    }
+    return [id, kept];
+  });
+  const members = new Map<string, Record<string, unknown>>(
+    memberRows.map(([id, mr]) => {
+      const paired = new Set(MEMBER_RECORD_PAIRS.flat());
+      return [
+        id,
+        Object.fromEntries(
+          Object.entries(mr)
+            .filter(([k, v]) => !paired.has(k) && !isEmptyList(v) && v != null)
+            .map(([k, v]) => [k, rounded(v)]),
+        ),
+      ];
+    }),
+  );
+  for (const pair of MEMBER_RECORD_PAIRS) {
+    const rows = memberRows.filter(([, mr]) => pair.some((k) => mr[k]));
+    if (!rows.length) continue;
+    const table = compactRows(
+      rows,
+      (mr) => pair.map((k) => mr[k] as Record<string, unknown> | undefined),
+      (mr, compact) =>
+        Object.fromEntries(
+          pair.filter((k) => mr[k]).map((k) => [k, compact(mr[k])]),
+        ),
+    );
+    for (const [id, records] of Object.entries(table)) {
+      Object.assign(members.get(id)!, records);
+    }
+  }
+  const memberTable = Object.fromEntries(
+    [...members].filter(([, mr]) => Object.keys(mr).length > 0),
+  );
+
+  const messages = errors_and_warnings as
+    | { errors?: unknown[]; warnings?: unknown[] }
+    | undefined;
+  return {
+    ...rest,
+    ...(dispRows.length
+      ? {
+          displacement_nodes: compactRows(
+            dispRows,
+            (rec) => [rec],
+            (rec, compact) => compact(rec),
+          ),
+        }
+      : {}),
+    ...(reactionRows.length
+      ? {
+          reaction_nodes: compactRows(
+            reactionRows,
+            (row) => [(row.nodal_forces ?? row) as Record<string, unknown>],
+            (row, compact) =>
+              row.nodal_forces
+                ? { ...row, nodal_forces: compact(row.nodal_forces) }
+                : compact(row),
+          ),
+        }
+      : {}),
+    ...(Object.keys(memberTable).length ? { member_results: memberTable } : {}),
+    // Plates are neither nodes nor members: naming those is not asking for them.
+    ...(rowCount(plate_results) && !pick.nodes && !pick.members
+      ? { plate_results }
+      : {}),
+    ...(messages?.errors?.length || messages?.warnings?.length
+      ? { errors_and_warnings }
+      : {}),
+    ...(solver_diagnostics
+      ? { solver_diagnostics: rounded(solver_diagnostics) }
+      : {}),
+  };
+}
+
+/**
+ * `results` of a standard answer: the sets and rows it is held to, each lean.
+ * Under a selection it is those result sets and nothing else: the checks, the
+ * modes and the plate mesh of the whole model were 42,000 of the 42,500
+ * characters of "one member in one combination" on a shed with code checks,
+ * and their headlines are in the digest above.
+ */
+function leanResults(
+  results: Record<string, unknown>,
+  selected: ResolvedSelection | undefined,
+  keep: { endForces: boolean; stations: boolean },
+): Record<string, unknown> {
+  const sets = selected?.sets;
+  const cases = asEntries(results.loadcases).filter(
+    ([key]) => !sets || sets.loadcases.includes(key),
+  );
+  const combos = asEntries(results.loadcombinations).filter(
+    ([key]) => !sets || sets.loadcombinations.includes(key),
+  );
+  const pick = pickOf(selected?.applied);
+  const lean = (entries: Entry[]) =>
+    Object.fromEntries(
+      entries.map(([name, res]) => [name, leanSet(res, pick, keep)]),
+    );
+  return {
+    ...(selected ? {} : results),
+    ...(results.loadcases ? { loadcases: lean(cases) } : {}),
+    ...(results.loadcombinations ? { loadcombinations: lean(combos) } : {}),
+  };
+}
+
+export interface ShapeOptions extends DigestOptions {
+  /** The caller's own result_filter named the end forces: leave them in. */
+  keepEndForces?: boolean;
+  /** Every block of a selection: the deflected-shape stations stay too. */
+  keepStations?: boolean;
+}
+
+/**
+ * Shape a solve result for an MCP response according to the requested detail
+ * level, and drop the HTML report unless it was asked for.
+ *
+ * `standard` is the digest followed by `results`. It used to be the solver's
+ * whole document, which opens with the input model: an agent had to read past
+ * its own input to reach a number, and a mechanism's error came after all of it.
+ */
+export function shapeSolveResult(
+  result: Record<string, unknown>,
+  detail: DetailLevel,
+  includeReport: boolean,
+  options: ShapeOptions | boolean = {},
+): unknown {
+  const opts: ShapeOptions =
+    typeof options === "boolean" ? { keepEndForces: options } : options;
+  const selected =
+    opts.resolved ??
+    (hasSelection(opts.selection)
+      ? resolveSelection(result, opts.selection!)
+      : undefined);
+  const digestOpts = { ...opts, resolved: selected };
+  if (detail === "summary") return digestSolveResult(result, digestOpts);
+  let results = result.results as Record<string, unknown> | undefined;
+  if (results && !includeReport && "report_html" in results) {
+    const { report_html: _dropped, ...rest } = results;
+    results = rest;
+  }
+  if (detail === "full") return results ? { ...result, results } : result;
+  const { note: _summaryNote, ...digest } = digestSolveResult(
+    result,
+    digestOpts,
+  ) as Record<string, unknown>;
+  const rawFx = digest.sign_convention
+    ? " There fx is the engine's own force on the member: compression positive in the envelopes and at its start (N = −fx)."
+    : "";
+  return {
+    ...digest,
+    detail: "standard",
+    note:
+      "Read `verdict` first: with usable false, no number here may be reported. The fields above are the solve reduced to its extremes, the reaction at every support that carries one (support_reactions) and each member's end forces in its own axes (member_end_forces); an end force acts on the member at that end, so the moment over a support is the end moment of a member that meets it. `results` below holds every member envelope, node displacement and reaction at six significant digits; a component that is zero throughout a result set is left out, and so is a reaction for a node that carries none." +
+      rawFx +
+      ' The input model is not repeated here: load_model returns it. combinations, nodes and members narrow the answer to what you name. detail:"full" adds section forces and the complete internal-force series.',
+    results: results
+      ? leanResults(results, selected, {
+          endForces: opts.keepEndForces ?? false,
+          stations: opts.keepStations ?? false,
+        })
+      : {},
+  };
+}

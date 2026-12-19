@@ -1,0 +1,32 @@
+{
+  "name": "fers-mcp",
+  "version": "2.143.0",
+  "private": true,
+  "description": "FERS structural finite-element tools for MCP clients (Claude Desktop, Claude Code, Cursor, VS Code, Codex, ChatGPT desktop), solving on your own machine.",
+  "license": "SEE LICENSE IN LICENSE",
+  "homepage": "https://ferscloud.com/mcp",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Jeroen124/FERS_mcp"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "smoke": "node scripts/smoke.mjs dist/fers-mcp.cjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@ferscloud/fers-calculation": "0.2.143",
+    "web-ifc": "0.0.81"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.26.0",
+    "@types/node": "25.2.3",
+    "ajv": "8.20.0",
+    "esbuild": "0.27.3",
+    "typescript": "5.9.3",
+    "zod": "3.25.76"
+  }
+}

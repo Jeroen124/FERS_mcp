@@ -1,0 +1,81 @@
+# FERS MCP server
+
+An MCP server for structural finite-element analysis. It lets an AI agent build a structural model, load it,
+solve it and check its members to the Eurocodes, instead of estimating by hand. The model is solved on your own
+machine by the FERS engine (Rust compiled to WebAssembly), inside this process: nothing is uploaded.
+
+- npm: [`@ferscloud/fers-mcp`](https://www.npmjs.com/package/@ferscloud/fers-mcp). Hosted endpoint, for clients
+  that cannot start a program: `https://ferscloud.com/api/mcp`. Documentation: [ferscloud.com/mcp](https://ferscloud.com/mcp).
+- Python SDK, Claude skill and Claude Code plugin: [FERS_core](https://github.com/Jeroen124/FERS_core).
+
+## Connect
+
+Node.js 18 or newer. Claude Code:
+
+```
+claude mcp add --transport stdio fers -- npx -y @ferscloud/fers-mcp
+```
+
+Claude Desktop, Cursor and most other clients:
+
+```json
+{
+  "mcpServers": {
+    "fers": { "command": "npx", "args": ["-y", "@ferscloud/fers-mcp"] }
+  }
+}
+```
+
+VS Code (`.vscode/mcp.json`) uses `servers` instead of `mcpServers`. Codex, ChatGPT desktop and the other options:
+[ferscloud.com/mcp](https://ferscloud.com/mcp#local).
+
+## What it does
+
+- **Models:** 3D frames, trusses and beams, with end releases, hinges, rigid offsets and cables, and plates or
+  shells with openings. Built from a few numbers (`create_beam`, `create_frame`), from any node and member graph
+  (`build_model`), or from an IFC file exported by a BIM program (`import_ifc`).
+- **Analyses:** first- and second-order (P-Delta) statics, natural frequencies, linear buckling (α_cr), and
+  seismic to EN 1998-1 (response spectrum or lateral force).
+- **Loads:** load cases, EN 1990 combinations generated in one call, self weight, and EN 1993-1-1 sway and bow
+  imperfections.
+- **Checks:** steel members to EN 1993-1-1 and timber members to EN 1995-1-1, each rule with its demand, capacity
+  and working, and an HTML hand-calculation report.
+- **Sections:** European (IPE, HEA, HEB, HEM, UPE, RHS, SHS, CHS, L), UK (UB, UC, PFC) and US (W, HP, HSS, Pipe)
+  libraries, or a section of your own (`create_section`).
+- **Units:** the model's own, SI by default.
+
+All 37 tools and 6 prompts, listed from the server itself: [TOOLS.md](TOOLS.md).
+
+**Not covered:** concrete, masonry and connection design; wind and snow load generation (give the loads); foundations;
+design checks to codes other than EN 1993-1-1 and EN 1995-1-1.
+
+## Limits
+
+Free for non-commercial use, with models up to 100 members. Commercial use, and models up to 10,000 members, need a
+FERS Pro API key ([ferscloud.com/pricing](https://ferscloud.com/pricing)), set as `FERS_API_KEY`. With a key, the
+server sends only that key to FERS Cloud, for a 30-minute solve token that the engine checks offline. Without one,
+nothing leaves your machine.
+
+## Build from source
+
+```
+npm ci
+npm run build   # dist/fers-mcp.cjs
+npm run smoke   # runs it over stdio: checks a beam, solves a frame, imports an IFC file
+```
+
+## How it is checked
+
+FERS is written by a structural engineer, with AI coding tools. The server's tests run before every release,
+and the published package is installed into an empty folder and driven over stdio before it goes to npm. The
+engine is held to closed-form beam results and nine NAFEMS benchmarks
+([FERS_core/tests](https://github.com/Jeroen124/FERS_core/tree/main/tests)); each benchmark's target, result
+and error is on [ferscloud.com/nafems](https://ferscloud.com/nafems), solved live in your browser.
+
+This repository is updated at every release, and its version is the npm version. Changes are made in the main
+FERS codebase, so pull requests are not merged here; issues are welcome.
+
+## Licence
+
+PolyForm Strict 1.0.0: free for any non-commercial purpose. Commercial use needs a paid FERS Cloud plan
+([ferscloud.com/pricing](https://ferscloud.com/pricing)). See [LICENSE](LICENSE).

@@ -1,0 +1,1140 @@
+// src/lib/mcpMutations.ts
+// ─────────────────────────────────────────────────────────────────────────────
+// Model-mutation helpers behind the MCP authoring tools.
+//
+// Every function here has the same shape as the existing `addUnityCheckToModel`:
+//   (model, args) -> { ok: true, model } | { ok: false, error }
+// so tools compose — the output of one is the input of the next — without
+// inventing a second model format or holding server-side state.
+//
+// A lot of the code below exists to defend against engine behaviour that is
+// silent rather than wrong-looking. All of these were established by solving
+// real models against the 0.2.52 WASM engine, not read off the schema:
+//
+//   * Analysis structs have no `serde(deny_unknown_fields)`. `nonlinear_methd`
+//     solves fine and quietly gives you the corotational default. So we
+//     whitelist every key we write against the generated schema.
+//   * Load `direction` vectors are NOT normalised by the engine: magnitude is
+//     multiplied component-wise, so [0,-2,0] silently doubles the load. We
+//     normalise and keep the size in `magnitude`.
+//   * An all-zero direction applies nothing, with no warning. Rejected here.
+//   * `limit_state` is the only combination field the solver reads, and a null
+//     one makes every SLS check a silent no-op that reads as a pass.
+//   * Several fields accept a MISSING key but reject an explicit `null`
+//     (they are `serde(default)` on non-Option types). LLM clients pad unused
+//     optional fields with null, so nulls are stripped rather than written.
+//   * Externally-tagged enums must be REPLACED, never deep-merged: merging
+//     {"LoadCombination":1} with {"LoadCase":2} yields an object with both keys,
+//     which the engine rejects with an unhelpful "expected value".
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { miss, missedOption, type Miss } from "~/lib/mcp-core/miss";
+import { schemaProperties } from "~/lib/unityCheckAuthoring";
+import {
+  generateEc0Combinations,
+  guessActionType,
+  withTimberDefaults,
+  type ActionType,
+  type GeneratorLoadCase,
+} from "~/lib/combinationGenerator";
+import { solveAssumptions } from "~/lib/solveAssumptions";
+
+export type MutationResult =
+  | { ok: true; model: Record<string, unknown>; info?: Record<string, unknown> }
+  | { ok: false; error: string; misses?: Miss[] };
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Doc = Record<string, any>;
+
+const fail = (error: string, misses?: Miss[]): MutationResult => ({
+  ok: false,
+  error,
+  ...(misses?.length ? { misses } : {}),
+});
+
+export function parseModel(
+  json: unknown,
+): { ok: true; model: Doc } | { ok: false; error: string } {
+  if (typeof json !== "string")
+    return { ok: false, error: "model must be a JSON string." };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch (e) {
+    return {
+      ok: false,
+      error: `model is not valid JSON: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "model must be a JSON object." };
+  }
+  return { ok: true, model: parsed as Doc };
+}
+
+export function parseJsonArg(
+  json: unknown,
+  what: string,
+): { ok: true; value: unknown } | { ok: false; error: string } {
+  if (json == null || json === "") return { ok: true, value: undefined };
+  if (typeof json !== "string") return { ok: true, value: json };
+  try {
+    return { ok: true, value: JSON.parse(json) };
+  } catch (e) {
+    return {
+      ok: false,
+      error: `${what} is not valid JSON: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+}
+
+/** `analysis`, created if absent. */
+function analysisOf(model: Doc): Doc {
+  if (!model.analysis || typeof model.analysis !== "object")
+    model.analysis = {};
+  return model.analysis as Doc;
+}
+
+export function listOf(parent: Doc, key: string): Doc[] {
+  if (!Array.isArray(parent[key])) parent[key] = [];
+  return parent[key] as Doc[];
+}
+
+/** Ids are allocated max+1: the engine rejects duplicates outright. */
+export function nextId(list: Doc[]): number {
+  return (
+    list.reduce(
+      (m, x) => (typeof x?.id === "number" && x.id > m ? x.id : m),
+      0,
+    ) + 1
+  );
+}
+
+/** Collect member ids from both `model.members` and member_sets[].members. */
+export function memberIdsOf(model: Doc): Set<number> {
+  const out = new Set<number>();
+  const push = (arr: unknown) => {
+    if (Array.isArray(arr))
+      for (const m of arr) if (typeof m?.id === "number") out.add(m.id);
+  };
+  push(model.model?.members);
+  if (Array.isArray(model.model?.member_sets))
+    for (const s of model.model.member_sets) push(s?.members);
+  return out;
+}
+
+/**
+ * The engine's own words (0.2.85) for refusing a load along a cable's span.
+ * Before that it took such a load at the cable's two end nodes: the cable's
+ * force and sag ignored it, and the share at a supported end was in no reaction.
+ */
+export const CABLE_SPAN_LOAD =
+  "A cable takes no load along its span: its own weight is in the catenary, and any other load there would reach neither its force nor its sag. Apply the load to nodes instead";
+
+function isCable(model: Doc, memberId: number): boolean {
+  const sets: Doc[] = Array.isArray(model.model?.member_sets)
+    ? model.model.member_sets
+    : [];
+  const members: Doc[] = [
+    ...(Array.isArray(model.model?.members) ? model.model.members : []),
+    ...sets.flatMap((s) => (Array.isArray(s?.members) ? s.members : [])),
+  ];
+  return members.some((m) => m?.id === memberId && m?.member_type === "Cable");
+}
+
+/** Loads already on these members' spans, as "kind id (case id)". */
+export function spanLoadsOn(model: Doc, memberIds: number[]): string[] {
+  const ids = new Set(memberIds);
+  const cases: Doc[] = Array.isArray(model.analysis?.load_cases)
+    ? model.analysis.load_cases
+    : [];
+  const interior = (l: Doc) => l?.position > 0 && l?.position < 1;
+  const found: string[] = [];
+  for (const lc of cases) {
+    const scan = (key: string, label: string, keep: (l: Doc) => boolean) => {
+      for (const l of Array.isArray(lc?.[key]) ? (lc[key] as Doc[]) : [])
+        if (ids.has(l?.member) && keep(l))
+          found.push(`${label} ${l.id} (case ${lc.id})`);
+    };
+    scan("distributed_loads", "distributed load", () => true);
+    scan("member_point_loads", "member point load", interior);
+    scan("member_point_moments", "member point moment", interior);
+  }
+  return found;
+}
+
+function nodeIdsOf(model: Doc): Set<number> {
+  const out = new Set<number>();
+  if (Array.isArray(model.model?.nodes))
+    for (const n of model.model.nodes)
+      if (typeof n?.id === "number") out.add(n.id);
+  return out;
+}
+
+// ─── Shared numeric hygiene ──────────────────────────────────────────────────
+
+/**
+ * The engine does not coerce: `num_modes: "2"` is `invalid type: string`, and
+ * `2.5` is `invalid type: floating point`. LLM clients send both.
+ */
+export function coerceNumber(v: unknown): number | undefined {
+  if (v == null || v === "") return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+const INT_FIELDS = new Set([
+  "num_modes",
+  "max_iterations",
+  "load_case_id",
+  "self_weight_load_case_id",
+  "id",
+]);
+
+/**
+ * Normalise one settings patch, recursing into nested objects so a spectrum or
+ * an eigen reference gets the same treatment:
+ *   - drop nulls — several fields are `serde(default)` on a non-Option type, so
+ *     they accept a MISSING key but hard-reject an explicit null, and LLM
+ *     clients pad unused optional fields with null;
+ *   - coerce numeric strings ("2" -> 2), because the engine will not;
+ *   - round the fields typed as integers ("invalid type: floating point 2.5").
+ */
+function cleanPatch(patch: Doc): Doc {
+  const out: Doc = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null || v === undefined) continue; // LLM null padding
+    if (v === "true" || v === "false") {
+      out[k] = v === "true";
+    } else if (typeof v === "number") {
+      out[k] = INT_FIELDS.has(k) ? Math.round(v) : v;
+    } else if (
+      typeof v === "string" &&
+      v.trim() !== "" &&
+      Number.isFinite(Number(v))
+    ) {
+      const n = Number(v);
+      out[k] = INT_FIELDS.has(k) ? Math.round(n) : n;
+    } else if (v && typeof v === "object" && !Array.isArray(v)) {
+      out[k] = cleanPatch(v as Doc);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+/** Reject keys the schema does not define, because the engine would ignore them. */
+function rejectUnknownKeys(
+  patch: Doc,
+  schemaName: string,
+  label: string,
+): { error: string; misses: Miss[] } | null {
+  const known = schemaProperties(schemaName);
+  if (!known) return null;
+  const bad = Object.keys(patch).filter((k) => !known.has(k));
+  if (!bad.length) return null;
+  return {
+    error: `${label}: unknown field(s) ${bad.join(", ")}. The solver would SILENTLY IGNORE these and use defaults, so they are rejected here. Valid fields: ${[...known].sort().join(", ")}. Call get_schema("${schemaName}") for types and meanings.`,
+    misses: bad.map((k) => miss("unknown_field", `${label}.${k}`)),
+  };
+}
+
+// ─── set_analysis ────────────────────────────────────────────────────────────
+
+/**
+ * The five fields `AnalysisOptions` requires with no serde default. If the model
+ * arrives without an options block we seed these, or the solve dies with
+ * `missing field ...` rather than anything an agent could act on.
+ */
+const REQUIRED_OPTION_DEFAULTS = {
+  solve_loadcases: true,
+  tolerance: 1e-6,
+  max_iterations: 30,
+  dimensionality: "3D",
+  order: "LINEAR",
+  rigid_strategy: "RigidMember",
+} as const;
+
+/**
+ * Fields whose value is an externally-tagged enum or a whole array. Deep-merging
+ * these corrupts them ({"LoadCombination":1} + {"LoadCase":2} = both keys, which
+ * the engine rejects), so they are always replaced wholesale.
+ */
+const REPLACE_WHOLESALE = new Set([
+  "reference",
+  "references",
+  "stiffness_reference",
+  "spectrum_x",
+  "spectrum_y",
+  "spectrum_z",
+  "directions",
+  "mass_sources",
+  "pdelta_suppress_axes",
+  "gravity_direction",
+]);
+
+function mergeSettings(target: Doc, patch: Doc): Doc {
+  for (const [k, v] of Object.entries(patch)) {
+    if (REPLACE_WHOLESALE.has(k) || Array.isArray(v) || v === null)
+      target[k] = v;
+    else if (
+      v &&
+      typeof v === "object" &&
+      target[k] &&
+      typeof target[k] === "object"
+    )
+      mergeSettings(target[k] as Doc, v as Doc);
+    else target[k] = v;
+  }
+  return target;
+}
+
+const ANALYSIS_BLOCKS = {
+  modal: "ModalAnalysisSettings",
+  buckling: "BucklingAnalysisSettings",
+  seismic: "SeismicAnalysisSettings",
+} as const;
+
+type AnalysisBlock = keyof typeof ANALYSIS_BLOCKS;
+
+export interface SetAnalysisArgs {
+  model: unknown;
+  options?: unknown;
+  modal?: unknown;
+  buckling?: unknown;
+  seismic?: unknown;
+  clear?: unknown;
+}
+
+export function setAnalysis(args: SetAnalysisArgs): MutationResult {
+  const parsed = parseModel(args.model);
+  if (!parsed.ok) return parsed;
+  const model = parsed.model;
+  const analysis = analysisOf(model);
+
+  const sub: Record<string, unknown> = {};
+  for (const key of [
+    "options",
+    "modal",
+    "buckling",
+    "seismic",
+    "clear",
+  ] as const) {
+    const r = parseJsonArg(args[key], key);
+    if (!r.ok) return fail(r.error);
+    sub[key] = r.value;
+  }
+
+  // `clear` first, so clear + set in one call means "replace".
+  if (sub.clear !== undefined) {
+    const names = Array.isArray(sub.clear) ? sub.clear : [sub.clear];
+    for (const n of names) {
+      if (!(String(n) in ANALYSIS_BLOCKS)) {
+        return fail(
+          `clear: "${String(n)}" is not a clearable block. Use any of: modal, buckling, seismic.`,
+        );
+      }
+      delete analysis[String(n)];
+    }
+  }
+
+  // ── options ──
+  if (sub.options !== undefined) {
+    if (
+      !sub.options ||
+      typeof sub.options !== "object" ||
+      Array.isArray(sub.options)
+    ) {
+      return fail("options must be a JSON object.");
+    }
+    const patch = cleanPatch(sub.options as Doc);
+    const bad = rejectUnknownKeys(patch, "AnalysisOptions", "options");
+    if (bad) return fail(bad.error, bad.misses);
+    if (!analysis.options || typeof analysis.options !== "object") {
+      analysis.options = { ...REQUIRED_OPTION_DEFAULTS };
+    }
+    mergeSettings(analysis.options as Doc, patch);
+  }
+
+  // ── modal / buckling / seismic ──
+  for (const block of Object.keys(ANALYSIS_BLOCKS) as AnalysisBlock[]) {
+    const value = sub[block];
+    if (value === undefined) continue;
+    if (value === null || value === "null") {
+      delete analysis[block];
+      continue;
+    }
+    if (typeof value !== "object" || Array.isArray(value)) {
+      return fail(`${block} must be a JSON object (or "null" to remove it).`);
+    }
+    const patch = cleanPatch(value as Doc);
+    const bad = rejectUnknownKeys(patch, ANALYSIS_BLOCKS[block], block);
+    if (bad) return fail(bad.error, bad.misses);
+    if (!analysis[block] || typeof analysis[block] !== "object")
+      analysis[block] = {};
+    mergeSettings(analysis[block] as Doc, patch);
+  }
+
+  // ── cross-reference validation ──
+  // The engine validates a bad LoadCombination id cleanly, but a bad LoadCase id
+  // is NOT validated: the load vector comes back all zeros and you get the
+  // baffling "the B matrix is zero on all free DOFs — nothing to vibrate".
+  const caseIds = new Set(
+    (analysis.load_cases ?? [])
+      .map((c: Doc) => c?.id)
+      .filter((x: unknown) => typeof x === "number"),
+  );
+  const comboIds = new Set(
+    (analysis.load_combinations ?? [])
+      .map((c: Doc) => c?.id)
+      .filter((x: unknown) => typeof x === "number"),
+  );
+  const refError = (path: string, ref: unknown): string | null => {
+    if (!ref || typeof ref !== "object") return null;
+    const r = ref as Doc;
+    if ("LoadCase" in r && !caseIds.has(Number(r.LoadCase)))
+      return `${path} references load case ${r.LoadCase}, which this model does not define (${caseIds.size ? `defined: ${[...caseIds].join(", ")}` : "no load cases defined"}). The engine does NOT catch this — you would get an all-zero eigenproblem instead.`;
+    if ("LoadCombination" in r && !comboIds.has(Number(r.LoadCombination)))
+      return `${path} references load combination ${r.LoadCombination}, which this model does not define (${comboIds.size ? `defined: ${[...comboIds].join(", ")}` : "no load combinations defined"}).`;
+    if (!("LoadCase" in r) && !("LoadCombination" in r))
+      return `${path} must be {"LoadCase": <id>} or {"LoadCombination": <id>} — these enums are externally tagged.`;
+    return null;
+  };
+
+  for (const [path, ref] of [
+    ["buckling.reference", analysis.buckling?.reference],
+    ["modal.stiffness_reference", analysis.modal?.stiffness_reference],
+    ["seismic.stiffness_reference", analysis.seismic?.stiffness_reference],
+  ] as const) {
+    const err = ref == null ? null : refError(path, ref);
+    if (err) return fail(err);
+  }
+  if (Array.isArray(analysis.buckling?.references)) {
+    if (!analysis.buckling.references.length)
+      return fail(
+        "buckling.references is empty — give at least one reference, or use `reference` / `all_combinations`.",
+      );
+    for (let i = 0; i < analysis.buckling.references.length; i++) {
+      const err = refError(
+        `buckling.references[${i}]`,
+        analysis.buckling.references[i],
+      );
+      if (err) return fail(err);
+    }
+  }
+  for (const [i, src] of (analysis.seismic?.mass_sources ?? []).entries()) {
+    if (
+      src &&
+      typeof src === "object" &&
+      !caseIds.has(Number((src as Doc).load_case_id))
+    ) {
+      return fail(
+        `seismic.mass_sources[${i}].load_case_id ${(src as Doc).load_case_id} is not a load case in this model.`,
+      );
+    }
+  }
+  const swId = (analysis.options as Doc)?.self_weight_load_case_id;
+  if (swId != null && !caseIds.has(Number(swId))) {
+    return fail(
+      `options.self_weight_load_case_id ${swId} is not a load case in this model. Point it at the permanent-load case (G) your combinations factor, creating it with add_load_case first. Without the field the self-weight goes into a case of its own that no combination includes, and a model whose combinations all leave it out is refused at solve time.`,
+    );
+  }
+
+  // Buckling needs exactly one reference form.
+  const b = analysis.buckling as Doc | undefined;
+  if (b && !b.all_combinations && !b.references && !b.reference) {
+    return fail(
+      'buckling needs a reference: one of reference ({"LoadCombination":1}), references ([...]) or all_combinations:true. Buckling linearises about a load state, so it cannot run without one.',
+    );
+  }
+  if (b && b.include_geometric_stiffness && !b.stiffness_reference) {
+    return fail(
+      "buckling.include_geometric_stiffness requires stiffness_reference.",
+    );
+  }
+  for (const block of ["modal", "seismic"] as const) {
+    const s = analysis[block] as Doc | undefined;
+    if (s?.include_geometric_stiffness && !s.stiffness_reference) {
+      return fail(
+        `${block}.include_geometric_stiffness requires ${block}.stiffness_reference — the geometric stiffness has to be built from some load state.`,
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    model,
+    info: {
+      // Echoed so the caller sees the merge took: an agent that set P_DELTA and
+      // switched shear deformation off could not tell from analysis_blocks alone.
+      options: analysis.options ?? null,
+      assumptions: solveAssumptions(model),
+      analysis_blocks: Object.keys(ANALYSIS_BLOCKS).filter((k) => analysis[k]),
+    },
+  };
+}
+
+// ─── Load authoring ──────────────────────────────────────────────────────────
+
+const EMPTY_LOAD_ARRAYS = {
+  nodal_loads: [],
+  nodal_moments: [],
+  distributed_loads: [],
+  surface_loads: [],
+  member_point_loads: [],
+  member_point_moments: [],
+  plate_pressures: [],
+};
+
+export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
+  const parsed = parseModel(modelJson);
+  if (!parsed.ok) return parsed;
+  if (typeof name !== "string" || !name.trim()) {
+    return fail(
+      "name is required — results.loadcases is keyed by it, so make it descriptive and unique.",
+    );
+  }
+  const analysis = analysisOf(parsed.model);
+  const cases = listOf(analysis, "load_cases");
+  if (cases.some((c) => c?.name === name)) {
+    return fail(
+      `A load case named "${name}" already exists. Results are keyed by name, so names must be unique.`,
+    );
+  }
+  const id = nextId(cases);
+  cases.push({ id, name, ...structuredClone(EMPTY_LOAD_ARRAYS) });
+  return { ok: true, model: parsed.model, info: { load_case_id: id } };
+}
+
+export type LoadKind =
+  | "nodal_force"
+  | "nodal_moment"
+  | "distributed"
+  | "member_point_force"
+  | "member_point_moment"
+  | "surface"
+  | "plate_pressure";
+
+/** Which load array each kind appends to — this is what decides the physics. */
+const LOAD_ARRAY: Record<LoadKind, string> = {
+  nodal_force: "nodal_loads",
+  nodal_moment: "nodal_moments",
+  distributed: "distributed_loads",
+  member_point_force: "member_point_loads",
+  member_point_moment: "member_point_moments",
+  surface: "surface_loads",
+  plate_pressure: "plate_pressures",
+};
+
+export interface AddLoadArgs {
+  model: unknown;
+  load_case_id: unknown;
+  kind: unknown;
+  magnitude: unknown;
+  direction_x?: unknown;
+  direction_y?: unknown;
+  direction_z?: unknown;
+  node?: unknown;
+  member?: unknown;
+  position?: unknown;
+  start_frac?: unknown;
+  end_frac?: unknown;
+  end_magnitude?: unknown;
+  axes?: unknown;
+  polygon?: unknown;
+  distribution_dx?: unknown;
+  distribution_dy?: unknown;
+  distribution_dz?: unknown;
+  surface_id?: unknown;
+  plate_element_id?: unknown;
+  projected?: unknown;
+}
+
+export function addLoad(args: AddLoadArgs): MutationResult {
+  const parsed = parseModel(args.model);
+  if (!parsed.ok) return parsed;
+  const model = parsed.model;
+  const analysis = analysisOf(model);
+
+  const kind = String(args.kind ?? "") as LoadKind;
+  if (!(kind in LOAD_ARRAY)) {
+    return fail(
+      `kind must be one of: ${Object.keys(LOAD_ARRAY).join(", ")}. Got "${String(args.kind)}".`,
+      [missedOption("kind", args.kind)],
+    );
+  }
+
+  const caseId = coerceNumber(args.load_case_id);
+  const cases = listOf(analysis, "load_cases");
+  const lc = cases.find((c) => c?.id === caseId);
+  if (!lc) {
+    return fail(
+      `No load case with id ${String(args.load_case_id)}. Existing: ${
+        cases.length
+          ? cases.map((c) => `${c.id} ("${c.name}")`).join(", ")
+          : "none — call add_load_case first"
+      }.`,
+    );
+  }
+
+  const magnitude = coerceNumber(args.magnitude);
+  if (magnitude === undefined)
+    return fail("magnitude is required and must be a number.");
+
+  // Direction: normalised here because the engine multiplies component-wise, so
+  // an un-normalised [0,-2,0] silently doubles the load.
+  const dir = [
+    coerceNumber(args.direction_x) ?? 0,
+    coerceNumber(args.direction_y) ?? 0,
+    coerceNumber(args.direction_z) ?? 0,
+  ];
+  const norm = Math.hypot(...dir);
+  if (norm === 0) {
+    return fail(
+      "direction is zero (direction_x/y/z all 0 or omitted). The engine would apply nothing at all and never warn. Gravity is direction_y = -1.",
+    );
+  }
+  const unit = dir.map((c) => c / norm) as [number, number, number];
+
+  const record: Doc = { magnitude };
+
+  switch (kind) {
+    case "nodal_force":
+    case "nodal_moment": {
+      const node = coerceNumber(args.node);
+      if (node === undefined)
+        return fail(`kind "${kind}" requires \`node\` (a node id).`);
+      const nodes = nodeIdsOf(model);
+      if (nodes.size && !nodes.has(node)) {
+        return fail(`node ${node} does not exist in this model.`);
+      }
+      record.node = node;
+      record.direction = unit;
+      // Required on the wire, lowercase only. Since engine 0.2.139/0.2.140 it
+      // decides force vs moment in either list, so it must match the array.
+      record.load_type = kind === "nodal_force" ? "force" : "moment";
+      break;
+    }
+    case "distributed": {
+      const member = coerceNumber(args.member);
+      if (member === undefined)
+        return fail('kind "distributed" requires `member`.');
+      const members = memberIdsOf(model);
+      if (members.size && !members.has(member)) {
+        return fail(`member ${member} does not exist in this model.`);
+      }
+      if (isCable(model, member)) {
+        return fail(
+          `member ${member} is a Cable, and the solve rejects a distributed load on one. ${CABLE_SPAN_LOAD}.`,
+        );
+      }
+      const startFrac = coerceNumber(args.start_frac) ?? 0;
+      const endFrac = coerceNumber(args.end_frac) ?? 1;
+      if (!(startFrac >= 0 && endFrac <= 1 && startFrac < endFrac)) {
+        return fail(
+          `start_frac (${startFrac}) must be >= 0, less than end_frac (${endFrac}), and end_frac <= 1.`,
+        );
+      }
+      record.member = member;
+      record.direction = unit;
+      record.start_frac = startFrac;
+      record.end_frac = endFrac;
+      // All three are required with no serde default; omitting one is a hard
+      // InvalidJson. A uniform load simply repeats the magnitude.
+      record.end_magnitude = coerceNumber(args.end_magnitude) ?? magnitude;
+      break;
+    }
+    case "member_point_force":
+    case "member_point_moment": {
+      const member = coerceNumber(args.member);
+      if (member === undefined)
+        return fail(`kind "${kind}" requires \`member\`.`);
+      const members = memberIdsOf(model);
+      if (members.size && !members.has(member)) {
+        return fail(`member ${member} does not exist in this model.`);
+      }
+      const rawPos = coerceNumber(args.position);
+      if (rawPos === undefined) {
+        return fail(
+          `kind "${kind}" requires \`position\` (0 = start node, 1 = end node).`,
+        );
+      }
+      // The engine does NOT range-check this; 1.3 silently dumps the load on the
+      // far support.
+      const position = Math.min(Math.max(rawPos, 0), 1);
+      // At an end it is a load on that node, which a cable carries.
+      if (isCable(model, member) && position > 0 && position < 1) {
+        return fail(
+          `member ${member} is a Cable, and the solve rejects a point load or moment inside its span (position ${position}). ${CABLE_SPAN_LOAD}.`,
+        );
+      }
+      record.member = member;
+      record.position = position;
+      record.direction = unit;
+      const axes =
+        args.axes == null ? "global" : String(args.axes).toLowerCase();
+      if (axes !== "global" && axes !== "local") {
+        return fail(
+          `axes must be "global" or "local" (got "${String(args.axes)}").`,
+        );
+      }
+      record.axes = axes; // never null — the engine rejects an explicit null here
+      break;
+    }
+    case "surface": {
+      const poly = parseJsonArg(args.polygon, "polygon");
+      if (!poly.ok) return fail(poly.error);
+      if (!Array.isArray(poly.value) || poly.value.length < 3) {
+        return fail(
+          'kind "surface" requires `polygon`: at least 3 vertices, planar and convex, e.g. [[0,0,0],[6,0,0],[6,0,4],[0,0,4]].',
+        );
+      }
+      record.direction = unit;
+      // The field is `polygon` (SurfaceLoad requires id/polygon/magnitude/
+      // direction) and its vertices are the one place FERS wants OBJECTS rather
+      // than [x,y,z] arrays.
+      record.polygon = poly.value.map((v: unknown) =>
+        Array.isArray(v)
+          ? { X: Number(v[0]) || 0, Y: Number(v[1]) || 0, Z: Number(v[2]) || 0 }
+          : v,
+      );
+      const dd = [
+        coerceNumber(args.distribution_dx),
+        coerceNumber(args.distribution_dy),
+        coerceNumber(args.distribution_dz),
+      ];
+      if (dd.some((c) => c !== undefined)) {
+        record.distribution_direction = dd.map((c) => c ?? 0);
+      }
+      break;
+    }
+    case "plate_pressure": {
+      const surfaceId = coerceNumber(args.surface_id);
+      const elementId = coerceNumber(args.plate_element_id);
+      if (surfaceId === undefined && elementId === undefined) {
+        return fail(
+          'kind "plate_pressure" requires `surface_id` (preferred) or `plate_element_id`. Element ids are generated by the mesher and change whenever the mesh changes.',
+        );
+      }
+      record.direction = unit;
+      // PlatePressureTarget is INTERNALLY tagged — the usual external tagging
+      // fails with "missing field kind".
+      record.target =
+        surfaceId !== undefined
+          ? { kind: "Surface", surface_id: surfaceId }
+          : { kind: "Element", plate_element_id: elementId };
+      // `projected` rejects an explicit null, so only write a real boolean.
+      const projected =
+        args.projected == null
+          ? undefined
+          : args.projected === "false"
+            ? false
+            : Boolean(args.projected);
+      if (projected !== undefined) record.projected = projected;
+      break;
+    }
+  }
+
+  const arrayKey = LOAD_ARRAY[kind];
+  const arr = listOf(lc, arrayKey);
+  record.id = nextId(arr);
+  arr.push(record);
+
+  return {
+    ok: true,
+    model,
+    info: {
+      load_id: record.id,
+      added_to: `analysis.load_cases[id=${caseId}].${arrayKey}`,
+      ...(kind === "plate_pressure"
+        ? {
+            units_note:
+              "plate_pressure magnitude is force per area in the model's own units, like every other load (N and m give N/m², kN and m give kN/m²).",
+          }
+        : {}),
+    },
+  };
+}
+
+export interface AddCombinationArgs {
+  model: unknown;
+  name: unknown;
+  factors: unknown;
+  limit_state?: unknown;
+  situation?: unknown;
+  check?: unknown;
+}
+
+export function addLoadCombination(args: AddCombinationArgs): MutationResult {
+  const parsed = parseModel(args.model);
+  if (!parsed.ok) return parsed;
+  const analysis = analysisOf(parsed.model);
+  if (typeof args.name !== "string" || !args.name.trim()) {
+    return fail("name is required.");
+  }
+  const f = parseJsonArg(args.factors, "factors");
+  if (!f.ok) return fail(f.error);
+
+  const caseIds = new Set(
+    (analysis.load_cases ?? [])
+      .map((c: Doc) => c?.id)
+      .filter((x: unknown) => typeof x === "number"),
+  );
+  let factors: Array<{ load_case_id: number; factor: number }> = [];
+  if (Array.isArray(f.value)) {
+    factors = f.value.map((x: Doc) => ({
+      load_case_id: Math.round(Number(x?.load_case_id)),
+      factor: Number(x?.factor),
+    }));
+  } else if (f.value && typeof f.value === "object") {
+    factors = Object.entries(f.value as Record<string, unknown>).map(
+      ([k, v]) => ({
+        load_case_id: Math.round(Number(k)),
+        factor: Number(v),
+      }),
+    );
+  } else {
+    return fail(
+      'factors is required: either {"1": 1.35, "2": 1.5} or [{"load_case_id":1,"factor":1.35}].',
+    );
+  }
+  if (!factors.length) {
+    return fail(
+      "factors is empty. The engine accepts this and silently produces an all-zero combination, so it is rejected here.",
+    );
+  }
+  for (const x of factors) {
+    if (!Number.isFinite(x.load_case_id) || !Number.isFinite(x.factor)) {
+      return fail(
+        "Every factor needs a numeric load_case_id and a numeric factor.",
+      );
+    }
+    if (caseIds.size && !caseIds.has(x.load_case_id)) {
+      return fail(
+        `factors references load case ${x.load_case_id}, which does not exist (defined: ${[...caseIds].join(", ") || "none"}).`,
+      );
+    }
+  }
+  const seen = new Set<number>();
+  for (const x of factors) {
+    if (seen.has(x.load_case_id))
+      return fail(
+        `load case ${x.load_case_id} appears more than once in factors.`,
+      );
+    seen.add(x.load_case_id);
+  }
+
+  const combos = listOf(analysis, "load_combinations");
+  if (combos.some((c) => c?.name === args.name)) {
+    return fail(
+      `A combination named "${args.name}" already exists. Results are keyed by name (duplicates get auto-suffixed "(2)"), so keep them unique.`,
+    );
+  }
+
+  const limitState = args.limit_state == null ? null : String(args.limit_state);
+  if (
+    limitState !== null &&
+    !["ULS", "SLS", "FLS", "ALS"].includes(limitState)
+  ) {
+    return fail(
+      `limit_state must be one of ULS, SLS, FLS, ALS (case-sensitive). Got "${limitState}".`,
+    );
+  }
+
+  const id = nextId(combos);
+  combos.push({
+    id,
+    name: args.name,
+    load_case_factors: factors,
+    situation: args.situation == null ? null : String(args.situation),
+    check: args.check == null ? "ALL" : String(args.check), // required on the wire
+    limit_state: limitState,
+  });
+
+  return {
+    ok: true,
+    model: parsed.model,
+    info: {
+      load_combination_id: id,
+      ...(limitState === null
+        ? {
+            warning:
+              "limit_state is null. This is the ONLY combination field the solver reads: every limit-state-scoped unity check (all SLS deflection checks) will silently return an empty result against this combination, which reads as a pass.",
+          }
+        : {}),
+    },
+  };
+}
+
+// ─── EN 1990 combination generator ───────────────────────────────────────────
+
+export interface GenerateEc0Args {
+  model: unknown;
+  actions?: unknown;
+  include_uls?: unknown;
+  include_sls?: unknown;
+  include_favorable?: unknown;
+  replace_existing?: unknown;
+}
+
+/**
+ * Build the whole EN 1990 combination set in one call.
+ *
+ * Reuses `generateEc0Combinations` — the same generator the web app's dialog
+ * uses — so the agent surface and the UI can never disagree about what 6.10
+ * means. It already stamps `limit_state`, which is the field deciding whether
+ * limit-state-scoped checks evaluate at all.
+ */
+export function generateLoadCombinationsEc0(
+  args: GenerateEc0Args,
+): MutationResult {
+  const parsed = parseModel(args.model);
+  if (!parsed.ok) return parsed;
+  const analysis = analysisOf(parsed.model);
+  const cases = listOf(analysis, "load_cases");
+  if (!cases.length) {
+    return fail(
+      "This model has no load cases — add some with add_load_case first.",
+    );
+  }
+
+  const a = parseJsonArg(args.actions, "actions");
+  if (!a.ok) return fail(a.error);
+
+  // {"1":"G","2":"S"} or [{"load_case_id":1,"action":"G"}]. Anything omitted is
+  // guessed from the case name, exactly as the web dialog pre-fills it.
+  const declared = new Map<number, ActionType>();
+  const record = (id: unknown, action: unknown) => {
+    const n = coerceNumber(id);
+    const t = String(action ?? "").toUpperCase();
+    if (n !== undefined && ["G", "Q", "S", "W"].includes(t)) {
+      declared.set(n, t as ActionType);
+    }
+  };
+  if (Array.isArray(a.value)) {
+    for (const x of a.value) {
+      record((x as Doc)?.load_case_id, (x as Doc)?.action);
+    }
+  } else if (a.value && typeof a.value === "object") {
+    for (const [k, v] of Object.entries(a.value as Record<string, unknown>)) {
+      record(k, v);
+    }
+  }
+  for (const id of declared.keys()) {
+    if (!cases.some((c) => c?.id === id)) {
+      return fail(`actions references load case ${id}, which does not exist.`);
+    }
+  }
+
+  const generatorCases: GeneratorLoadCase[] = cases.map((c) => ({
+    id: c.id as number,
+    name: String(c.name ?? `LC ${c.id}`),
+    actionType:
+      declared.get(c.id as number) ?? guessActionType(String(c.name ?? "")),
+  }));
+
+  const truthy = (v: unknown, dflt: boolean) =>
+    v == null ? dflt : v === "false" ? false : Boolean(v);
+  const replace = truthy(args.replace_existing, false);
+  const existing = listOf(analysis, "load_combinations");
+
+  const generated = generateEc0Combinations(generatorCases, {
+    includeUls: truthy(args.include_uls, true),
+    includeSls: truthy(args.include_sls, true),
+    includeFavorable: truthy(args.include_favorable, true),
+    startId: replace ? 1 : nextId(existing),
+  });
+
+  analysis.load_combinations = replace
+    ? generated
+    : [...existing, ...generated];
+  // The timber check's k_mod and creep read these; a value given stays.
+  analysis.load_cases = withTimberDefaults(
+    cases as { id: number }[],
+    (id) => generatorCases.find((c) => c.id === id)?.actionType ?? "Q",
+  );
+
+  return {
+    ok: true,
+    model: parsed.model,
+    info: {
+      generated: generated.length,
+      classified: generatorCases.map((c) => {
+        const lc = listOf(analysis, "load_cases").find((x) => x?.id === c.id);
+        return {
+          load_case_id: c.id,
+          name: c.name,
+          action: c.actionType,
+          source: declared.has(c.id) ? "declared" : "guessed from the name",
+          // For the EN 1995 timber check: from the action, unless the model set them.
+          load_duration: lc?.load_duration ?? null,
+          psi_2: lc?.psi_2 ?? null,
+        };
+      }),
+      combinations: generated.map((c) => ({
+        id: c.id,
+        name: c.name,
+        limit_state: c.limit_state,
+      })),
+    },
+  };
+}
+
+// ─── Imperfections ───────────────────────────────────────────────────────────
+
+export interface AddImperfectionArgs {
+  model: unknown;
+  load_combination_ids?: unknown;
+  sway_ratio_denominator?: unknown;
+  sway_magnitude_rad?: unknown;
+  sway_axis_x?: unknown;
+  sway_axis_y?: unknown;
+  sway_axis_z?: unknown;
+  height_direction_x?: unknown;
+  height_direction_y?: unknown;
+  height_direction_z?: unknown;
+  translation_memberset_ids?: unknown;
+  translation_magnitude?: unknown;
+  translation_axis_x?: unknown;
+  translation_axis_y?: unknown;
+  translation_axis_z?: unknown;
+}
+
+export function addImperfectionCase(args: AddImperfectionArgs): MutationResult {
+  const parsed = parseModel(args.model);
+  if (!parsed.ok) return parsed;
+  const analysis = analysisOf(parsed.model);
+
+  const ids = parseJsonArg(args.load_combination_ids, "load_combination_ids");
+  if (!ids.ok) return fail(ids.error);
+  const comboIds = Array.isArray(ids.value)
+    ? ids.value
+        .map((x) => Math.round(Number(x)))
+        .filter((n) => Number.isFinite(n))
+    : [];
+  if (!comboIds.length) {
+    return fail(
+      "load_combination_ids is required: an imperfection only applies to the combinations it names. Pass e.g. [1,2].",
+    );
+  }
+  // An unknown combination id is DELIBERATELY silent in the engine (production
+  // models get trimmed to a subset of combinations), so a typo would apply no
+  // imperfection at all and never say so. Catch it here.
+  const defined = new Set(
+    (analysis.load_combinations ?? [])
+      .map((c: Doc) => c?.id)
+      .filter((x: unknown) => typeof x === "number"),
+  );
+  const missing = comboIds.filter((id) => !defined.has(id));
+  if (missing.length) {
+    return fail(
+      `load_combination_ids ${missing.join(", ")} do not exist (defined: ${
+        [...defined].join(", ") || "none"
+      }). The engine ignores unknown ids SILENTLY, so this would have applied no imperfection at all.`,
+    );
+  }
+
+  const sway: Doc[] = [];
+  const ratio = coerceNumber(args.sway_ratio_denominator);
+  const explicit = coerceNumber(args.sway_magnitude_rad);
+  if (ratio !== undefined || explicit !== undefined) {
+    if (ratio !== undefined && !(ratio > 0)) {
+      return fail(
+        "sway_ratio_denominator must be > 0 (e.g. 200 for a 1/200 lean).",
+      );
+    }
+    // SwayImperfection.magnitude is in RADIANS: a 1/200 lean is 0.005.
+    const magnitude = explicit !== undefined ? explicit : 1 / (ratio as number);
+    const axis = [
+      coerceNumber(args.sway_axis_x) ?? 0,
+      coerceNumber(args.sway_axis_y) ?? 0,
+      coerceNumber(args.sway_axis_z) ?? 1,
+    ];
+    if (Math.hypot(...axis) === 0) {
+      return fail("sway axis cannot be the zero vector.");
+    }
+    const height = [
+      coerceNumber(args.height_direction_x) ?? 0,
+      coerceNumber(args.height_direction_y) ?? 1,
+      coerceNumber(args.height_direction_z) ?? 0,
+    ];
+    sway.push({ magnitude, axis, height_direction: height });
+  }
+
+  const translations: Doc[] = [];
+  const tIds = parseJsonArg(
+    args.translation_memberset_ids,
+    "translation_memberset_ids",
+  );
+  if (!tIds.ok) return fail(tIds.error);
+  const tMagnitude = coerceNumber(args.translation_magnitude);
+  if (Array.isArray(tIds.value) && tIds.value.length) {
+    if (tMagnitude === undefined) {
+      return fail(
+        "translation_magnitude is required when translation_memberset_ids is given.",
+      );
+    }
+    const setIds = new Set(
+      (parsed.model.model?.member_sets ?? [])
+        .map((s: Doc) => s?.id)
+        .filter((x: unknown) => typeof x === "number"),
+    );
+    const badSets = tIds.value
+      .map((x) => Math.round(Number(x)))
+      .filter((id) => !setIds.has(id));
+    if (badSets.length) {
+      return fail(
+        `translation_memberset_ids ${badSets.join(", ")} are not member sets in this model.`,
+      );
+    }
+    const axis = [
+      coerceNumber(args.translation_axis_x) ?? 1,
+      coerceNumber(args.translation_axis_y) ?? 0,
+      coerceNumber(args.translation_axis_z) ?? 0,
+    ];
+    if (Math.hypot(...axis) === 0) {
+      return fail("translation axis cannot be the zero vector.");
+    }
+    translations.push({
+      memberset_ids: tIds.value.map((x) => Math.round(Number(x))),
+      magnitude: tMagnitude,
+      axis,
+    });
+  }
+
+  if (!sway.length && !translations.length) {
+    return fail(
+      "Nothing to apply. Give a sway (sway_ratio_denominator, e.g. 200 for a 1/200 lean) and/or a translation (translation_memberset_ids + translation_magnitude).",
+    );
+  }
+
+  const cases = listOf(analysis, "imperfection_cases");
+  const id =
+    cases.reduce(
+      (m, x) =>
+        typeof x?.imperfection_case_id === "number" &&
+        x.imperfection_case_id > m
+          ? x.imperfection_case_id
+          : m,
+      0,
+    ) + 1;
+  // All four keys are required: unlike LoadCase, these arrays have no serde
+  // default, so an omitted one is a hard "missing field" error.
+  cases.push({
+    imperfection_case_id: id,
+    load_combinations: comboIds,
+    sway_imperfections: sway,
+    translation_imperfections: translations,
+  });
+
+  return {
+    ok: true,
+    model: parsed.model,
+    info: {
+      imperfection_case_id: id,
+      applied_to_combinations: comboIds,
+      sway_magnitude_rad: sway[0]?.magnitude ?? null,
+    },
+  };
+}

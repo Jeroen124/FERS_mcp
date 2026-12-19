@@ -1,0 +1,84 @@
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('ViewDefinition [CoordinationView_V2.0]'),'2;1');
+FILE_NAME('portal_ifc2x3_mm.ifc','2026-12-07T12:00:00',(''),(''),'hand-written','hand-written','');
+FILE_SCHEMA(('IFC2X3'));
+ENDSEC;
+DATA;
+/* Planar portal, millimetres: two HEA200 columns 4000 high at x = 0 and x = 6000,
+   webs in the frame plane, and an IPE300 beam between the column flanges
+   (x = 95 .. 5905), top of steel flush at z = 4000. One slab to be skipped. */
+#1=IFCPERSON($,$,'',$,$,$,$,$);
+#2=IFCORGANIZATION($,'FERS test',$,$,$);
+#3=IFCPERSONANDORGANIZATION(#1,#2,$);
+#4=IFCAPPLICATION(#2,'1','hand-written fixture','fixture');
+#5=IFCOWNERHISTORY(#3,#4,$,.ADDED.,$,$,$,0);
+#10=IFCCARTESIANPOINT((0.,0.,0.));
+#11=IFCDIRECTION((0.,0.,1.));
+#12=IFCDIRECTION((1.,0.,0.));
+#13=IFCAXIS2PLACEMENT3D(#10,#11,#12);
+#14=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#13,$);
+#15=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+#16=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
+#17=IFCUNITASSIGNMENT((#15,#16));
+#18=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',#5,'Portal',$,$,$,$,(#14),#17);
+#20=IFCLOCALPLACEMENT($,#13);
+#21=IFCSITE('1cwlDi_hLEvPsClAelBNnz',#5,'Site',$,$,#20,$,$,.ELEMENT.,$,$,$,$,$);
+#22=IFCLOCALPLACEMENT(#20,#13);
+#23=IFCBUILDING('2cwlDi_hLEvPsClAelBNnz',#5,'Building',$,$,#22,$,$,.ELEMENT.,$,$,$);
+#24=IFCLOCALPLACEMENT(#22,#13);
+#25=IFCBUILDINGSTOREY('3cwlDi_hLEvPsClAelBNnz',#5,'Ground floor',$,$,#24,$,$,.ELEMENT.,0.);
+#26=IFCRELAGGREGATES('4cwlDi_hLEvPsClAelBNnz',#5,$,$,#18,(#21));
+#27=IFCRELAGGREGATES('5cwlDi_hLEvPsClAelBNnz',#5,$,$,#21,(#23));
+#28=IFCRELAGGREGATES('6cwlDi_hLEvPsClAelBNnz',#5,$,$,#23,(#25));
+
+/* Profiles */
+#40=IFCCARTESIANPOINT((0.,0.));
+#41=IFCAXIS2PLACEMENT2D(#40,$);
+#42=IFCISHAPEPROFILEDEF(.AREA.,'HEA200',#41,200.,190.,6.5,10.,18.);
+#43=IFCISHAPEPROFILEDEF(.AREA.,'IPE300',#41,150.,300.,7.1,10.7,15.);
+
+/* Column 1 at x = 0: profile depth (profile Y) along global X */
+#50=IFCDIRECTION((0.,-1.,0.));
+#51=IFCAXIS2PLACEMENT3D(#10,#11,#50);
+#52=IFCEXTRUDEDAREASOLID(#42,#51,#11,4000.);
+#53=IFCSHAPEREPRESENTATION(#14,'Body','SweptSolid',(#52));
+#54=IFCPRODUCTDEFINITIONSHAPE($,$,(#53));
+#55=IFCLOCALPLACEMENT(#24,#13);
+#56=IFCCOLUMN('0aaaaaaaaaaaaaaaaaaa01',#5,'COLUMN-1',$,'HEA200',#55,#54,'C1');
+
+/* Column 2 at x = 6000 */
+#60=IFCCARTESIANPOINT((6000.,0.,0.));
+#61=IFCAXIS2PLACEMENT3D(#60,#11,#12);
+#62=IFCLOCALPLACEMENT(#24,#61);
+#63=IFCEXTRUDEDAREASOLID(#42,#51,#11,4000.);
+#64=IFCSHAPEREPRESENTATION(#14,'Body','SweptSolid',(#63));
+#65=IFCPRODUCTDEFINITIONSHAPE($,$,(#64));
+#66=IFCCOLUMN('0aaaaaaaaaaaaaaaaaaa02',#5,'COLUMN-2',$,'HEA200',#62,#65,'C2');
+
+/* Beam: placed at its left end, extruded along global X, depth up */
+#70=IFCCARTESIANPOINT((95.,0.,3850.));
+#71=IFCAXIS2PLACEMENT3D(#70,#11,#12);
+#72=IFCLOCALPLACEMENT(#24,#71);
+#73=IFCDIRECTION((0.,1.,0.));
+#74=IFCAXIS2PLACEMENT3D(#10,#12,#73);
+#75=IFCEXTRUDEDAREASOLID(#43,#74,#11,5810.);
+#76=IFCSHAPEREPRESENTATION(#14,'Body','SweptSolid',(#75));
+#77=IFCPRODUCTDEFINITIONSHAPE($,$,(#76));
+#78=IFCBEAM('0aaaaaaaaaaaaaaaaaaa03',#5,'BEAM-1',$,'IPE300',#72,#77,'B1');
+
+/* A slab, which the import leaves out */
+#80=IFCRECTANGLEPROFILEDEF(.AREA.,$,#41,6000.,3000.);
+#81=IFCCARTESIANPOINT((3000.,0.,-200.));
+#82=IFCAXIS2PLACEMENT3D(#81,#11,#12);
+#83=IFCLOCALPLACEMENT(#24,#82);
+#84=IFCEXTRUDEDAREASOLID(#80,#13,#11,200.);
+#85=IFCSHAPEREPRESENTATION(#14,'Body','SweptSolid',(#84));
+#86=IFCPRODUCTDEFINITIONSHAPE($,$,(#85));
+#87=IFCSLAB('0aaaaaaaaaaaaaaaaaaa04',#5,'SLAB-1',$,$,#83,#86,'S1',.BASESLAB.);
+
+#90=IFCMATERIAL('S355J2');
+#91=IFCRELASSOCIATESMATERIAL('0aaaaaaaaaaaaaaaaaaa05',#5,$,$,(#56,#66,#78),#90);
+#92=IFCRELCONTAINEDINSPATIALSTRUCTURE('0aaaaaaaaaaaaaaaaaaa06',#5,$,$,(#56,#66,#78,#87),#25);
+ENDSEC;
+END-ISO-10303-21;

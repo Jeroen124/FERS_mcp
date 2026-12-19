@@ -1,0 +1,729 @@
+// src/lib/modelValidation.ts
+// ─────────────────────────────────────────────────────────────────────────────
+// Deep validation of a FERS model document, for agents authoring JSON by hand.
+//
+// The old `validateModel` checked that five key NAMES existed. That let through
+// every mistake an author actually makes — a member pointing at a node that was
+// never defined, two sections sharing an id, a load on a deleted member — and,
+// worst of all, said "valid: true" while doing it.
+//
+// Three layers, in increasing order of how much they matter here:
+//   1. SHAPE — ajv against the solver's own generated OpenAPI (`FERS`), so the
+//      required fields, types and enum domains can never drift from the engine.
+//   2. REFERENCES — every id cross-reference, plus duplicate ids. JSON Schema
+//      cannot express these at all, and they are the most common real failure.
+//   3. UNKNOWN KEYS under `analysis.*` — the engine does NOT set
+//      `serde(deny_unknown_fields)` on the analysis structs, so a mistyped
+//      `mass_formulaton` is SILENTLY IGNORED and you get a default instead of an
+//      error. That is a wrong answer with no warning, so we flag it ourselves.
+// ─────────────────────────────────────────────────────────────────────────────
+
+import Ajv2020, {
+  type ErrorObject,
+  type ValidateFunction,
+} from "ajv/dist/2020";
+import openapiRaw from "~/types/openapi.json";
+import { schemaProperties } from "~/lib/unityCheckAuthoring";
+import { frameProblem } from "~/lib/releaseAxes";
+import { aliasesForAllowedValues } from "~/lib/engineEnumAliases";
+
+export type Severity = "error" | "warning";
+
+export interface ValidationProblem {
+  /** Dotted path into the document, e.g. `model.members[3].section`. */
+  path: string;
+  message: string;
+  severity: Severity;
+}
+
+export interface ValidationReport {
+  valid: boolean;
+  errors: ValidationProblem[];
+  warnings: ValidationProblem[];
+}
+
+const ALL_SCHEMAS = (
+  openapiRaw as unknown as {
+    components?: { schemas?: Record<string, unknown> };
+  }
+).components?.schemas;
+
+/** Cap the report so a badly-broken document cannot itself blow the context. */
+const MAX_PROBLEMS = 40;
+
+let validator: ValidateFunction | null | undefined;
+
+/**
+ * ajv compiled against the whole component-schema document, so the internal
+ * `#/components/schemas/...` refs resolve as-is. `strict: false` because an
+ * OpenAPI document carries annotation keywords (`example`, `discriminator`, …)
+ * that ajv would otherwise reject.
+ */
+function getValidator(): ValidateFunction | null {
+  if (validator !== undefined) return validator;
+  if (!ALL_SCHEMAS) return (validator = null);
+  try {
+    const ajv = new Ajv2020({
+      strict: false,
+      allErrors: true,
+      allowUnionTypes: true,
+      validateFormats: false,
+      // parentSchema on each error: a missing property can name its values.
+      verbose: true,
+    });
+    validator = ajv.compile({
+      $ref: "#/components/schemas/FERS",
+      components: { schemas: ALL_SCHEMAS },
+    });
+  } catch {
+    validator = null; // never let a schema problem block validation entirely
+  }
+  return validator;
+}
+
+/** ajv instance paths are JSON pointers (`/model/members/3/section`). */
+function pointerToPath(pointer: string): string {
+  if (!pointer) return "(root)";
+  return pointer
+    .slice(1)
+    .split("/")
+    .reduce(
+      (acc, seg) =>
+        /^\d+$/.test(seg) ? `${acc}[${seg}]` : acc ? `${acc}.${seg}` : seg,
+      "",
+    );
+}
+
+/**
+ * The values a missing property may take, when its schema lists them: "missing
+ * load_type" alone left an agent to guess "force".
+ */
+function allowedValuesOf(
+  parentSchema: unknown,
+  prop: string,
+): unknown[] | null {
+  if (!ALL_SCHEMAS) return null;
+  const parent = parentSchema as
+    | { properties?: Record<string, unknown> }
+    | undefined;
+  let p = parent?.properties?.[prop] as Record<string, unknown> | undefined;
+  for (let hops = 0; hops < 3 && typeof p?.$ref === "string"; hops++) {
+    const name = /^#\/components\/schemas\/(.+)$/.exec(p.$ref as string)?.[1];
+    p = name
+      ? (valueAtPointer(ALL_SCHEMAS, `/${name}`) as Record<string, unknown>)
+      : undefined;
+  }
+  if (Array.isArray(p?.enum)) return p.enum as unknown[];
+  if (p && "const" in p) return [p.const];
+  return null;
+}
+
+function ajvMessage(e: ErrorObject): string {
+  if (e.keyword === "enum") {
+    const allowed = (e.params as { allowedValues?: unknown[] }).allowedValues;
+    return `must be one of: ${(allowed ?? []).map((v) => JSON.stringify(v)).join(", ")}`;
+  }
+  if (e.keyword === "required") {
+    const prop = (e.params as { missingProperty: string }).missingProperty;
+    const allowed = allowedValuesOf(e.parentSchema, prop);
+    return `missing required property "${prop}"${allowed ? ` (one of: ${allowed.map((v) => JSON.stringify(v)).join(", ")})` : ""}`;
+  }
+  return e.message ?? "is invalid";
+}
+
+/** Read the value an ajv error points at, so we can re-check it ourselves. */
+function valueAtPointer(doc: unknown, pointer: string): unknown {
+  if (!pointer) return doc;
+  let cur: unknown = doc;
+  for (const rawSeg of pointer.slice(1).split("/")) {
+    const seg = rawSeg.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (cur == null || typeof cur !== "object") return undefined;
+    cur = (cur as Record<string, unknown>)[seg];
+  }
+  return cur;
+}
+
+function setAtPointer(doc: unknown, pointer: string, value: unknown): void {
+  const segs = pointer
+    .slice(1)
+    .split("/")
+    .map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+  const last = segs.pop();
+  const parent = valueAtPointer(
+    doc,
+    segs.length ? `/${segs.join("/")}` : "",
+  ) as Record<string, unknown> | null;
+  if (last !== undefined && parent && typeof parent === "object") {
+    parent[last] = value;
+  }
+}
+
+/**
+ * The Rust enums carry `#[serde(alias = …)]` spellings that utoipa does NOT put
+ * in the generated OpenAPI, so the schema's `enum` list is a strict subset of
+ * what the engine accepts: the shipped templates long said `order: "Linear"`.
+ * Rejecting those would make this validator worse than useless, but so would
+ * passing what the engine refuses, so the match is exact (see
+ * `engineEnumAliases.ts`).
+ */
+const aliasesFor = aliasesForAllowedValues(ALL_SCHEMAS);
+
+interface OlderSpelling {
+  pointer: string;
+  found: string;
+  schemaValue: string;
+}
+
+function olderSpelling(e: ErrorObject, doc: unknown): OlderSpelling | null {
+  if (e.keyword !== "enum") return null;
+  const allowed = (e.params as { allowedValues?: unknown[] }).allowedValues;
+  if (!Array.isArray(allowed)) return null;
+  const found = valueAtPointer(doc, e.instancePath);
+  if (typeof found !== "string") return null;
+  const schemaValue = aliasesFor(allowed)?.[found];
+  return schemaValue ? { pointer: e.instancePath, found, schemaValue } : null;
+}
+
+// ─── Reference integrity ─────────────────────────────────────────────────────
+
+/**
+ * A node in the untrusted input document. Every read is guarded, so an index
+ * signature of `unknown` would only add casts at each of the ~40 access sites
+ * below without catching anything — the whole point is that we do not know what
+ * is in here.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Doc = Record<string, any>;
+
+function idsOf(list: unknown): Set<number> {
+  const out = new Set<number>();
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      const id = (item as Doc)?.id;
+      if (typeof id === "number") out.add(id);
+    }
+  }
+  return out;
+}
+
+function findDuplicateIds(
+  list: unknown,
+  path: string,
+  problems: ValidationProblem[],
+) {
+  if (!Array.isArray(list)) return;
+  const seen = new Set<number>();
+  list.forEach((item, i) => {
+    const id = (item as Doc)?.id;
+    if (typeof id !== "number") return;
+    if (seen.has(id)) {
+      problems.push({
+        path: `${path}[${i}].id`,
+        message: `duplicate id ${id} — ids must be unique within ${path}`,
+        severity: "error",
+      });
+    }
+    seen.add(id);
+  });
+}
+
+/** Members can live in `model.members` and/or nested in `member_sets[].members`. */
+function collectMembers(model: Doc): { list: Doc[]; ids: Set<number> } {
+  const list: Doc[] = Array.isArray(model?.members) ? [...model.members] : [];
+  if (Array.isArray(model?.member_sets)) {
+    for (const set of model.member_sets) {
+      if (Array.isArray(set?.members)) list.push(...set.members);
+    }
+  }
+  return { list, ids: idsOf(list) };
+}
+
+function checkRef(
+  value: unknown,
+  valid: Set<number>,
+  path: string,
+  what: string,
+  problems: ValidationProblem[],
+) {
+  if (value == null) return;
+  if (typeof value !== "number") return; // shape errors are ajv's job
+  if (!valid.has(value)) {
+    const known = [...valid].slice(0, 10).join(", ");
+    problems.push({
+      path,
+      message: `references ${what} ${value}, which does not exist${known ? ` (defined ${what} ids: ${known}${valid.size > 10 ? ", …" : ""})` : ` — no ${what} is defined`}`,
+      severity: "error",
+    });
+  }
+}
+
+function validateReferences(doc: Doc, problems: ValidationProblem[]) {
+  const model = (doc?.model ?? {}) as Doc;
+  const analysis = (doc?.analysis ?? {}) as Doc;
+
+  const nodeIds = idsOf(model.nodes);
+  const sectionIds = idsOf(model.sections);
+  const materialIds = idsOf(model.materials);
+  const supportIds = idsOf(model.nodal_supports);
+  const hingeIds = idsOf(model.member_hinges);
+  const { list: members, ids: memberIds } = collectMembers(model);
+
+  for (const [name, list] of Object.entries({
+    "model.nodes": model.nodes,
+    "model.sections": model.sections,
+    "model.materials": model.materials,
+    "model.nodal_supports": model.nodal_supports,
+    "model.member_hinges": model.member_hinges,
+    "model.scissor_hinges": model.scissor_hinges,
+    "model.members": model.members,
+    "analysis.load_cases": analysis.load_cases,
+    "analysis.load_combinations": analysis.load_combinations,
+  })) {
+    findDuplicateIds(list, name, problems);
+  }
+
+  (model.nodes ?? []).forEach?.((n: Doc, i: number) =>
+    checkRef(
+      n?.nodal_support,
+      supportIds,
+      `model.nodes[${i}].nodal_support`,
+      "nodal support",
+      problems,
+    ),
+  );
+
+  members.forEach((m: Doc, i: number) => {
+    const at = `model.members[${i}]`;
+    checkRef(
+      m?.start_node_id,
+      nodeIds,
+      `${at}.start_node_id`,
+      "node",
+      problems,
+    );
+    checkRef(m?.end_node_id, nodeIds, `${at}.end_node_id`, "node", problems);
+    checkRef(m?.section, sectionIds, `${at}.section`, "section", problems);
+    checkRef(m?.start_hinge, hingeIds, `${at}.start_hinge`, "hinge", problems);
+    checkRef(m?.end_hinge, hingeIds, `${at}.end_hinge`, "hinge", problems);
+    checkRef(
+      m?.reference_node,
+      nodeIds,
+      `${at}.reference_node`,
+      "node",
+      problems,
+    );
+    checkRef(
+      m?.reference_member,
+      memberIds,
+      `${at}.reference_member`,
+      "member",
+      problems,
+    );
+    if (
+      typeof m?.start_node_id === "number" &&
+      m.start_node_id === m.end_node_id
+    ) {
+      problems.push({
+        path: `${at}.end_node_id`,
+        message: `member starts and ends at the same node (${m.start_node_id}) — zero length`,
+        severity: "error",
+      });
+    }
+  });
+
+  (model.sections ?? []).forEach?.((sec: Doc, i: number) =>
+    checkRef(
+      sec?.material,
+      materialIds,
+      `model.sections[${i}].material`,
+      "material",
+      problems,
+    ),
+  );
+
+  (model.member_sets ?? []).forEach?.((set: Doc, i: number) => {
+    if (Array.isArray(set?.member_ids)) {
+      set.member_ids.forEach((id: unknown, j: number) =>
+        checkRef(
+          id,
+          memberIds,
+          `model.member_sets[${i}].member_ids[${j}]`,
+          "member",
+          problems,
+        ),
+      );
+    }
+  });
+
+  const loadCaseIds = idsOf(analysis.load_cases);
+  (analysis.load_cases ?? []).forEach?.((lc: Doc, i: number) => {
+    const at = `analysis.load_cases[${i}]`;
+    for (const [key, target, what] of [
+      ["nodal_loads", nodeIds, "node"],
+      ["nodal_moments", nodeIds, "node"],
+    ] as const) {
+      (lc?.[key] ?? []).forEach?.((l: Doc, j: number) =>
+        checkRef(l?.node, target, `${at}.${key}[${j}].node`, what, problems),
+      );
+    }
+    for (const key of [
+      "distributed_loads",
+      "member_point_loads",
+      "member_point_moments",
+    ] as const) {
+      (lc?.[key] ?? []).forEach?.((l: Doc, j: number) =>
+        checkRef(
+          l?.member,
+          memberIds,
+          `${at}.${key}[${j}].member`,
+          "member",
+          problems,
+        ),
+      );
+    }
+  });
+
+  (analysis.load_combinations ?? []).forEach?.((c: Doc, i: number) =>
+    (c?.load_case_factors ?? []).forEach?.((f: Doc, j: number) =>
+      checkRef(
+        f?.load_case_id,
+        loadCaseIds,
+        `analysis.load_combinations[${i}].load_case_factors[${j}].load_case_id`,
+        "load case",
+        problems,
+      ),
+    ),
+  );
+
+  // Eigen references are externally tagged: {"LoadCase": n} | {"LoadCombination": n}
+  const comboIds = idsOf(analysis.load_combinations);
+  const checkEigenRef = (ref: unknown, path: string) => {
+    if (!ref || typeof ref !== "object") return;
+    const r = ref as Doc;
+    if ("LoadCase" in r)
+      checkRef(r.LoadCase, loadCaseIds, path, "load case", problems);
+    else if ("LoadCombination" in r)
+      checkRef(r.LoadCombination, comboIds, path, "load combination", problems);
+    else
+      problems.push({
+        path,
+        message:
+          'must be {"LoadCase": <id>} or {"LoadCombination": <id>} (externally tagged)',
+        severity: "error",
+      });
+  };
+  checkEigenRef(analysis.buckling?.reference, "analysis.buckling.reference");
+  (analysis.buckling?.references ?? []).forEach?.((r: unknown, i: number) =>
+    checkEigenRef(r, `analysis.buckling.references[${i}]`),
+  );
+  checkEigenRef(
+    analysis.modal?.stiffness_reference,
+    "analysis.modal.stiffness_reference",
+  );
+  checkEigenRef(
+    analysis.seismic?.stiffness_reference,
+    "analysis.seismic.stiffness_reference",
+  );
+
+  (analysis.imperfection_cases ?? []).forEach?.((ic: Doc, i: number) =>
+    (ic?.load_combinations ?? []).forEach?.((id: unknown, j: number) =>
+      checkRef(
+        id,
+        comboIds,
+        `analysis.imperfection_cases[${i}].load_combinations[${j}]`,
+        "load combination",
+        problems,
+      ),
+    ),
+  );
+}
+
+// ─── Unknown keys under analysis.* ───────────────────────────────────────────
+
+/**
+ * The engine accepts and ignores unknown fields here, so a typo is a silent
+ * wrong answer. Warn (not error): forward compatibility means a newer engine
+ * may legitimately accept a key this mirrored schema has not seen yet.
+ */
+function warnUnknownAnalysisKeys(doc: Doc, problems: ValidationProblem[]) {
+  const analysis = doc?.analysis as Doc | undefined;
+  if (!analysis || typeof analysis !== "object") return;
+  for (const [key, schemaName] of [
+    ["options", "AnalysisOptions"],
+    ["modal", "ModalAnalysisSettings"],
+    ["buckling", "BucklingAnalysisSettings"],
+    ["seismic", "SeismicAnalysisSettings"],
+  ] as const) {
+    const block = analysis[key];
+    const known = schemaProperties(schemaName);
+    if (!block || typeof block !== "object" || !known) continue;
+    for (const k of Object.keys(block as Doc)) {
+      if (!known.has(k)) {
+        problems.push({
+          path: `analysis.${key}.${k}`,
+          message: `not a field of ${schemaName} — the solver will SILENTLY IGNORE it and use the default. Call get_schema("${schemaName}") for the valid fields.`,
+          severity: "warning",
+        });
+      }
+    }
+  }
+}
+
+// ─── Scissor hinges and release axes (engine 0.2.68) ─────────────────────────
+
+function validateScissorHinges(doc: Doc, problems: ValidationProblem[]) {
+  const model = (doc?.model ?? {}) as Doc;
+  const hingeIds = idsOf(model.scissor_hinges);
+  const { list: members } = collectMembers(model);
+  const memberById = new Map(
+    members
+      .filter((m) => typeof m?.id === "number")
+      .map((m) => [m.id as number, m]),
+  );
+  let usesNewFeatures = false;
+
+  (model.scissor_hinges ?? []).forEach?.((hinge: Doc, i: number) => {
+    usesNewFeatures = true;
+    const at = `model.scissor_hinges[${i}]`;
+    for (const kind of ["translational", "rotational"]) {
+      for (const axis of ["x", "y", "z"]) {
+        const value = hinge?.[`${kind}_release_${axis}`];
+        if (
+          typeof value === "number" &&
+          (!Number.isFinite(value) || value < 0)
+        ) {
+          problems.push({
+            path: `${at}.${kind}_release_${axis}`,
+            message: `${value}: use 0.0 to free it, a positive stiffness for a spring, or leave it out to hold it`,
+            severity: "error",
+          });
+        }
+      }
+    }
+    if (hinge?.axes === "Local") {
+      problems.push({
+        path: `${at}.axes`,
+        message:
+          "Local names no frame for a scissor hinge, since a set's members need not share one; use Global or a User frame",
+        severity: "error",
+      });
+    }
+    const frame = frameProblem(hinge?.axes);
+    if (frame)
+      problems.push({ path: `${at}.axes`, message: frame, severity: "error" });
+  });
+
+  const hingedSetOf = new Map<number, number>();
+  (model.member_sets ?? []).forEach?.((set: Doc, i: number) => {
+    const at = `model.member_sets[${i}]`;
+    checkRef(
+      set?.scissor_hinge,
+      hingeIds,
+      `${at}.scissor_hinge`,
+      "scissor hinge",
+      problems,
+    );
+    const listed = set?.scissor_hinge_nodes as unknown;
+    if (listed != null) {
+      if (set?.scissor_hinge == null) {
+        problems.push({
+          path: `${at}.scissor_hinge_nodes`,
+          message:
+            "lists scissor_hinge_nodes but the set carries no scissor_hinge",
+          severity: "error",
+        });
+      } else if (Array.isArray(listed) && listed.length === 0) {
+        problems.push({
+          path: `${at}.scissor_hinge_nodes`,
+          message:
+            "lists no node; omit it to hinge the set wherever it meets another member",
+          severity: "error",
+        });
+      }
+      const own = new Set<number>();
+      for (const id of set?.member_ids ?? []) {
+        const m = memberById.get(id);
+        if (m) {
+          own.add(m.start_node_id);
+          own.add(m.end_node_id);
+        }
+      }
+      (Array.isArray(listed) ? listed : []).forEach(
+        (id: unknown, j: number) => {
+          if (typeof id === "number" && !own.has(id)) {
+            problems.push({
+              path: `${at}.scissor_hinge_nodes[${j}]`,
+              message: `node ${id} is not a node of the set's members`,
+              severity: "error",
+            });
+          }
+        },
+      );
+    }
+    if (set?.scissor_hinge != null) {
+      for (const id of set?.member_ids ?? []) {
+        const other = hingedSetOf.get(id);
+        if (other != null && other !== set.id) {
+          problems.push({
+            path: `${at}.member_ids`,
+            message: `member ${id} is also in member set ${other}, which carries a scissor hinge too; a member takes its release from one set only`,
+            severity: "error",
+          });
+        }
+        hingedSetOf.set(id, set.id);
+      }
+    }
+  });
+
+  (model.member_hinges ?? []).forEach?.((hinge: Doc, i: number) => {
+    if (hinge?.rotation_axes == null || hinge.rotation_axes === "Local") return;
+    usesNewFeatures = true;
+    const frame = frameProblem(hinge.rotation_axes);
+    if (frame) {
+      problems.push({
+        path: `model.member_hinges[${i}].rotation_axes`,
+        message: frame,
+        severity: "error",
+      });
+    }
+  });
+
+  const declared = doc?.schema_version;
+  if (usesNewFeatures && typeof declared === "number" && declared < 3) {
+    problems.push({
+      path: "schema_version",
+      message: `${declared}, but the model uses scissor hinges or member-hinge rotation axes (engine 0.2.68): declare 3, so an older engine refuses the model instead of ignoring them`,
+      severity: "warning",
+    });
+  }
+}
+
+// ─── Self-weight that reaches no combination (engine 0.2.74) ─────────────────
+
+/**
+ * Without `self_weight_load_case_id` the engine puts the self-weight in a
+ * "Self-weight" case it creates (the highest load-case id + 1), which a
+ * combination includes only by listing that id. When the model has
+ * combinations and none includes the case the self-weight goes into, every
+ * combination is solved without it, and only a warning in the results says so.
+ * Refused here, as the Python SDK refuses it. One combination that includes the
+ * case is enough, and a factor of 0 counts: leaving it out of the others is
+ * then a choice.
+ */
+function validateSelfWeight(doc: Doc, problems: ValidationProblem[]) {
+  const analysis = (doc?.analysis ?? {}) as Doc;
+  const options = (analysis.options ?? {}) as Doc;
+  const combinations: Doc[] = Array.isArray(analysis.load_combinations)
+    ? analysis.load_combinations
+    : [];
+  if (options.enable_self_weight !== true || combinations.length === 0) return;
+  const named = options.self_weight_load_case_id;
+  const cases: Doc[] = Array.isArray(analysis.load_cases)
+    ? analysis.load_cases
+    : [];
+  const target =
+    typeof named === "number"
+      ? named
+      : Math.max(0, ...cases.map((c) => Number(c?.id) || 0)) + 1;
+  const included = combinations.some(
+    (c) =>
+      Array.isArray(c?.load_case_factors) &&
+      c.load_case_factors.some((f: Doc) => Number(f?.load_case_id) === target),
+  );
+  if (included) return;
+  // A combination may not list the generated id here (validateReferences
+  // refuses a missing load case), so only a named case can be added instead.
+  problems.push(
+    typeof named === "number"
+      ? {
+          path: "analysis.options.self_weight_load_case_id",
+          message: `self-weight goes into load case ${target}, but no load combination includes it, so every combination would be solved without self-weight. Add load case ${target} to the combinations, or point self_weight_load_case_id at the permanent-load case they factor (for example G).`,
+          severity: "error",
+        }
+      : {
+          path: "analysis.options.enable_self_weight",
+          message: `self-weight is on without self_weight_load_case_id, so the solver puts it in a load case of its own (id ${target}) that no load combination includes, and every combination would be solved without self-weight. Set self_weight_load_case_id to the permanent-load case your combinations factor (for example G).`,
+          severity: "error",
+        },
+  );
+}
+
+// ─── Entry point ─────────────────────────────────────────────────────────────
+
+export function validateModelDeep(jsonData: string): ValidationReport {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(jsonData);
+  } catch (e) {
+    return {
+      valid: false,
+      errors: [
+        {
+          path: "(root)",
+          message: `not valid JSON: ${e instanceof Error ? e.message : String(e)}`,
+          severity: "error",
+        },
+      ],
+      warnings: [],
+    };
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    return {
+      valid: false,
+      errors: [
+        { path: "(root)", message: "must be a JSON object", severity: "error" },
+      ],
+      warnings: [],
+    };
+  }
+
+  const problems: ValidationProblem[] = [];
+
+  const validate = getValidator();
+  if (validate && !validate(doc)) {
+    let schemaErrors = [...(validate.errors ?? [])];
+    // Rewrite older spellings in a copy and validate again: one inside a union
+    // (the seismic spectrum) fails every branch, and only the second pass can
+    // tell that the rest of the union is fine.
+    const older = new Map<string, OlderSpelling>();
+    for (const e of schemaErrors) {
+      const o = olderSpelling(e, doc);
+      if (o) older.set(o.pointer, o);
+    }
+    if (older.size > 0) {
+      const copy = structuredClone(doc);
+      for (const o of older.values())
+        setAtPointer(copy, o.pointer, o.schemaValue);
+      schemaErrors = validate(copy) ? [] : [...(validate.errors ?? [])];
+      for (const o of older.values()) {
+        problems.push({
+          path: pointerToPath(o.pointer),
+          message: `"${o.found}" is an older spelling the engine still reads; the schema writes "${o.schemaValue}"`,
+          severity: "warning",
+        });
+      }
+    }
+    for (const e of schemaErrors) {
+      // `anyOf`/`oneOf` umbrellas restate what the branch errors already said.
+      if (e.keyword === "anyOf" || e.keyword === "oneOf") continue;
+      problems.push({
+        path: pointerToPath(e.instancePath),
+        message: ajvMessage(e),
+        severity: "error",
+      });
+    }
+  }
+
+  validateReferences(doc as Doc, problems);
+  validateScissorHinges(doc as Doc, problems);
+  validateSelfWeight(doc as Doc, problems);
+  warnUnknownAnalysisKeys(doc as Doc, problems);
+
+  const errors = problems.filter((p) => p.severity === "error");
+  const warnings = problems.filter((p) => p.severity === "warning");
+  return {
+    valid: errors.length === 0,
+    errors: errors.slice(0, MAX_PROBLEMS),
+    warnings: warnings.slice(0, MAX_PROBLEMS),
+  };
+}

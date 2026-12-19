@@ -1,0 +1,449 @@
+// src/lib/agentLinkResults.ts
+//
+// What an agent's solve link hands back. The hosted MCP server runs no solver:
+// it parks the model and returns a link (/share/{slug}) that solves it in the
+// user's browser. The share page then condenses the results with this module,
+// shows the headline as a card, and, when the viewer is the account that made
+// the link, posts the summary back so the agent can read it with get_results.
+//
+// Pure and browser-safe: no Prisma, no Next. Values stay in the model's units.
+
+import { summarizeEc3Result, type Ec3Summary } from "~/lib/ec3Summary";
+import {
+  ec5ContextOf,
+  summarizeEc5Result,
+  type Ec5Summary,
+} from "~/lib/ec5Summary";
+
+/** check_beam's own answer: steel (EN 1993-1-1) or timber (EN 1995-1-1). */
+export type BeamSummary = Ec3Summary | Ec5Summary;
+import { digestSolveResult } from "~/lib/mcpResults";
+import {
+  checkPasses,
+  failedSolveVerdict,
+  resultVerdict,
+  verdictContextOf,
+  type ResultVerdict,
+  type VerdictContext,
+} from "~/lib/resultVerdict";
+
+export interface LinkCheckSummary {
+  check_id: string | null;
+  name: string | null;
+  status: string | null;
+  utilization: number | null;
+  /** null: the check could not decide (no rule evaluated, or Indeterminate). Never read null as a pass. */
+  passes: boolean | null;
+  governing_rule: string | null;
+  governing_entity: unknown;
+  governing_combination: string | null;
+  /** Entities the check's code does not cover (a steel check on timber), with why. A pass covers only the rest. */
+  not_checked?: { count: number; reason: string | null };
+}
+
+export interface AgentLinkSummary {
+  detail: "summary";
+  /** Read first: with `usable` false, no number below may be reported. */
+  verdict: ResultVerdict;
+  units: { length: string; force: string };
+  checks: LinkCheckSummary[];
+  /** Peak values per load case and combination, from digestSolveResult. */
+  [key: string]: unknown;
+}
+
+/** Posted summaries larger than this are trimmed, and refused by the server above it. */
+export const AGENT_RESULTS_MAX_BYTES = 200 * 1024;
+
+interface TraceStep {
+  label?: string;
+  formula?: string;
+  value?: unknown;
+}
+
+const r3 = (x: unknown): number | null =>
+  typeof x === "number" && Number.isFinite(x)
+    ? Math.round(x * 1000) / 1000
+    : null;
+
+// The engine names the governing rule in the "Governing" step's formula
+// (ec3Summary.ts reads it the same way); else the largest per-rule value.
+function governingRule(trace: TraceStep[] | undefined): string | null {
+  const steps = trace ?? [];
+  const gov = steps.find((s) => s.label === "Governing");
+  if (typeof gov?.formula === "string" && gov.formula) return gov.formula;
+  let best: TraceStep | undefined;
+  for (const s of steps) {
+    if (typeof s.value !== "number" || !s.label || s.label === "Governing")
+      continue;
+    if (!best || (s.value as number) > (best.value as number)) best = s;
+  }
+  return best?.label ?? null;
+}
+
+function summarizeChecks(
+  unity: unknown,
+  combinationNames: Record<string, string>,
+  usable: boolean,
+  context: VerdictContext,
+): LinkCheckSummary[] {
+  if (!Array.isArray(unity)) return [];
+  return unity.map((raw) => {
+    const c = raw as Record<string, unknown>;
+    const gov = (c.governing ?? null) as Record<string, unknown> | null;
+    const trace = (gov?.trace ?? []) as TraceStep[];
+    const util = (c.max_utilization ?? gov?.utilization) as unknown;
+    const status = (c.status ?? gov?.status ?? null) as string | null;
+    const comboId = gov?.governing_combination_id;
+    const skipped = (
+      (c.per_entity ?? []) as { status?: string; message?: string }[]
+    ).filter((e) => e.status === "NotChecked");
+    return {
+      check_id: (c.check_id as string) ?? null,
+      name: (c.name as string) ?? null,
+      status,
+      utilization: r3(util),
+      // The verdict's own rule per check, and a check of a solve that may
+      // not be used has passed nothing.
+      passes: usable ? checkPasses(raw, context) : null,
+      governing_rule: governingRule(trace),
+      governing_entity: gov?.entity ?? null,
+      governing_combination:
+        comboId === undefined || comboId === null
+          ? null
+          : (combinationNames[String(comboId)] ?? String(comboId)),
+      ...(skipped.length > 0
+        ? {
+            not_checked: {
+              count: skipped.length,
+              reason: skipped[0]?.message ?? null,
+            },
+          }
+        : {}),
+    };
+  });
+}
+
+/**
+ * Condense a solve's `results` block for the agent: whether its numbers may
+ * be used, each code check's verdict and governing rule, plus the peak
+ * displacements, member forces and reactions per load case and combination.
+ */
+export function summarizeAgentLinkResults(
+  results: Record<string, unknown>,
+  opts: {
+    units?: { length?: string; force?: string };
+    combinationNames?: Record<string, string>;
+  } & VerdictContext = {},
+): AgentLinkSummary {
+  const {
+    unity_checks: _headline,
+    note: _note,
+    ...digest
+  } = digestSolveResult({ results }) as Record<string, unknown>;
+  // The digest saw no model here, so it could not name a missing limit state.
+  const verdict = resultVerdict(results, opts);
+  const summary: AgentLinkSummary = {
+    ...digest,
+    detail: "summary",
+    verdict,
+    units: {
+      length: opts.units?.length ?? "m",
+      force: opts.units?.force ?? "N",
+    },
+    checks: summarizeChecks(
+      results.unity_check_results,
+      opts.combinationNames ?? {},
+      verdict.usable,
+      opts,
+    ),
+  };
+  return fitToSize(summary);
+}
+
+/**
+ * The summary of a solve the engine refused as a whole: no numbers, and a
+ * verdict that says why. Without it the chat that made the link heard nothing
+ * and get_results kept answering "waiting" (until 2026-12-13).
+ */
+export function failedSolveSummary(
+  message: string,
+  solveJson: string,
+): AgentLinkSummary {
+  const { units } = summaryContextOf(solveJson);
+  let hasChecks = false;
+  try {
+    const doc = JSON.parse(solveJson) as {
+      analysis?: { unity_checks?: unknown[] };
+    };
+    hasChecks = (doc.analysis?.unity_checks?.length ?? 0) > 0;
+  } catch {
+    // Unreadable JSON: the engine's own message says so.
+  }
+  return {
+    ...summarizeAgentLinkResults({}, { units }),
+    verdict: failedSolveVerdict(message, hasChecks),
+  };
+}
+
+const byteSize = (x: unknown) =>
+  new TextEncoder().encode(JSON.stringify(x)).length;
+
+// Hundreds of combinations make a summary too large to post or to read in one
+// breath: drop the load cases first (combinations are what a design reads),
+// then keep the combinations with the largest displacements.
+function fitToSize(s: AgentLinkSummary): AgentLinkSummary {
+  if (byteSize(s) <= AGENT_RESULTS_MAX_BYTES) return s;
+  const trimmed: AgentLinkSummary = {
+    ...s,
+    load_cases: {},
+    trimmed: "Load cases left out to fit; combinations kept.",
+  };
+  if (byteSize(trimmed) <= AGENT_RESULTS_MAX_BYTES) return trimmed;
+  const combos = Object.entries(
+    (s.load_combinations ?? {}) as Record<string, Record<string, unknown>>,
+  ).sort(([, a], [, b]) => peakDisplacement(b) - peakDisplacement(a));
+  // Measure each combination once: re-measuring the growing object is
+  // quadratic, and this runs on the share page's main thread.
+  let budget =
+    AGENT_RESULTS_MAX_BYTES -
+    byteSize({ ...trimmed, load_combinations: {}, trimmed: "x".repeat(160) });
+  const kept: Record<string, unknown> = {};
+  for (const [name, c] of combos) {
+    budget -= byteSize({ [name]: c });
+    if (budget < 0) break;
+    kept[name] = c;
+  }
+  return {
+    ...trimmed,
+    load_combinations: kept,
+    trimmed: `Load cases left out, and ${combos.length - Object.keys(kept).length} of ${combos.length} combinations (the ones with the smallest displacements).`,
+  };
+}
+
+function peakDisplacement(res: Record<string, unknown> | undefined): number {
+  const d = (res?.peak_node_displacements ?? {}) as Record<string, number>;
+  return Math.max(0, ...["dx", "dy", "dz"].map((k) => Math.abs(d[k] ?? 0)));
+}
+
+// ─── check_beam's own answer ─────────────────────────────────────────────────
+
+/** The section and span check_beam names its draft with ("check_beam IPE300 6 m"). */
+export function checkBeamOf(
+  label: string,
+): { section: string; span_m: number } | null {
+  const m = /^check_beam (.+) ([\d.]+) m$/.exec(label);
+  return m ? { section: m[1]!, span_m: Number(m[2]) } : null;
+}
+
+/**
+ * What check_beam answers on the local server, for a check_beam draft: the
+ * rule-by-rule utilizations, the characteristic deflection and the advice.
+ * `solved` is the solved document, or the JSON that was solved with its
+ * `results`. Its builder leaves the LTB rule out when the flange is
+ * restrained, and the advice depends on which it was.
+ */
+export function checkBeamSummary(
+  label: string,
+  solved: { results?: unknown },
+): BeamSummary | undefined {
+  const beam = checkBeamOf(label);
+  if (!beam) return undefined;
+  const checks = ((solved.results as Record<string, unknown> | undefined)
+    ?.unity_check_results ?? []) as Array<{
+    check_id?: string;
+    governing?: { trace?: Array<{ label?: string }> };
+  }>;
+  if (checks.some((c) => c.check_id === "ec5")) {
+    return summarizeEc5Result(solved, ec5ContextOf(solved, beam.span_m));
+  }
+  const hasLtb = checks.some((c) =>
+    (c.governing?.trace ?? []).some((t) => t.label?.includes("LTB")),
+  );
+  return summarizeEc3Result(solved, { ...beam, restrained: !hasLtb });
+}
+
+// ─── The card's headline ─────────────────────────────────────────────────────
+
+const LENGTH_TO_M: Record<string, number> = {
+  m: 1,
+  cm: 0.01,
+  mm: 0.001,
+  ft: 0.3048,
+  in: 0.0254,
+};
+const FORCE_TO_N: Record<string, number> = {
+  N: 1,
+  kN: 1000,
+  MN: 1e6,
+  lbf: 4.4482216,
+  kip: 4448.2216,
+};
+
+export interface PeakValue {
+  /** Already converted for display: mm, kN·m and kN when the units are known. */
+  value: number;
+  unit: string;
+  at: string | null;
+  result: string;
+}
+
+export interface LinkHeadline {
+  /** Why no number of this solve may be used; then nothing else is shown. */
+  stop: string | null;
+  checks: LinkCheckSummary[];
+  /** `along`: `at` is a member, and this is how far along it (0 to 1). */
+  displacement: (PeakValue & { along?: number }) | null;
+  moment: PeakValue | null;
+}
+
+/**
+ * The few numbers the card shows: every check's verdict, else the largest
+ * displacement and bending moment over the combinations (load cases when the
+ * model has none).
+ */
+export function linkHeadline(s: AgentLinkSummary): LinkHeadline {
+  if (!s.verdict.usable) {
+    const why = s.verdict.reasons[0];
+    const where = why?.in?.length ? ` (${why.in.join(", ")})` : "";
+    return {
+      stop: why
+        ? `${why.message}${where}`
+        : "The solver's results cannot be used.",
+      checks: s.checks,
+      displacement: null,
+      moment: null,
+    };
+  }
+  const toM = LENGTH_TO_M[s.units.length];
+  const toN = FORCE_TO_N[s.units.force];
+  const combos = s.load_combinations as
+    | Record<string, Record<string, unknown>>
+    | undefined;
+  const sets =
+    combos && Object.keys(combos).length
+      ? combos
+      : ((s.load_cases ?? {}) as Record<string, Record<string, unknown>>);
+
+  let displacement: LinkHeadline["displacement"] = null;
+  let moment: PeakValue | null = null;
+  for (const [name, res] of Object.entries(sets)) {
+    const d = (res.peak_node_displacements ?? {}) as Record<string, number>;
+    const dAt = (res.peak_node_displacements_at_node ?? {}) as Record<
+      string,
+      string
+    >;
+    // A span sags between its nodes: the member's own peak counts as well.
+    const span = (res.peak_member_displacement ?? {}) as Record<
+      string,
+      number | string
+    >;
+    for (const k of ["dx", "dy", "dz"]) {
+      const v = d[k];
+      if (
+        typeof v === "number" &&
+        (!displacement || Math.abs(v) > Math.abs(displacement.value))
+      ) {
+        displacement = {
+          value: v,
+          unit: s.units.length,
+          at: dAt[k] ?? null,
+          result: name,
+        };
+      }
+      const w = span[k];
+      if (
+        typeof w === "number" &&
+        typeof span.x_frac === "number" &&
+        (!displacement || Math.abs(w) > Math.abs(displacement.value))
+      ) {
+        displacement = {
+          value: w,
+          unit: s.units.length,
+          at: String(span.member),
+          along: span.x_frac,
+          result: name,
+        };
+      }
+    }
+    const f = (res.peak_member_forces ?? {}) as Record<string, number>;
+    const fAt = (res.peak_member_forces_at_member ?? {}) as Record<
+      string,
+      string
+    >;
+    for (const k of ["my", "mz"]) {
+      const v = f[k];
+      if (typeof v !== "number") continue;
+      if (!moment || Math.abs(v) > Math.abs(moment.value)) {
+        moment = {
+          value: v,
+          unit: `${s.units.force}·${s.units.length}`,
+          at: fAt[k] ?? null,
+          result: name,
+        };
+      }
+    }
+  }
+  if (displacement && toM) {
+    displacement = {
+      ...displacement,
+      value: (displacement.value * toM) / 0.001,
+      unit: "mm",
+    };
+  }
+  if (moment && toM && toN) {
+    moment = {
+      ...moment,
+      value: (moment.value * toN * toM) / 1000,
+      unit: "kN·m",
+    };
+  }
+  return { stop: null, checks: s.checks, displacement, moment };
+}
+
+/** "node 4", or "member 2, 50% along": where the headline displacement is. */
+export function displacementPlace(
+  d: NonNullable<LinkHeadline["displacement"]>,
+): string | null {
+  if (d.at === null) return null;
+  return d.along === undefined
+    ? `node ${d.at}`
+    : `member ${d.at}, ${Math.round(d.along * 100)}% along`;
+}
+
+/** The units, combination names and verdict context summarizeAgentLinkResults needs, read from the JSON that was solved. */
+export function summaryContextOf(solveJson: string): {
+  units: { length?: string; force?: string };
+  combinationNames: Record<string, string>;
+} & VerdictContext {
+  try {
+    const doc = JSON.parse(solveJson) as {
+      settings?: {
+        unit_settings?: { lengthUnit?: string; forceUnit?: string };
+      };
+      analysis?: {
+        load_combinations?: Array<{ id?: unknown; name?: unknown }>;
+      };
+    };
+    const names: Record<string, string> = {};
+    for (const c of doc.analysis?.load_combinations ?? []) {
+      if (c.id !== undefined && typeof c.name === "string") {
+        names[String(c.id)] = c.name;
+      }
+    }
+    const u = doc.settings?.unit_settings;
+    return {
+      units: { length: u?.lengthUnit, force: u?.forceUnit },
+      combinationNames: names,
+      ...verdictContextOf(doc),
+    };
+  } catch {
+    return { units: {}, combinationNames: {} };
+  }
+}
+
+/** The slug of a /share/{slug} URL, or the argument itself when it is a bare slug. */
+export function shareSlugOf(urlOrSlug: string): string | null {
+  const m = /\/share\/([^/?#\s]+)/.exec(urlOrSlug);
+  if (m) return decodeURIComponent(m[1]!);
+  return /^[A-Za-z0-9_-]{8,}$/.test(urlOrSlug) ? urlOrSlug : null;
+}

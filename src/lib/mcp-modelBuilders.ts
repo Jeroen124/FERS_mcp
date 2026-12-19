@@ -1,0 +1,1632 @@
+// src/lib/mcp-modelBuilders.ts
+// ─────────────────────────────────────────────────────────────────────────────
+// Pure generators that emit solver-ready FERS model JSON (schema_version 1) for
+// the create_beam / create_frame MCP tools. Cross-sections are solid rectangles
+// with analytically-computed properties (area, i_y, i_z, J), and every field
+// matches the cloud model schema, so the output is valid and immediately
+// solvable. Cross-sections are named library sections (from the exported steel
+// library) or solid rectangles. All lengths are metres, forces newtons, moduli
+// pascals (SI base).
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { miss, MissError, type Miss } from "./mcp-core/miss";
+import { resolveMaterialValue } from "./beamParamAliases";
+import { getSteelSection, type SteelSectionGeometry } from "./steelSections";
+import type { LoadDuration, MaterialFamily } from "~/types";
+import { solveAssumptions } from "./solveAssumptions";
+
+export type MaterialPreset =
+  | "steel_S235"
+  | "steel_S275"
+  | "steel_S355"
+  | "steel_S460"
+  | "aluminium_6061"
+  | "concrete_C30"
+  | "timber_C16"
+  | "timber_C24"
+  | "glulam_GL24h"
+  | "glulam_GL28h";
+
+interface MaterialProps {
+  name: string;
+  e_mod: number;
+  g_mod: number;
+  density: number;
+  yield_stress: number;
+  family: MaterialFamily;
+  /** EN 338 / EN 14080 class: the strengths the EN 1995 check reads. */
+  timber?: { strength_class: string };
+}
+
+const MATERIALS: Record<MaterialPreset, MaterialProps> = {
+  steel_S235: {
+    name: "Steel S235",
+    e_mod: 210e9,
+    g_mod: 81e9,
+    density: 7850,
+    yield_stress: 235e6,
+    family: "Steel",
+  },
+  steel_S275: {
+    name: "Steel S275",
+    e_mod: 210e9,
+    g_mod: 81e9,
+    density: 7850,
+    yield_stress: 275e6,
+    family: "Steel",
+  },
+  steel_S355: {
+    name: "Steel S355",
+    e_mod: 210e9,
+    g_mod: 81e9,
+    density: 7850,
+    yield_stress: 355e6,
+    family: "Steel",
+  },
+  steel_S460: {
+    name: "Steel S460",
+    e_mod: 210e9,
+    g_mod: 81e9,
+    density: 7850,
+    yield_stress: 460e6,
+    family: "Steel",
+  },
+  aluminium_6061: {
+    name: "Aluminium 6061-T6",
+    e_mod: 69e9,
+    g_mod: 26e9,
+    density: 2700,
+    yield_stress: 240e6,
+    family: "Aluminium",
+  },
+  // EN 1992-1-1 Table 3.1: E_cm, the secant modulus. A task that gives 30 GPa
+  // passes it as {"preset":"concrete_C30","e_mod_GPa":30}.
+  concrete_C30: {
+    name: "Concrete C30/37",
+    e_mod: 33e9,
+    g_mod: 13.75e9,
+    density: 2500,
+    yield_stress: 30e6,
+    family: "Concrete",
+  },
+  // EN 338 / EN 14080 mean stiffness and density. yield_stress is f_m,k, the
+  // characteristic bending strength: no built-in check reads it, and the steel
+  // check reports a timber member NotChecked.
+  timber_C16: {
+    name: "Timber C16",
+    e_mod: 8.0e9,
+    g_mod: 0.5e9,
+    density: 370,
+    yield_stress: 16e6,
+    family: "Timber",
+    timber: { strength_class: "C16" },
+  },
+  timber_C24: {
+    name: "Timber C24",
+    e_mod: 11.0e9,
+    g_mod: 0.69e9,
+    density: 420,
+    yield_stress: 24e6,
+    family: "Timber",
+    timber: { strength_class: "C24" },
+  },
+  glulam_GL24h: {
+    name: "Glulam GL24h",
+    e_mod: 11.5e9,
+    g_mod: 0.65e9,
+    density: 420,
+    yield_stress: 24e6,
+    family: "Timber",
+    timber: { strength_class: "GL24h" },
+  },
+  glulam_GL28h: {
+    name: "Glulam GL28h",
+    e_mod: 12.6e9,
+    g_mod: 0.65e9,
+    density: 460,
+    yield_stress: 28e6,
+    family: "Timber",
+    timber: { strength_class: "GL28h" },
+  },
+};
+
+export function isMaterialPreset(x: string): x is MaterialPreset {
+  return x in MATERIALS;
+}
+
+/** The named material presets the builders accept, for library/discovery tools. */
+export const MATERIAL_PRESETS: Readonly<Record<MaterialPreset, MaterialProps>> =
+  MATERIALS;
+
+/** A preset with an E, G, density or yield stress of its own, in SI units. */
+export interface CustomMaterial {
+  preset: MaterialPreset;
+  name: string;
+  e_mod: number;
+  g_mod: number;
+  density: number;
+  yield_stress: number;
+}
+
+export type MaterialChoice = MaterialPreset | CustomMaterial;
+
+export const presetOf = (choice: MaterialChoice): MaterialPreset =>
+  typeof choice === "string" ? choice : choice.preset;
+
+export function material(id: number, choice: MaterialChoice) {
+  const own = typeof choice === "string" ? undefined : choice;
+  const m = MATERIALS[presetOf(choice)] ?? MATERIALS.steel_S235;
+  return {
+    id,
+    name: own?.name ?? m.name,
+    e_mod: own?.e_mod ?? m.e_mod,
+    g_mod: own?.g_mod ?? m.g_mod,
+    density: own?.density ?? m.density,
+    yield_stress: own?.yield_stress ?? m.yield_stress,
+    family: m.family,
+    ...(m.timber ? { timber: m.timber } : {}),
+  };
+}
+
+/** What a builder's answer says of each material: the E to hold against the task's. */
+export function materialRows(materials: Array<Record<string, unknown>>) {
+  const gpa = (pa: unknown) => Number((Number(pa) / 1e9).toPrecision(6));
+  return materials.map((m) => ({
+    id: m.id,
+    name: m.name,
+    e_mod_GPa: gpa(m.e_mod),
+    g_mod_GPa: gpa(m.g_mod),
+    density: m.density,
+  }));
+}
+
+const MATERIAL_KEYS = [
+  "preset",
+  "e_mod_GPa",
+  "g_mod_GPa",
+  "poisson_ratio",
+  "density",
+  "yield_stress_MPa",
+  "name",
+];
+
+export type MaterialArg =
+  | { ok: true; value?: MaterialChoice }
+  | { ok: false; error: string; misses: Miss[] };
+
+/**
+ * `material` as the builders take it: a preset name ("S355" too), or an object
+ * (or its JSON) giving a preset its own E, G, density or yield stress; the
+ * preset is `fallback` unless the object names one. E alone keeps the preset's
+ * Poisson ratio, so G follows it. In the eval of 2026-12-13 agents could only
+ * name a preset and rescaled 210 GPa results by hand, sometimes the wrong way.
+ */
+export function resolveMaterialArg(
+  value: unknown,
+  fallback: MaterialPreset,
+): MaterialArg {
+  if (value == null || value === "") return { ok: true };
+  const fail = (error: string): MaterialArg => ({
+    ok: false,
+    error,
+    misses: [miss("material", value)],
+  });
+  let spec: unknown = value;
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (!text.startsWith("{")) {
+      const res = resolveMaterialValue(text, Object.keys(MATERIALS));
+      if (res.ok) return { ok: true, value: res.value as MaterialPreset };
+      return {
+        ...res,
+        error: `${res.error} Or a preset with your own values: {"preset":"steel_S235","e_mod_GPa":206}.`,
+      };
+    }
+    try {
+      spec = JSON.parse(text);
+    } catch {
+      return fail(`material is neither a preset name nor valid JSON: ${text}`);
+    }
+  }
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
+    return fail(
+      `material must be a preset name or an object such as {"preset":"steel_S235","e_mod_GPa":206}; got ${JSON.stringify(spec)}.`,
+    );
+  }
+  const obj = spec as Record<string, unknown>;
+  const unknown = Object.keys(obj).filter((k) => !MATERIAL_KEYS.includes(k));
+  if (unknown.length) {
+    return fail(
+      `material: unknown key(s) ${unknown.map((k) => `"${k}"`).join(", ")}. A material object takes ${MATERIAL_KEYS.join(", ")}.`,
+    );
+  }
+
+  let preset = fallback;
+  if (obj.preset != null && obj.preset !== "") {
+    const res = resolveMaterialValue(obj.preset, Object.keys(MATERIALS));
+    if (!res.ok) return { ...res, misses: [miss("material", obj.preset)] };
+    preset = res.value as MaterialPreset;
+  }
+  if (obj.name != null && typeof obj.name !== "string") {
+    return fail("material.name must be a string.");
+  }
+
+  // A number past the range is almost always the wrong unit: 206000 is MPa.
+  const numbers: Record<string, number | undefined> = {};
+  const ranges: Record<string, [number, number, string]> = {
+    e_mod_GPa: [0, 1500, "GPa (steel 210, concrete C30/37 33)"],
+    g_mod_GPa: [0, 1500, "GPa (steel 81)"],
+    poisson_ratio: [-1, 0.5, "a ratio (steel 0.3)"],
+    density: [-1e-9, 25000, "kg/m3 (steel 7850)"],
+    yield_stress_MPa: [0, 5000, "MPa (S355: 355)"],
+  };
+  for (const [key, [lo, hi, unit]] of Object.entries(ranges)) {
+    const raw = obj[key];
+    if (raw == null || raw === "") continue;
+    const n = typeof raw === "string" ? Number(raw) : raw;
+    if (typeof n !== "number" || !Number.isFinite(n) || n <= lo || n > hi) {
+      return fail(
+        `material.${key} is in ${unit}: ${JSON.stringify(raw)} is out of range.`,
+      );
+    }
+    numbers[key] = n;
+  }
+  if (numbers.g_mod_GPa !== undefined && numbers.poisson_ratio !== undefined) {
+    return fail("material: give g_mod_GPa or poisson_ratio, not both.");
+  }
+
+  const p = MATERIALS[preset];
+  const e = numbers.e_mod_GPa !== undefined ? numbers.e_mod_GPa * 1e9 : p.e_mod;
+  const gFromE = p.g_mod * (e / p.e_mod);
+  const g =
+    numbers.g_mod_GPa !== undefined
+      ? numbers.g_mod_GPa * 1e9
+      : numbers.poisson_ratio !== undefined
+        ? e / (2 * (1 + numbers.poisson_ratio))
+        : gFromE;
+  const density = numbers.density ?? p.density;
+  const fy =
+    numbers.yield_stress_MPa !== undefined
+      ? numbers.yield_stress_MPa * 1e6
+      : p.yield_stress;
+
+  const gpa = (pa: number) => `${Number((pa / 1e9).toPrecision(4))} GPa`;
+  const changed = [
+    ...(e !== p.e_mod ? [`E ${gpa(e)}`] : []),
+    ...(g !== gFromE ? [`G ${gpa(g)}`] : []),
+    ...(density !== p.density ? [`${density} kg/m3`] : []),
+    ...(fy !== p.yield_stress ? [`fy ${fy / 1e6} MPa`] : []),
+  ];
+  if (!changed.length && obj.name == null) return { ok: true, value: preset };
+  return {
+    ok: true,
+    value: {
+      preset,
+      name:
+        typeof obj.name === "string" && obj.name.trim()
+          ? obj.name.trim()
+          : `${p.name} (${changed.join(", ")})`,
+      e_mod: e,
+      g_mod: g,
+      density,
+      yield_stress: fy,
+    },
+  };
+}
+
+/**
+ * create_frame's `material`: one material, or {"columns": …, "beams": …} for
+ * each its own.
+ */
+export function resolveFrameMaterialArg(
+  value: unknown,
+  fallback: MaterialPreset,
+):
+  | { ok: true; columns?: MaterialChoice; beams?: MaterialChoice }
+  | { ok: false; error: string; misses: Miss[] } {
+  let spec = value;
+  if (typeof value === "string" && value.trim().startsWith("{")) {
+    try {
+      spec = JSON.parse(value);
+    } catch {
+      // resolveMaterialArg says so.
+    }
+  }
+  const keys =
+    spec && typeof spec === "object" && !Array.isArray(spec)
+      ? Object.keys(spec)
+      : [];
+  if (!keys.length || !keys.every((k) => k === "columns" || k === "beams")) {
+    const one = resolveMaterialArg(value, fallback);
+    return one.ok ? { ok: true, columns: one.value, beams: one.value } : one;
+  }
+  const parts = spec as { columns?: unknown; beams?: unknown };
+  const columns = resolveMaterialArg(parts.columns, fallback);
+  if (!columns.ok) return columns;
+  const beams = resolveMaterialArg(parts.beams, fallback);
+  if (!beams.ok) return beams;
+  return { ok: true, columns: columns.value, beams: beams.value };
+}
+
+/**
+ * Solid-rectangle section, SI units. `h` = depth (local y), `b` = width (local
+ * z). i_z (strong axis, h > b) = b·h³/12; i_y = h·b³/12. J uses Roark's
+ * closed-form for a rectangle (matches FERS's own square benchmark to 3 sig-figs).
+ */
+export function rectangleSection(
+  id: number,
+  materialId: number,
+  h: number,
+  b: number,
+) {
+  const area = h * b;
+  const i_z = (b * h ** 3) / 12;
+  const i_y = (h * b ** 3) / 12;
+  const a = Math.max(h, b);
+  const c = Math.min(h, b);
+  const j =
+    a * c ** 3 * (1 / 3 - 0.21 * (c / a) * (1 - c ** 4 / (12 * a ** 4)));
+  return {
+    id,
+    name: `Rect ${Math.round(h * 1000)}x${Math.round(b * 1000)} mm`,
+    material: materialId,
+    h,
+    b,
+    i_y,
+    i_z,
+    j,
+    area,
+    shape_path: null,
+  };
+}
+
+/**
+ * Resolves a library name to its geometry. The builders default to the EN + UK
+ * index the client also has; the API routes pass ~/lib/librarySections, which
+ * also knows the US shapes but must not reach a client bundle.
+ */
+export type SectionResolver = (name: string) => SteelSectionGeometry | null;
+
+/**
+ * A named library section, carrying EVERY property the library holds.
+ *
+ * The EC3 moduli are not optional decoration: with `wel_y`/`wpl_y` absent the
+ * solver cannot pick a section modulus, falls back to cross-section class 3,
+ * and then silently SKIPS the lateral-torsional-buckling check, the §6.3.3
+ * combined N+M interaction, and bending about z — leaving only axial and shear,
+ * which reads as a clean pass. So every builder that resolves a named section
+ * must emit this same block; that is why there is one helper rather than a copy
+ * in each builder.
+ */
+export function namedSection(
+  id: number,
+  materialId: number,
+  name: string,
+  geom: SteelSectionGeometry,
+) {
+  return {
+    id,
+    name,
+    material: materialId,
+    h: geom.h ?? null,
+    b: geom.b ?? null,
+    i_y: geom.i_y,
+    i_z: geom.i_z,
+    j: geom.j,
+    area: geom.area,
+    shape_path: null,
+    i_w: geom.i_w ?? null,
+    a_sy: geom.a_sy ?? null,
+    a_sz: geom.a_sz ?? null,
+    wel_y: geom.wel_y ?? null,
+    wel_z: geom.wel_z ?? null,
+    wpl_y: geom.wpl_y ?? null,
+    wpl_z: geom.wpl_z ?? null,
+    y_s: geom.y_s ?? null,
+    z_s: geom.z_s ?? null,
+    wagner_coeff: geom.wagner_coeff ?? null,
+    // An angle's principal axes: without them the solver takes the centroidal
+    // i_y/i_z as principal.
+    i_yz: geom.i_yz ?? null,
+    principal_axis_angle: geom.principal_axis_angle ?? null,
+    // Buckling curves: without them the solver takes b for every axis.
+    ...(geom.ec3 ? { ec3: geom.ec3 } : {}),
+  };
+}
+
+export type Dof = "Fixed" | "Free";
+function cond(type: Dof) {
+  return { condition_type: type, stiffness: null };
+}
+
+/** A nodal support with all six directions written out, for a 3D model. */
+export function support(
+  id: number,
+  translations: [Dof, Dof, Dof],
+  rotations: [Dof, Dof, Dof],
+) {
+  return {
+    id,
+    classification: null,
+    X: cond(translations[0]),
+    Y: cond(translations[1]),
+    Z: cond(translations[2]),
+    RX: cond(rotations[0]),
+    RY: cond(rotations[1]),
+    RZ: cond(rotations[2]),
+    warping_condition: null,
+  };
+}
+
+export function loadCase(
+  id: number,
+  name: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id,
+    name,
+    nodal_loads: [],
+    nodal_moments: [],
+    distributed_loads: [],
+    surface_loads: [],
+    member_point_loads: [],
+    member_point_moments: [],
+    plate_pressures: [],
+    ...extra,
+  };
+}
+
+/**
+ * A nodal support. In-plane DOFs (X, Y, RZ) are set from the args; out-of-plane
+ * DOFs (Z, RX, RY) are Fixed. The nodes between supports may leave the plane,
+ * which an angle section's principal axes need.
+ */
+function nodalSupport(id: number, x: Dof, y: Dof, rz: Dof) {
+  return {
+    id,
+    classification: null,
+    X: cond(x),
+    Y: cond(y),
+    Z: cond("Fixed"),
+    RX: cond("Fixed"),
+    RY: cond("Fixed"),
+    RZ: cond(rz),
+    warping_condition: null,
+  };
+}
+
+/**
+ * The EN 1993-1-1 member check the EC3 calculator and Studio's start models
+ * share: every member, under the ULS combinations, γ_M0 = γ_M1 = 1.0, with
+ * the §6.3.3 interaction by Annex B. `ltb` off is a beam whose compression
+ * flange is held along its length. `c1` replaces the critical moment the solver
+ * would take from the member's own moment diagram.
+ */
+export function ec3MemberCheck(
+  ltb = true,
+  c1?: number,
+  height?: { z_g: number; c2: number },
+) {
+  return {
+    id: "ec3",
+    name: "EN 1993-1-1 member check",
+    applies_to: { type: "AllMembers" },
+    spec: {
+      Ec3Steel: {
+        gamma_m0: 1.0,
+        gamma_m1: 1.0,
+        include_buckling: true,
+        include_ltb: ltb,
+        interaction_method: "AnnexB",
+        ...(c1 != null ? { c1 } : {}),
+        ...(height ?? {}),
+      },
+    },
+    limit_state: "ULS",
+  };
+}
+
+export function memberRecord(
+  id: number,
+  startNode: number,
+  endNode: number,
+  sectionId: number,
+) {
+  return {
+    id,
+    start_node_id: startNode,
+    end_node_id: endNode,
+    start_offset: null,
+    end_offset: null,
+    section: sectionId,
+    rotation_angle: 0,
+    mirror: false,
+    start_hinge: null,
+    end_hinge: null,
+    classification: "",
+    weight: 0,
+    chi: null,
+    reference_member: null,
+    reference_node: null,
+    member_type: "Normal",
+    pretension: null,
+    unstretched_length: null,
+  };
+}
+
+export function analysisOptions(
+  order: "LINEAR" | "NONLINEAR" = "LINEAR",
+  includeShearDeformation = true,
+) {
+  return {
+    solve_loadcases: true,
+    tolerance: 1e-6,
+    max_iterations: 100,
+    // Not "2D": since engine 0.2.140 that holds every node out of plane, which
+    // bends an angle about its legs instead of its principal axes and pins flat
+    // whatever the authoring tools add later. The supports hold out of plane.
+    dimensionality: "3D",
+    order,
+    nonlinear_method: "COROTATIONAL",
+    rigid_strategy: "LinearMpc",
+    axial_slack: 0,
+    enable_self_weight: false,
+    // On, as in the engine, the Python package and Studio: off here, the same
+    // IPE300 continuous beam gave M_B 52.50 kN·m over MCP and 51.82 over Python.
+    include_shear_deformation: includeShearDeformation,
+    include_warping: false,
+    include_shear_center_coupling: false,
+  };
+}
+
+/**
+ * The ULS factor of the automatic combination (create_beam, create_frame,
+ * build_model without combinations) and check_beam's default. It goes on EVERY
+ * load case, so it is EN 1990's imposed-load factor γ_Q = 1.5: never below the
+ * code, if conservative for permanent load. It was γ_G = 1.35 until 2026-11-26,
+ * low for any variable load.
+ */
+export const AUTO_ULS_FACTOR = 1.5;
+
+/**
+ * Roll of a vertical member in an XY-plane model. FERS takes a member's local
+ * frame from global Y, so at roll 0 a column resists sway along global X with its
+ * WEAK axis (13.8× too flexible for an IPE300); 90° turns its strong axis into
+ * the plane.
+ */
+export const XY_PLANE_COLUMN_ROTATION_DEG = 90;
+
+/**
+ * The combinations a builder adds when the caller names none, each carrying the
+ * limit_state the solver selects on (a null one makes every scoped unity check
+ * evaluate nothing and read as a pass). The characteristic one stays id 1, so
+ * reading "combination 1" still gives unfactored results; ULS checks get a
+ * factored combination instead of a characteristic one labelled ULS.
+ */
+export function defaultCombinations(loadCaseIds: number[] = [1]) {
+  const factors = (factor: number) =>
+    loadCaseIds.map((load_case_id) => ({ load_case_id, factor }));
+  return [
+    {
+      id: 1,
+      name: "SLS characteristic (auto)",
+      load_case_factors: factors(1.0),
+      situation: "Characteristic",
+      check: "ALL",
+      limit_state: "SLS",
+    },
+    {
+      id: 2,
+      name: `ULS (auto, ${AUTO_ULS_FACTOR} × every load case)`,
+      load_case_factors: factors(AUTO_ULS_FACTOR),
+      situation: "Persistent",
+      check: "ALL",
+      limit_state: "ULS",
+    },
+  ];
+}
+
+export function modelExtras() {
+  return {
+    member_hinges: [],
+    shape_paths: [],
+    plate_surfaces: [],
+    plate_elements: [],
+    workspace: { work_axes: [], work_planes: [], entity_groups: [] },
+  };
+}
+
+export function settings(projectName: string) {
+  return {
+    unit_settings: {
+      system: "metric",
+      lengthUnit: "m",
+      forceUnit: "N",
+      densityUnit: "kg/m3",
+      pressureUnit: "Pa",
+    },
+    general_info: {
+      project_name: projectName,
+      author: "FERS MCP",
+      version: "1.0",
+    },
+  };
+}
+
+// Above this a listing would be most of the document again; the counts remain.
+const DESCRIBE_LIST_LIMIT = 60;
+
+/**
+ * What an agent needs of a model it holds only by handle: the ids that later
+ * tool calls and the results are keyed by. The document is ten times this.
+ */
+export function describeModel(
+  model: Record<string, unknown>,
+): Record<string, unknown> {
+  const list = (x: unknown) =>
+    Array.isArray(x) ? (x as Array<Record<string, unknown>>) : [];
+  const m = (model.model ?? {}) as Record<string, unknown>;
+  const a = (model.analysis ?? {}) as Record<string, unknown>;
+  const nodes = list(m.nodes);
+  const members = list(m.members);
+  const coord = (v: unknown) => Number(Number(v).toFixed(6));
+  const listed =
+    nodes.length <= DESCRIBE_LIST_LIMIT &&
+    members.length <= DESCRIBE_LIST_LIMIT;
+  return {
+    node_count: nodes.length,
+    member_count: members.length,
+    ...(listed
+      ? {
+          nodes_id_x_y_z: nodes.map((n) => [
+            n.id,
+            coord(n.X),
+            coord(n.Y),
+            coord(n.Z),
+          ]),
+          members_id_start_end: members.map((mb) => [
+            mb.id,
+            mb.start_node_id,
+            mb.end_node_id,
+          ]),
+        }
+      : {}),
+    supported_nodes: nodes
+      .filter((n) => n.nodal_support != null)
+      .map((n) => n.id),
+    sections: list(m.sections).map((s) => ({
+      id: s.id,
+      name: s.name,
+      ...(list(m.materials).length > 1 ? { material: s.material } : {}),
+    })),
+    materials: materialRows(list(m.materials)),
+    load_cases: list(a.load_cases).map((c) => ({ id: c.id, name: c.name })),
+    load_combinations: list(a.load_combinations).map((c) => ({
+      id: c.id,
+      name: c.name,
+      limit_state: c.limit_state,
+    })),
+    assumptions: solveAssumptions(model),
+  };
+}
+
+/**
+ * Mass of the members, area × length between the joints × density [kg], or
+ * null when the model is not in metres and kg/m³. Asked for by hand, agents
+ * got it wrong two times in five (kit bench, 2026-12-13).
+ */
+export function memberMassKg(model: Record<string, unknown>): number | null {
+  const list = (x: unknown) =>
+    Array.isArray(x) ? (x as Array<Record<string, unknown>>) : [];
+  const units = ((model.settings ?? {}) as Record<string, unknown>)
+    .unit_settings as Record<string, unknown> | undefined;
+  if (units?.lengthUnit !== "m" || units?.densityUnit !== "kg/m3") return null;
+  const m = (model.model ?? {}) as Record<string, unknown>;
+  const byId = (rows: Array<Record<string, unknown>>) =>
+    new Map(rows.map((row) => [row.id, row]));
+  const nodes = byId(list(m.nodes));
+  const sections = byId(list(m.sections));
+  const materials = byId(list(m.materials));
+  let mass = 0;
+  for (const member of list(m.members)) {
+    if (member.member_type === "Rigid") continue;
+    const a = nodes.get(member.start_node_id);
+    const b = nodes.get(member.end_node_id);
+    const section = sections.get(member.section);
+    const density = Number(materials.get(section?.material)?.density);
+    const area = Number(section?.area);
+    if (!a || !b || !(area > 0) || !(density > 0)) continue;
+    const length = Math.hypot(
+      Number(b.X) - Number(a.X),
+      Number(b.Y) - Number(a.Y),
+      Number(b.Z) - Number(a.Z),
+    );
+    mass += area * length * density;
+  }
+  return Number(mass.toFixed(1));
+}
+
+// ── create_beam ──────────────────────────────────────────────────────────────
+
+export interface BeamParams {
+  span_m: number;
+  support?: "simply_supported" | "cantilever";
+  height_mm?: number;
+  width_mm?: number;
+  sectionName?: string; // library section name, e.g. "IPE300"; overrides height/width
+  material?: MaterialChoice;
+  loadType?: "udl" | "point";
+  loadKn?: number; // udl: kN/m ; point: kN (downward, −Y)
+  positionFrac?: number; // point load position 0..1 along the span
+  nElements?: number;
+  includeShearDeformation?: boolean;
+}
+
+export function buildBeam(
+  p: BeamParams,
+  resolve: SectionResolver = getSteelSection,
+): Record<string, unknown> {
+  const support = p.support ?? "simply_supported";
+  const h = (p.height_mm ?? 200) / 1000;
+  const b = (p.width_mm ?? 100) / 1000;
+  const n = Math.max(2, Math.min(Math.round(p.nElements ?? 8), 100));
+  const L = p.span_m;
+  const mat: MaterialChoice = p.material ?? "steel_S235";
+
+  // Section: a named library section (IPE300, HEA200, …) or a solid rectangle.
+  let beamSection: Record<string, unknown>;
+  if (p.sectionName) {
+    const geom = resolve(p.sectionName);
+    if (!geom) {
+      throw new MissError(
+        `Unknown section "${p.sectionName}". Use a library name like IPE300, HEA200, "RHS 100x50x5" or "UB 457x191x67" — or omit for a rectangular section.`,
+        [miss("section", p.sectionName)],
+      );
+    }
+    beamSection = namedSection(1, 1, p.sectionName, geom);
+  } else {
+    beamSection = rectangleSection(1, 1, h, b);
+  }
+
+  const nodes = [];
+  for (let i = 0; i <= n; i++) {
+    let supRef: number | null = null;
+    if (support === "cantilever") supRef = i === 0 ? 1 : null;
+    else supRef = i === 0 ? 1 : i === n ? 2 : null;
+    nodes.push({
+      id: i + 1,
+      X: (L * i) / n,
+      Y: 0,
+      Z: 0,
+      nodal_support: supRef,
+    });
+  }
+
+  const members = [];
+  for (let i = 0; i < n; i++)
+    members.push(memberRecord(i + 1, i + 1, i + 2, 1));
+
+  const nodal_supports =
+    support === "cantilever"
+      ? [nodalSupport(1, "Fixed", "Fixed", "Fixed")]
+      : [
+          nodalSupport(1, "Fixed", "Fixed", "Free"),
+          nodalSupport(2, "Free", "Fixed", "Free"),
+        ];
+
+  const loadType = p.loadType ?? "udl";
+  const loadKn = p.loadKn ?? 10;
+  let member_point_loads: unknown[] = [];
+  let distributed_loads: unknown[] = [];
+  if (loadType === "udl") {
+    const wN = loadKn * 1000; // kN/m → N/m
+    distributed_loads = members.map((m, idx) => ({
+      id: idx + 1,
+      member: m.id,
+      magnitude: wN,
+      direction: [0, -1, 0],
+      start_frac: 0,
+      end_frac: 1,
+      end_magnitude: wN,
+    }));
+  } else {
+    // Land the load exactly where the caller asked. Snapping to the nearest
+    // NODE (as this once did) silently moved it by up to half an element — a
+    // load at 0.3 of an 8-element beam became 0.25 — so use a MemberPointLoad
+    // with a fractional position on the element that contains it, the same way
+    // buildCheckBeam does.
+    const pos = Math.min(
+      Math.max(p.positionFrac ?? (support === "cantilever" ? 1 : 0.5), 0),
+      1,
+    );
+    const elemIndex = Math.min(Math.floor(pos * n), n - 1);
+    const localFrac = pos * n - elemIndex;
+    member_point_loads = [
+      {
+        id: 1,
+        member: members[elemIndex].id,
+        magnitude: loadKn * 1000,
+        direction: [0, -1, 0],
+        position: localFrac,
+        axes: "global",
+      },
+    ];
+  }
+
+  return {
+    schema_version: 1,
+    settings: settings(`Beam ${L} m (${support})`),
+    model: {
+      nodes,
+      members,
+      member_sets: [
+        {
+          id: 1,
+          classification: "Beam",
+          member_ids: members.map((m) => m.id),
+          buckling_restraints: [],
+        },
+      ],
+      materials: [material(1, mat)],
+      sections: [beamSection],
+      nodal_supports,
+      ...modelExtras(),
+    },
+    analysis: {
+      options: analysisOptions("LINEAR", p.includeShearDeformation ?? true),
+      load_cases: [
+        {
+          id: 1,
+          name:
+            loadType === "udl" ? `UDL ${loadKn} kN/m` : `Point ${loadKn} kN`,
+          nodal_loads: [],
+          nodal_moments: [],
+          distributed_loads,
+          surface_loads: [],
+          member_point_loads,
+          member_point_moments: [],
+          plate_pressures: [],
+        },
+      ],
+      load_combinations: defaultCombinations([1]),
+      imperfection_cases: [],
+      unity_checks: [],
+    },
+  };
+}
+
+// ── create_frame (2-D rectangular portal frame) ──────────────────────────────
+
+export interface FrameParams {
+  bays?: number;
+  storeys?: number;
+  bayWidthM?: number;
+  storeyHeightM?: number;
+  columnHeightMm?: number;
+  columnWidthMm?: number;
+  beamHeightMm?: number;
+  beamWidthMm?: number;
+  material?: MaterialChoice;
+  /** Each overrides `material` for its own members. */
+  columnMaterial?: MaterialChoice;
+  beamMaterial?: MaterialChoice;
+  base?: "fixed" | "pinned";
+  roofUdlKnPerM?: number; // downward gravity UDL on the top-storey beams
+  lateralKn?: number; // horizontal (+X) point load at the top-left corner
+  includeShearDeformation?: boolean;
+}
+
+export function buildFrame(p: FrameParams): Record<string, unknown> {
+  const bays = Math.max(1, Math.min(Math.round(p.bays ?? 1), 20));
+  const storeys = Math.max(1, Math.min(Math.round(p.storeys ?? 1), 20));
+  const bw = p.bayWidthM ?? 5;
+  const sh = p.storeyHeightM ?? 3;
+  const colH = (p.columnHeightMm ?? 200) / 1000;
+  const colB = (p.columnWidthMm ?? 200) / 1000;
+  const beamH = (p.beamHeightMm ?? 240) / 1000;
+  const beamB = (p.beamWidthMm ?? 120) / 1000;
+  const columnMaterial = material(
+    1,
+    p.columnMaterial ?? p.material ?? "steel_S355",
+  );
+  const beamMaterial = material(
+    2,
+    p.beamMaterial ?? p.material ?? "steel_S355",
+  );
+  const sameMaterial =
+    JSON.stringify({ ...beamMaterial, id: 1 }) ===
+    JSON.stringify(columnMaterial);
+  const materials = sameMaterial
+    ? [columnMaterial]
+    : [columnMaterial, beamMaterial];
+  const base = p.base ?? "fixed";
+
+  const cols = bays + 1; // vertical column lines
+  const nodeId = (s: number, j: number) => s * cols + j + 1;
+
+  // Nodes: grid over column lines (j) × storey levels (s).
+  const nodes = [];
+  for (let s = 0; s <= storeys; s++) {
+    for (let j = 0; j < cols; j++) {
+      nodes.push({
+        id: nodeId(s, j),
+        X: j * bw,
+        Y: s * sh,
+        Z: 0,
+        nodal_support: s === 0 ? j + 1 : null, // base nodes get a unique support id
+      });
+    }
+  }
+
+  // Members: columns (section 1) then beams (section 2).
+  const members = [];
+  const columnIds: number[] = [];
+  const beamIds: number[] = [];
+  let mid = 1;
+  for (let j = 0; j < cols; j++) {
+    for (let s = 0; s < storeys; s++) {
+      members.push({
+        ...memberRecord(mid, nodeId(s, j), nodeId(s + 1, j), 1),
+        rotation_angle: XY_PLANE_COLUMN_ROTATION_DEG,
+      });
+      columnIds.push(mid);
+      mid++;
+    }
+  }
+  for (let s = 1; s <= storeys; s++) {
+    for (let j = 0; j < bays; j++) {
+      members.push(memberRecord(mid, nodeId(s, j), nodeId(s, j + 1), 2));
+      beamIds.push(mid);
+      mid++;
+    }
+  }
+
+  const nodal_supports = [];
+  for (let j = 0; j < cols; j++) {
+    nodal_supports.push(
+      base === "fixed"
+        ? nodalSupport(j + 1, "Fixed", "Fixed", "Fixed")
+        : nodalSupport(j + 1, "Fixed", "Fixed", "Free"),
+    );
+  }
+
+  // Loads: gravity UDL on the top-storey beams + optional lateral push at roof.
+  const roofUdl = p.roofUdlKnPerM ?? 10;
+  const wN = roofUdl * 1000;
+  const topBeamIds = beamIds.slice(-bays); // beams at the highest level
+  const distributed_loads = topBeamIds.map((memberId, idx) => ({
+    id: idx + 1,
+    member: memberId,
+    magnitude: wN,
+    direction: [0, -1, 0],
+    start_frac: 0,
+    end_frac: 1,
+    end_magnitude: wN,
+  }));
+  const nodal_loads = [];
+  if (p.lateralKn && p.lateralKn !== 0) {
+    nodal_loads.push({
+      id: 1,
+      node: nodeId(storeys, 0),
+      direction: [1, 0, 0],
+      magnitude: p.lateralKn * 1000,
+      load_type: "force",
+    });
+  }
+
+  return {
+    schema_version: 1,
+    settings: settings(`Portal frame ${bays}×${storeys} (${base} base)`),
+    model: {
+      nodes,
+      members,
+      member_sets: [
+        {
+          id: 1,
+          classification: "Column",
+          member_ids: columnIds,
+          buckling_restraints: [],
+        },
+        {
+          id: 2,
+          classification: "Beam",
+          member_ids: beamIds,
+          buckling_restraints: [],
+        },
+      ],
+      materials,
+      sections: [
+        rectangleSection(1, 1, colH, colB),
+        rectangleSection(2, sameMaterial ? 1 : 2, beamH, beamB),
+      ],
+      nodal_supports,
+      ...modelExtras(),
+    },
+    analysis: {
+      options: analysisOptions("LINEAR", p.includeShearDeformation ?? true),
+      load_cases: [
+        {
+          id: 1,
+          name: "Gravity + lateral",
+          nodal_loads,
+          nodal_moments: [],
+          distributed_loads,
+          surface_loads: [],
+          member_point_loads: [],
+          member_point_moments: [],
+          plate_pressures: [],
+        },
+      ],
+      load_combinations: defaultCombinations([1]),
+      imperfection_cases: [],
+      unity_checks: [],
+    },
+  };
+}
+
+// ── check_beam (EN 1993-1-1 / EC3 steel member check) ────────────────────────
+
+/**
+ * check_beam's ULS factor when the caller gives none. Its one load is taken as
+ * imposed: EN 1990 (6.10) γ_Q = 1.5. It was 1.35 (γ_G) until 2026-11-26, which
+ * is low for any load that is not all permanent; an agent reading the result
+ * flagged it. A permanent-only load can pass uls_factor 1.35.
+ */
+export const CHECK_BEAM_ULS_FACTOR = AUTO_ULS_FACTOR;
+
+export interface CheckBeamParams {
+  span_m: number;
+  section: string; // named library section (required — carries the EC3 moduli + Iw)
+  support?: "simply_supported" | "cantilever" | "fixed";
+  material?: MaterialPreset;
+  udl?: number; // kN/m, downward (−Y)
+  point_load?: number; // kN, downward (−Y)
+  point_position?: number; // 0..1 along the span
+  ulsFactor?: number; // ULS load factor (default CHECK_BEAM_ULS_FACTOR)
+  restrained?: boolean; // compression flange continuously restrained → skip LTB
+  c1?: number; // LTB moment-gradient factor; default: the solver's own M_cr
+  /** Where the load acts: "top_flange", "shear_centre", "bottom_flange" or metres above the shear centre. */
+  load_height?: string | number;
+  c2?: number; // load-height factor of the M_cr formula; default from CHECK_BEAM_C2
+  axial_compression?: number; // kN at end B along the member, compression positive
+}
+
+/**
+ * C2 of the three-factor M_cr formula (NCCI SN003) for a simply supported span
+ * whose ends may warp: 0.454 under a uniform load, 0.553 under one point load
+ * at mid-span. An eigenvalue solve with the load height in its energy, on an
+ * IPE 300 of 3 to 14 m, gives M_cr within 1 % of the formula with these values
+ * (0.630, also published for the point load, is 4 % low on the top flange and
+ * 3 % high on the bottom one).
+ */
+export const CHECK_BEAM_C2 = { udl: 0.454, mid_point: 0.553 } as const;
+
+/** The load height in metres above the shear centre, positive up. */
+export function checkBeamLoadHeight(
+  height: string | number | undefined,
+  depth_m: number | null | undefined,
+): number {
+  if (height == null || height === "") return 0;
+  const n = typeof height === "number" ? height : Number(height);
+  if (Number.isFinite(n)) {
+    // 150 meant as millimetres would be a load 150 m above the beam. Up to a
+    // depth from the shear centre stays open: a load on a rail or a bracket
+    // acts above the top flange.
+    const limit = depth_m != null && depth_m > 0 ? depth_m : 2;
+    if (Math.abs(n) > limit) {
+      throw new Error(
+        `load_height ${n} m is further from the shear centre than ${depth_m ? `the beam is deep (${depth_m} m)` : "2 m (this section has no depth on record)"}: give metres above the shear centre, e.g. 0.15 for the top flange of a 300 mm deep beam.`,
+      );
+    }
+    return n;
+  }
+  const word = String(height)
+    .toLowerCase()
+    .replace(/[^a-z]/g, "");
+  if (["shearcentre", "shearcenter", "centre", "center"].includes(word)) {
+    return 0;
+  }
+  const flange = ["topflange", "top"].includes(word)
+    ? 1
+    : ["bottomflange", "bottom"].includes(word)
+      ? -1
+      : 0;
+  if (flange === 0) {
+    throw new Error(
+      `load_height "${String(height)}": give "top_flange", "shear_centre", "bottom_flange" or a height in metres above the shear centre.`,
+    );
+  }
+  if (!(depth_m != null && depth_m > 0)) {
+    throw new Error(
+      `load_height "${String(height)}": this section has no depth on record, so give the height in metres above the shear centre.`,
+    );
+  }
+  return (flange * depth_m) / 2;
+}
+
+/**
+ * The C2 for a load at `zg`, or null where FERS has no value: another support,
+ * or a point load away from mid-span. A uniform load and a mid-span point load
+ * together take the C2 that gives the lower M_cr.
+ */
+export function checkBeamC2(
+  p: Pick<CheckBeamParams, "support" | "udl" | "point_load" | "point_position">,
+  zg: number,
+): number | null {
+  if ((p.support ?? "simply_supported") !== "simply_supported") return null;
+  const udl = p.udl != null && p.udl !== 0;
+  const point = p.point_load != null && p.point_load !== 0;
+  if (point && Math.abs((p.point_position ?? 0.5) - 0.5) > 0.01) return null;
+  if (udl && point) {
+    return zg > 0
+      ? Math.max(CHECK_BEAM_C2.udl, CHECK_BEAM_C2.mid_point)
+      : Math.min(CHECK_BEAM_C2.udl, CHECK_BEAM_C2.mid_point);
+  }
+  if (point) return CHECK_BEAM_C2.mid_point;
+  if (udl) return CHECK_BEAM_C2.udl;
+  return null;
+}
+
+export type CheckBeamSupport = NonNullable<CheckBeamParams["support"]>;
+
+/**
+ * Buckling lengths as factors of the span, for an axially loaded check beam.
+ * Flexural k is the textbook Euler value for the end fixity. Twist takes the
+ * same span except at a cantilever's free tip: a "fixed" end holds twist but
+ * nothing says it holds warping, so fixed–fixed keeps L_T = L (on the safe
+ * side) rather than 0.5 L.
+ */
+export const CHECK_BEAM_BUCKLING_FACTORS: Record<
+  CheckBeamSupport,
+  { k: number; k_t: number }
+> = {
+  simply_supported: { k: 1, k_t: 1 },
+  cantilever: { k: 2, k_t: 2 },
+  fixed: { k: 0.5, k_t: 1 },
+};
+
+/**
+ * A single-span beam carrying an EN 1993-1-1 (EC3) steel member check: a ULS load
+ * combination (ulsFactor × the load) plus an Ec3Steel unity check over ONE member,
+ * so buckling and lateral-torsional-buckling lengths default to the full span;
+ * an `axial_compression` sets the buckling lengths from the support instead
+ * (CHECK_BEAM_BUCKLING_FACTORS). Solve it (via solveForUser / run_unity_checks)
+ * and read the unity-check results for bending, shear, N+M, and LTB
+ * utilizations. The section must be a named
+ * library section (it carries the wel/wpl moduli + warping constant the check
+ * needs). LTB requires the solver at >= 0.2.42 (the major-axis LTB fix);
+ * `restrained: true` (continuously restrained compression flange) skips it.
+ */
+export function buildCheckBeam(
+  p: CheckBeamParams,
+  resolve: SectionResolver = getSteelSection,
+): Record<string, unknown> {
+  const geom = resolve(p.section);
+  if (!geom) {
+    throw new MissError(
+      `Unknown section "${p.section}". Use a library name like IPE300, HEA200, "RHS 100x50x5" or "UB 457x191x67".`,
+      [miss("section", p.section)],
+    );
+  }
+  if (geom.wpl_z == null || geom.i_w == null) {
+    throw new Error(
+      `Section "${p.section}" lacks the section moduli / warping constant required for an EC3 check.`,
+    );
+  }
+  const axial = p.axial_compression ?? 0;
+  if (p.udl == null && p.point_load == null && axial === 0) {
+    throw new Error(
+      "Provide a load: `udl` (kN/m; aliases load_kN_per_m, uniform_load) and/or `point_load` (kN).",
+    );
+  }
+  if (p.c1 != null && !(p.c1 > 0)) {
+    throw new Error(
+      "`c1` must be a positive number (1.0 is a uniform moment).",
+    );
+  }
+  const L = p.span_m;
+  const support = p.support ?? "simply_supported";
+  const ltb = !(p.restrained ?? false);
+  // A load on the top flange lowers M_cr; the engine reads its height only
+  // through C2, which it does not tabulate.
+  const above = checkBeamLoadHeight(p.load_height, geom.h);
+  if (p.c2 != null && (p.load_height == null || p.load_height === "")) {
+    throw new Error(
+      "`c2` only weighs the load height: give `load_height` with it, or leave `c2` out.",
+    );
+  }
+  let height: { z_g: number; c2: number } | undefined;
+  if (ltb && above !== 0) {
+    // The engine's z_g is positive where the load lowers M_cr: above the shear
+    // centre for a downward load, below it for an uplift.
+    const loads = [p.udl, p.point_load].filter(
+      (v): v is number => v != null && v !== 0,
+    );
+    if (loads.some((v) => v > 0) && loads.some((v) => v < 0)) {
+      throw new Error(
+        "load_height with loads acting both up and down: check each direction in a call of its own.",
+      );
+    }
+    const zg = loads.some((v) => v < 0) ? -above : above;
+    const c2 = p.c2 ?? checkBeamC2(p, zg);
+    if (c2 == null) {
+      throw new Error(
+        "A load height needs C2. FERS has it for a simply supported span under a uniform load and/or one point load at mid-span; for this beam give `c2` (NCCI SN003), or leave load_height out for a load at the shear centre.",
+      );
+    }
+    if (!(c2 > 0)) {
+      throw new Error(
+        "`c2` must be a positive number: with a load height, C2 = 0 would ignore it.",
+      );
+    }
+    height = { z_g: zg, c2 };
+  }
+  const mat: MaterialPreset = p.material ?? "steel_S235";
+  const uls = p.ulsFactor ?? CHECK_BEAM_ULS_FACTOR;
+
+  const section = namedSection(1, 1, p.section, geom);
+
+  // Single member → buckling / LTB length = the full span.
+  const nodes: Array<{
+    id: number;
+    X: number;
+    Y: number;
+    Z: number;
+    nodal_support: number | null;
+  }> = [
+    { id: 1, X: 0, Y: 0, Z: 0, nodal_support: 1 },
+    {
+      id: 2,
+      X: L,
+      Y: 0,
+      Z: 0,
+      nodal_support: support === "cantilever" ? null : 2,
+    },
+  ];
+  const members = [memberRecord(1, 1, 2, 1)];
+
+  let nodal_supports;
+  if (support === "cantilever") {
+    nodal_supports = [nodalSupport(1, "Fixed", "Fixed", "Fixed")];
+  } else if (support === "fixed") {
+    nodal_supports = [
+      nodalSupport(1, "Fixed", "Fixed", "Fixed"),
+      // Held along the member, end B would take the axial load straight into
+      // its own support and leave the member with none.
+      nodalSupport(2, axial !== 0 ? "Free" : "Fixed", "Fixed", "Fixed"),
+    ];
+  } else {
+    nodal_supports = [
+      nodalSupport(1, "Fixed", "Fixed", "Free"), // pin
+      nodalSupport(2, "Free", "Fixed", "Free"), // roller
+    ];
+  }
+
+  let distributed_loads: unknown[] = [];
+  let member_point_loads: unknown[] = [];
+  if (p.udl != null) {
+    const wN = p.udl * 1000;
+    distributed_loads = [
+      {
+        id: 1,
+        member: 1,
+        magnitude: wN,
+        direction: [0, -1, 0],
+        start_frac: 0,
+        end_frac: 1,
+        end_magnitude: wN,
+      },
+    ];
+  }
+  if (p.point_load != null) {
+    const pos = p.point_position ?? (support === "cantilever" ? 1 : 0.5);
+    member_point_loads = [
+      {
+        id: 1,
+        member: 1,
+        magnitude: p.point_load * 1000,
+        direction: [0, -1, 0],
+        position: Math.min(Math.max(pos, 0), 1),
+        axes: "global",
+      },
+    ];
+  }
+
+  const nodal_loads: unknown[] = [];
+  const bucklingLengths: Record<string, number> = {};
+  if (axial !== 0) {
+    nodal_loads.push({
+      id: 1,
+      node: 2,
+      direction: [-1, 0, 0],
+      magnitude: axial * 1000,
+      load_type: "force",
+    });
+    const { k, k_t } = CHECK_BEAM_BUCKLING_FACTORS[support];
+    if (k !== 1) {
+      bucklingLengths.effective_length_factor_y = k;
+      bucklingLengths.effective_length_factor_z = k;
+    }
+    // The engine has no twist factor, only a length; without one L_T is the
+    // LTB length, which is the span.
+    if (k_t !== 1) bucklingLengths.buckling_length_t = k_t * L;
+  }
+
+  return {
+    schema_version: 1,
+    settings: settings(`EC3 check — ${p.section} ${L} m (${support})`),
+    model: {
+      nodes,
+      members,
+      member_sets: [
+        {
+          id: 1,
+          classification: "Beam",
+          member_ids: [1],
+          buckling_restraints: [],
+          ...bucklingLengths,
+        },
+      ],
+      materials: [material(1, mat)],
+      sections: [section],
+      nodal_supports,
+      ...modelExtras(),
+    },
+    analysis: {
+      // The peak of the deflected shape is what check_beam reports as the
+      // characteristic deflection; without this the engine leaves it out.
+      options: {
+        ...analysisOptions("LINEAR"),
+        include_member_deflected_shape: true,
+      },
+      load_cases: [
+        {
+          id: 1,
+          name: "Q",
+          nodal_loads,
+          nodal_moments: [],
+          distributed_loads,
+          surface_loads: [],
+          member_point_loads,
+          member_point_moments: [],
+          plate_pressures: [],
+        },
+      ],
+      load_combinations: [
+        {
+          id: 1,
+          name: "ULS",
+          load_case_factors: [{ load_case_id: 1, factor: uls }],
+          situation: "ULS",
+          check: "ULS",
+          limit_state: "ULS",
+        },
+      ],
+      imperfection_cases: [],
+      unity_checks: [ec3MemberCheck(ltb, p.c1, height)],
+    },
+  };
+}
+
+// ── check_beam for timber ────────────────────────────────────────────────────
+
+/** "75x225", "C24 75 x 225": b x h in mm, the larger taken as the depth. */
+export function timberSize(
+  section: string,
+): { b_mm: number; h_mm: number } | null {
+  const m = /(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/i.exec(section);
+  if (!m) return null;
+  const [a, c] = [Number(m[1]), Number(m[2])];
+  if (!(a > 0 && c > 0)) return null;
+  return { b_mm: Math.min(a, c), h_mm: Math.max(a, c) };
+}
+
+export function isTimberPreset(key: string): boolean {
+  return MATERIALS[key as MaterialPreset]?.family === "Timber";
+}
+
+export interface CheckTimberBeamParams {
+  span_m: number;
+  b_mm: number;
+  h_mm: number;
+  support?: CheckBeamSupport;
+  material: MaterialPreset;
+  /** kN/m, variable: its duration is `loadDuration`. */
+  udl?: number;
+  point_load?: number;
+  point_position?: number;
+  /** kN/m, permanent: include the self-weight in it. */
+  dead_load?: number;
+  serviceClass?: number;
+  loadDuration?: LoadDuration;
+  psi2?: number;
+  ulsFactor?: number;
+  restrained?: boolean;
+}
+
+/** ψ2 when none is given: EN 1990 Table A1.1, imposed categories A/B or snow/wind. */
+function defaultPsi2(d: LoadDuration): number {
+  if (d === "Permanent") return 1;
+  if (d === "ShortTerm" || d === "Instantaneous") return 0;
+  return 0.3;
+}
+
+/**
+ * check_beam for timber: a solid rectangle in an EN 338 / EN 14080 grade,
+ * a permanent case G (dead_load) and a variable case Q (udl, point_load) with
+ * their durations and ψ2, ULS (6.10) and SLS characteristic combinations, and
+ * two EN 1995-1-1 checks: one over ULS (§6.1–6.3), one over SLS (deflection),
+ * so both breakdowns come back.
+ */
+export function buildCheckTimberBeam(
+  p: CheckTimberBeamParams,
+): Record<string, unknown> {
+  const hasQ = p.udl != null || p.point_load != null;
+  const hasG = p.dead_load != null && p.dead_load !== 0;
+  if (!hasQ && !hasG) {
+    throw new Error(
+      "Provide a load: `udl` (kN/m) and/or `point_load` (kN), variable; `dead_load` (kN/m), permanent.",
+    );
+  }
+  const sc = p.serviceClass ?? 1;
+  if (![1, 2, 3].includes(sc)) {
+    throw new Error("`service_class` is 1, 2 or 3 (EN 1995-1-1 §2.3.1.3).");
+  }
+  const L = p.span_m;
+  const support = p.support ?? "simply_supported";
+  const duration = p.loadDuration ?? "MediumTerm";
+  const psi2 = p.psi2 ?? defaultPsi2(duration);
+  const uls = p.ulsFactor ?? CHECK_BEAM_ULS_FACTOR;
+  const b = p.b_mm / 1000;
+  const h = p.h_mm / 1000;
+  const section = {
+    ...rectangleSection(1, 1, h, b),
+    name: `${p.b_mm}x${p.h_mm}`,
+  };
+
+  const nodes = [
+    { id: 1, X: 0, Y: 0, Z: 0, nodal_support: 1 },
+    {
+      id: 2,
+      X: L,
+      Y: 0,
+      Z: 0,
+      nodal_support: support === "cantilever" ? null : 2,
+    },
+  ];
+  const nodal_supports =
+    support === "cantilever"
+      ? [nodalSupport(1, "Fixed", "Fixed", "Fixed")]
+      : support === "fixed"
+        ? [
+            nodalSupport(1, "Fixed", "Fixed", "Fixed"),
+            nodalSupport(2, "Fixed", "Fixed", "Fixed"),
+          ]
+        : [
+            nodalSupport(1, "Fixed", "Fixed", "Free"),
+            nodalSupport(2, "Free", "Fixed", "Free"),
+          ];
+
+  const emptyCase = (id: number, name: string) => ({
+    id,
+    name,
+    nodal_loads: [],
+    nodal_moments: [],
+    distributed_loads: [] as unknown[],
+    surface_loads: [],
+    member_point_loads: [] as unknown[],
+    member_point_moments: [],
+    plate_pressures: [],
+  });
+  const udl = (id: number, kNm: number) => ({
+    id,
+    member: 1,
+    magnitude: kNm * 1000,
+    direction: [0, -1, 0],
+    start_frac: 0,
+    end_frac: 1,
+    end_magnitude: kNm * 1000,
+  });
+
+  const load_cases: Record<string, unknown>[] = [];
+  if (hasG) {
+    load_cases.push({
+      ...emptyCase(1, "G"),
+      distributed_loads: [udl(1, p.dead_load!)],
+      load_duration: "Permanent",
+      psi_2: 1,
+    });
+  }
+  if (hasQ) {
+    const q = emptyCase(2, "Q");
+    if (p.udl != null) q.distributed_loads = [udl(2, p.udl)];
+    if (p.point_load != null) {
+      const pos = p.point_position ?? (support === "cantilever" ? 1 : 0.5);
+      q.member_point_loads = [
+        {
+          id: 1,
+          member: 1,
+          magnitude: p.point_load * 1000,
+          direction: [0, -1, 0],
+          position: Math.min(Math.max(pos, 0), 1),
+          axes: "global",
+        },
+      ];
+    }
+    load_cases.push({ ...q, load_duration: duration, psi_2: psi2 });
+  }
+
+  const combo = (
+    id: number,
+    name: string,
+    ls: "ULS" | "SLS",
+    f: [number, number][],
+  ) => ({
+    id,
+    name,
+    load_case_factors: f.map(([load_case_id, factor]) => ({
+      load_case_id,
+      factor,
+    })),
+    situation: ls === "ULS" ? "Persistent" : "Characteristic",
+    check: ls,
+    limit_state: ls,
+  });
+  const G = (gamma: number): [number, number][] => (hasG ? [[1, gamma]] : []);
+  const Q = (gamma: number): [number, number][] => (hasQ ? [[2, gamma]] : []);
+  const load_combinations = [
+    combo(1, hasG && hasQ ? `ULS 1.35G + ${uls}Q` : "ULS", "ULS", [
+      ...G(1.35),
+      ...Q(uls),
+    ]),
+    // Permanent alone has the lowest k_mod, so it can govern a heavy dead load.
+    ...(hasG && hasQ ? [combo(2, "ULS 1.35G", "ULS", G(1.35))] : []),
+    combo(3, "SLS characteristic", "SLS", [...G(1), ...Q(1)]),
+  ];
+
+  const check = (id: string, ls: "ULS" | "SLS") => ({
+    id,
+    name: `EN 1995-1-1 ${ls}`,
+    applies_to: { type: "AllMembers" },
+    spec: {
+      Ec5Timber: {
+        service_class: sc,
+        include_buckling: true,
+        include_ltb: !(p.restrained ?? false),
+      },
+    },
+    limit_state: ls,
+  });
+
+  return {
+    schema_version: 1,
+    settings: settings(`EC5 check — ${section.name} ${L} m (${support})`),
+    model: {
+      nodes,
+      members: [memberRecord(1, 1, 2, 1)],
+      member_sets: [
+        {
+          id: 1,
+          classification: "Beam",
+          member_ids: [1],
+          buckling_restraints: [],
+        },
+      ],
+      materials: [material(1, p.material)],
+      sections: [section],
+      nodal_supports,
+      ...modelExtras(),
+    },
+    analysis: {
+      options: {
+        ...analysisOptions("LINEAR"),
+        include_member_deflected_shape: true,
+      },
+      load_cases,
+      load_combinations,
+      imperfection_cases: [],
+      unity_checks: [check("ec5", "ULS"), check("ec5_sls", "SLS")],
+    },
+  };
+}
