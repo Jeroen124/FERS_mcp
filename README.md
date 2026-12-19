@@ -39,15 +39,14 @@ VS Code (`.vscode/mcp.json`) uses `servers` instead of `mcpServers`. Codex, Chat
 - **Loads:** load cases, EN 1990 combinations generated in one call, self weight, and EN 1993-1-1 sway and bow
   imperfections.
 - **Checks:** steel members to EN 1993-1-1 and timber members to EN 1995-1-1, each rule with its demand, capacity
-  and working, and an HTML hand-calculation report.
+  and working, and an HTML hand-calculation report. Concrete member checks to EN 1992-1-1 are being added.
 - **Sections:** European (IPE, HEA, HEB, HEM, UPE, RHS, SHS, CHS, L), UK (UB, UC, PFC) and US (W, HP, HSS, Pipe)
   libraries, or a section of your own (`create_section`).
 - **Units:** the model's own, SI by default.
 
 All 37 tools and 6 prompts, listed from the server itself: [TOOLS.md](TOOLS.md).
 
-**Not covered:** concrete, masonry and connection design; wind and snow load generation (give the loads); foundations;
-design checks to codes other than EN 1993-1-1 and EN 1995-1-1.
+**Not covered:** masonry and connection design; wind and snow load generation (give the loads); foundations.
 
 ## Limits
 
