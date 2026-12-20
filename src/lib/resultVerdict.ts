@@ -12,6 +12,17 @@
 
 type Rec = Record<string, unknown>;
 
+/**
+ * The Studio keeps its quick-check limits in a unity check that selects no
+ * member (DesignChecks.tsx). It is no code check: no reader counts it.
+ */
+export const QUICK_CHECKS_CARRIER_ID = "__fers_quick_checks__";
+
+export const isQuickChecksCarrier = (check: unknown): boolean =>
+  typeof check === "object" &&
+  check !== null &&
+  (check as Rec).check_id === QUICK_CHECKS_CARRIER_ID;
+
 export type VerdictCode =
   | "mechanism"
   | "solver_errors"
@@ -201,10 +212,39 @@ function checkReason(
     .map(rec)
     .filter((e) => e.status === "NotChecked");
   // The engine says why itself: "Not checked: a cantilever. Its … deflection is not checked yet."
-  const said = [gov.message, skipped[0]?.message].find(
+  // A check that evaluated nothing says it on the check (engine 0.2.144).
+  const said = [c.message, gov.message, skipped[0]?.message].find(
     (m): m is string => typeof m === "string" && m !== "",
   );
   const why = said?.replace(/^not checked:\s*/i, "");
+  // A check that selected nothing has an empty trace: NotChecked with the
+  // engine's reason since 0.2.144, Green at utilization 0 before.
+  const evaluated = list(gov.trace)
+    .map(rec)
+    .some((s) => typeof s.value === "number" && s.label !== "Governing");
+  const loose = context.combinationsWithoutLimitState ?? [];
+  const own = typeof c.limit_state === "string" ? c.limit_state : null;
+  // Whether a combination of the check's own limit state exists at all. An
+  // engine that does not name the check's limit state leaves it open.
+  const none =
+    !evaluated &&
+    (own === null
+      ? !("limit_state" in c) && loose.length > 0
+      : context.combinationLimitStates !== undefined &&
+        !context.combinationLimitStates.some((s) => flat(s) === flat(own)));
+  // Combinations without a limit_state are the cause the user can set right,
+  // so they come before the engine's own reason.
+  if (none && loose.length) {
+    const shown = loose.slice(0, IN_MAX_LABELS).join(", ");
+    const more =
+      loose.length > IN_MAX_LABELS
+        ? ` and ${loose.length - IN_MAX_LABELS} more`
+        : "";
+    return {
+      code: "no_limit_state",
+      message: `${label} evaluated no rule: ${count(loose.length, "load combination")} ${loose.length === 1 ? "carries" : "carry"} no limit_state (${shown}${more}), and a check reads only the combinations of its own limit state${own ? ` (${own})` : ""}. Set limit_state on each combination.`,
+    };
+  }
   if (status === "NotChecked") {
     return undecided(
       why
@@ -217,32 +257,7 @@ function checkReason(
       `did not check ${count(skipped.length, "member")}${why ? `: ${why}` : ""}`,
     );
   }
-  // A check that selected nothing comes back Green at utilization 0 with an
-  // empty trace: it has not passed.
-  const evaluated = list(gov.trace)
-    .map(rec)
-    .some((s) => typeof s.value === "number" && s.label !== "Governing");
   if (!evaluated) {
-    const loose = context.combinationsWithoutLimitState ?? [];
-    const own = typeof c.limit_state === "string" ? c.limit_state : null;
-    // Whether a combination of the check's own limit state exists at all. An
-    // engine that does not name the check's limit state leaves it open.
-    const none =
-      own === null
-        ? !("limit_state" in c) && loose.length > 0
-        : context.combinationLimitStates !== undefined &&
-          !context.combinationLimitStates.some((s) => flat(s) === flat(own));
-    if (none && loose.length) {
-      const shown = loose.slice(0, IN_MAX_LABELS).join(", ");
-      const more =
-        loose.length > IN_MAX_LABELS
-          ? ` and ${loose.length - IN_MAX_LABELS} more`
-          : "";
-      return {
-        code: "no_limit_state",
-        message: `${label} evaluated no rule: ${count(loose.length, "load combination")} ${loose.length === 1 ? "carries" : "carry"} no limit_state (${shown}${more}), and a check reads only the combinations of its own limit state${own ? ` (${own})` : ""}. Set limit_state on each combination.`,
-      };
-    }
     if (none) {
       return undecided(
         `evaluated no rule: it reads ${own} combinations and the model has none`,
@@ -417,7 +432,9 @@ export function resultVerdict(
         labels.length ? { ...reason, in: capped(labels) } : reason,
       );
 
-  const unity = list(r.unity_check_results);
+  const unity = list(r.unity_check_results).filter(
+    (c) => !isQuickChecksCarrier(c),
+  );
   const checkReasons = unity
     .map((c) => checkReason(c, context))
     .filter((x): x is VerdictReason => x !== null);

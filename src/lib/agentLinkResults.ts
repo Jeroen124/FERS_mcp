@@ -21,6 +21,7 @@ import { digestSolveResult } from "~/lib/mcpResults";
 import {
   checkPasses,
   failedSolveVerdict,
+  isQuickChecksCarrier,
   resultVerdict,
   verdictContextOf,
   type ResultVerdict,
@@ -87,40 +88,42 @@ function summarizeChecks(
   context: VerdictContext,
 ): LinkCheckSummary[] {
   if (!Array.isArray(unity)) return [];
-  return unity.map((raw) => {
-    const c = raw as Record<string, unknown>;
-    const gov = (c.governing ?? null) as Record<string, unknown> | null;
-    const trace = (gov?.trace ?? []) as TraceStep[];
-    const util = (c.max_utilization ?? gov?.utilization) as unknown;
-    const status = (c.status ?? gov?.status ?? null) as string | null;
-    const comboId = gov?.governing_combination_id;
-    const skipped = (
-      (c.per_entity ?? []) as { status?: string; message?: string }[]
-    ).filter((e) => e.status === "NotChecked");
-    return {
-      check_id: (c.check_id as string) ?? null,
-      name: (c.name as string) ?? null,
-      status,
-      utilization: r3(util),
-      // The verdict's own rule per check, and a check of a solve that may
-      // not be used has passed nothing.
-      passes: usable ? checkPasses(raw, context) : null,
-      governing_rule: governingRule(trace),
-      governing_entity: gov?.entity ?? null,
-      governing_combination:
-        comboId === undefined || comboId === null
-          ? null
-          : (combinationNames[String(comboId)] ?? String(comboId)),
-      ...(skipped.length > 0
-        ? {
-            not_checked: {
-              count: skipped.length,
-              reason: skipped[0]?.message ?? null,
-            },
-          }
-        : {}),
-    };
-  });
+  return unity
+    .filter((raw) => !isQuickChecksCarrier(raw))
+    .map((raw) => {
+      const c = raw as Record<string, unknown>;
+      const gov = (c.governing ?? null) as Record<string, unknown> | null;
+      const trace = (gov?.trace ?? []) as TraceStep[];
+      const util = (c.max_utilization ?? gov?.utilization) as unknown;
+      const status = (c.status ?? gov?.status ?? null) as string | null;
+      const comboId = gov?.governing_combination_id;
+      const skipped = (
+        (c.per_entity ?? []) as { status?: string; message?: string }[]
+      ).filter((e) => e.status === "NotChecked");
+      return {
+        check_id: (c.check_id as string) ?? null,
+        name: (c.name as string) ?? null,
+        status,
+        utilization: r3(util),
+        // The verdict's own rule per check, and a check of a solve that may
+        // not be used has passed nothing.
+        passes: usable ? checkPasses(raw, context) : null,
+        governing_rule: governingRule(trace),
+        governing_entity: gov?.entity ?? null,
+        governing_combination:
+          comboId === undefined || comboId === null
+            ? null
+            : (combinationNames[String(comboId)] ?? String(comboId)),
+        ...(skipped.length > 0
+          ? {
+              not_checked: {
+                count: skipped.length,
+                reason: skipped[0]?.message ?? null,
+              },
+            }
+          : {}),
+      };
+    });
 }
 
 /**

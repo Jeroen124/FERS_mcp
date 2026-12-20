@@ -33,7 +33,11 @@ import {
   type MaterialPreset,
 } from "~/lib/mcp-modelBuilders";
 import { checkAxesNote, summarizeEc3Result } from "~/lib/ec3Summary";
-import { resultVerdict, verdictContextOf } from "~/lib/resultVerdict";
+import {
+  isQuickChecksCarrier,
+  resultVerdict,
+  verdictContextOf,
+} from "~/lib/resultVerdict";
 import { ec5ContextOf, summarizeEc5Result } from "~/lib/ec5Summary";
 import type { LoadDuration } from "~/types";
 import {
@@ -203,7 +207,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.143.0";
+export const SERVER_VERSION = "2.145.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -570,7 +574,9 @@ function unityView(
   maxChars?: number,
 ): unknown {
   const results = result.results as Record<string, unknown> | undefined;
-  const unity = results?.unity_check_results;
+  const unity = Array.isArray(results?.unity_check_results)
+    ? results.unity_check_results.filter((c) => !isQuickChecksCarrier(c))
+    : undefined;
   const fits = (answer: unknown) =>
     maxChars === undefined || JSON.stringify(answer).length <= maxChars;
   if (Array.isArray(unity) && unity.length > 0) {

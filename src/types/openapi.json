@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.143"
+    "version": "0.2.145"
   },
   "paths": {},
   "components": {
@@ -858,6 +858,17 @@
           "label": {
             "type": "string"
           },
+          "ltb": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LtbValues",
+                "description": "On the EN 1993-1-1 §6.3.2 lateral-torsional buckling row only: the values\nit was worked with, so a reader can redo it by hand."
+              }
+            ]
+          },
           "substituted": {
             "type": "string"
           },
@@ -1151,7 +1162,7 @@
               "null"
             ],
             "format": "double",
-            "description": "LTB moment-distribution factor C1. When omitted it is computed from the\nmember's actual moment diagram (NCCI SN003 quarter-point formula); set it\nexplicitly to override (e.g. 1.0 = conservative uniform moment)."
+            "description": "LTB moment-distribution factor C1, above 0. When omitted, M_cr is the\neigenvalue of the member's own moment diagram over its LTB length where\nthat solve applies, else C1 comes from the moment diagram; the trace states\nthe C1 used. Set it to override (e.g. 1.0 = conservative uniform moment)."
           },
           "c2": {
             "type": "number",
@@ -2274,6 +2285,55 @@
           "force",
           "moment"
         ]
+      },
+      "LtbValues": {
+        "type": "object",
+        "description": "What the §6.3.2 lateral-torsional buckling row was worked with. Moments are in\ndisplay units, in the row's `unit`.",
+        "required": [
+          "m_cr",
+          "c1",
+          "lambda_lt",
+          "curve",
+          "alpha_lt",
+          "chi_lt",
+          "mb_rd"
+        ],
+        "properties": {
+          "alpha_lt": {
+            "type": "number",
+            "format": "double",
+            "description": "Its imperfection factor α_LT."
+          },
+          "c1": {
+            "type": "number",
+            "format": "double",
+            "description": "The C1 given, or without one the C1 the solver came to: the equivalent C1\nof the eigenvalue M_cr (M_cr over the uniform-moment M_cr of the same\nlength), or the moment diagram's own where no eigenvalue solve applies."
+          },
+          "chi_lt": {
+            "type": "number",
+            "format": "double",
+            "description": "The reduction factor χ_LT."
+          },
+          "curve": {
+            "$ref": "#/components/schemas/BucklingCurve",
+            "description": "The buckling curve for lateral-torsional buckling."
+          },
+          "lambda_lt": {
+            "type": "number",
+            "format": "double",
+            "description": "The non-dimensional slenderness λ̄_LT."
+          },
+          "m_cr": {
+            "type": "number",
+            "format": "double",
+            "description": "The elastic critical moment M_cr."
+          },
+          "mb_rd": {
+            "type": "number",
+            "format": "double",
+            "description": "The design buckling resistance moment M_b,Rd."
+          }
+        }
       },
       "MassFormulation": {
         "type": "string",
@@ -6884,6 +6944,13 @@
             "type": "number",
             "format": "double"
           },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the check is `NotChecked` when it evaluated nothing (no combination of\nits limit state, none of its combination ids in the model, or nothing it\napplies to), and the combination ids it names that the model lacks."
+          },
           "name": {
             "type": "string"
           },
@@ -6904,7 +6971,7 @@
               "format": "int32",
               "minimum": 0
             },
-            "description": "Applicable load combinations that failed to solve and therefore could\nnot be evaluated. Non-empty ⇒ `status` is `Indeterminate` and the\nreported utilizations cover only the combinations that solved.",
+            "description": "Applicable load combinations that failed to solve, or whose results\ncarry `singular_model` or `second_order_instability`, and therefore were\nnot evaluated. Non-empty ⇒ `status` is `Indeterminate`, or `Red` where\nthe combinations read already fail, and the reported utilizations\ncover only the combinations read.",
             "default": []
           }
         }

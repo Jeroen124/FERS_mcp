@@ -43,8 +43,17 @@ export interface Ec3Assumptions {
         method: string;
         buckling_curve?: string;
         c1: number | string;
+        /** Where c1 came from when it was not given. */
+        c1_from?: string;
         length_m: number;
         load_position: string;
+        /** The engine's own values from its §6.3.2 row (moments in `unit`). */
+        m_cr?: number;
+        lambda_lt?: number;
+        alpha_lt?: number;
+        chi_lt?: number;
+        mb_rd?: number;
+        unit?: string;
       };
   shear_deformation?: string;
   /** The values the check used, to work M_cr and the resistances by hand. */
@@ -167,6 +176,17 @@ interface TraceStep {
   demand?: number | null;
   capacity?: number | null;
   unit?: string;
+  /** On the "LTB (6.3.2)" row since engine 0.2.144: what it was worked with. */
+  ltb?: LtbValues | null;
+}
+interface LtbValues {
+  m_cr: number;
+  c1: number;
+  lambda_lt: number;
+  curve: string;
+  alpha_lt: number;
+  chi_lt: number;
+  mb_rd: number;
 }
 interface Ec3Entry {
   check_id?: string;
@@ -314,10 +334,7 @@ function characteristicDeflection(
 interface SolvedDocument {
   model?: {
     materials?: Record<string, unknown>[];
-    sections?: ({ ec3?: { buckling_curve_lt?: string } | null } & Record<
-      string,
-      unknown
-    >)[];
+    sections?: Record<string, unknown>[];
   };
   analysis?: {
     unity_checks?: {
@@ -342,6 +359,7 @@ interface SolvedDocument {
 function assumptionsOf(
   result: unknown,
   ctx: Ec3CheckContext,
+  ltbRow?: TraceStep,
 ): Ec3Assumptions | undefined {
   const doc = result as SolvedDocument;
   const checks = doc?.analysis?.unity_checks ?? [];
@@ -350,7 +368,10 @@ function assumptionsOf(
   if (!spec) return undefined;
   const factor =
     doc.analysis?.load_combinations?.[0]?.load_case_factors?.[0]?.factor;
-  const curve = doc.model?.sections?.[0]?.ec3?.buckling_curve_lt;
+  // The engine's own §6.3.2 values (0.2.144): nothing here works the curve
+  // or C1 out beside it.
+  const worked = ltbRow?.ltb ?? undefined;
+  const curve = worked?.curve;
   // The engine's z_g: height of the load above the shear centre, positive
   // destabilising; it only acts through C2, whose default is 0.
   const zg = spec.z_g ?? 0;
@@ -368,7 +389,15 @@ function assumptionsOf(
             c1:
               typeof spec.c1 === "number"
                 ? spec.c1
-                : "not given: the solver takes the critical moment from this beam's own moment diagram",
+                : worked
+                  ? Number(worked.c1.toPrecision(4))
+                  : "not given: the solver takes the critical moment from this beam's own moment diagram",
+            ...(typeof spec.c1 !== "number" && worked
+              ? {
+                  c1_from:
+                    "the solver's, from this beam's own moment diagram: its eigenvalue M_cr over the uniform-moment M_cr",
+                }
+              : {}),
             length_m: ctx.span_m,
             load_position:
               zg === 0
@@ -376,6 +405,16 @@ function assumptionsOf(
                 : // z_g > 0 wherever the load pulls toward the shear centre: down
                   // from the top flange, or up from the bottom one.
                   `z_g = ${sig6(zg)} m, C2 = ${spec.c2 ?? 0}: applied ${sig6(Math.abs(zg))} m from the shear centre, the load pulls ${zg > 0 ? "toward it, which lowers" : "away from it, which raises"} M_cr`,
+            ...(worked
+              ? {
+                  m_cr: r3(worked.m_cr) as number,
+                  lambda_lt: r3(worked.lambda_lt) as number,
+                  alpha_lt: worked.alpha_lt,
+                  chi_lt: Number(worked.chi_lt.toPrecision(4)),
+                  mb_rd: r3(worked.mb_rd) as number,
+                  ...(ltbRow?.unit ? { unit: ltbRow.unit } : {}),
+                }
+              : {}),
           },
     shear_deformation:
       doc.analysis?.options?.include_shear_deformation === false
@@ -535,7 +574,11 @@ export function summarizeEc3Result(
   };
   if (governingCheck) summary.governing_check = governingCheck;
   if (Object.keys(checkDetails).length) summary.check_details = checkDetails;
-  const assumptions = assumptionsOf(result, ctx);
+  const assumptions = assumptionsOf(
+    result,
+    ctx,
+    gov?.trace?.find((s) => s.label === "LTB (6.3.2)"),
+  );
   if (assumptions) summary.assumptions = assumptions;
   const design = designValues(result, ctx.span_m);
   if (design) summary.design = design;
@@ -551,7 +594,7 @@ export function summarizeEc3Result(
       ? (gov?.message ??
         "Not checked: EN 1993-1-1 applies to steel, and this member is not steel. This is not a pass.")
       : !decided
-        ? "The check could not be decided (Indeterminate): a load combination it needs failed to solve. This is not a pass."
+        ? "The check could not be decided (Indeterminate): a load combination it needs did not solve, or the solver marks it not to be used. This is not a pass."
         : "No EC3 rule was evaluated: the check selected no load combination or member (its combinations need limit_state ULS). This is not a pass.";
   } else if (
     !hasLtb &&

@@ -17,7 +17,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { planResults } from "./resultPlan";
-import { resultVerdict, verdictContextOf } from "./resultVerdict";
+import {
+  isQuickChecksCarrier,
+  resultVerdict,
+  verdictContextOf,
+} from "./resultVerdict";
 import { solveAssumptions } from "./solveAssumptions";
 
 /**
@@ -999,17 +1003,20 @@ export function digestSolveResult(
 
   const unity = results.unity_check_results;
   const unityHeadline = Array.isArray(unity)
-    ? unity.map((c) => {
-        const check = c as Record<string, unknown>;
-        const gov = check.governing as Record<string, unknown> | undefined;
-        return {
-          check_id: check.check_id,
-          name: check.name,
-          status: gov?.status ?? null,
-          utilization: gov?.utilization ?? null,
-          governing_entity: gov?.entity ?? null,
-        };
-      })
+    ? unity
+        .filter((c) => !isQuickChecksCarrier(c))
+        .map((c) => {
+          const check = c as Record<string, unknown>;
+          const gov = check.governing as Record<string, unknown> | undefined;
+          return {
+            check_id: check.check_id,
+            name: check.name,
+            // A check that evaluated nothing has no governing entity.
+            status: gov?.status ?? check.status ?? null,
+            utilization: gov?.utilization ?? null,
+            governing_entity: gov?.entity ?? null,
+          };
+        })
     : [];
 
   const modal = results.modal as Record<string, unknown> | undefined;
