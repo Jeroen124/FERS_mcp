@@ -17,11 +17,21 @@ interface TraceStep {
   capacity?: number | null;
   unit?: string;
 }
+interface RequiredSteel {
+  longitudinal?: { location?: string; area?: number }[];
+  links_y?: number | null;
+  links_z?: number | null;
+}
 interface CheckEntry {
   check_id?: string;
   status?: string;
   max_utilization?: number;
-  governing?: { utilization?: number; trace?: TraceStep[]; message?: string };
+  governing?: {
+    utilization?: number;
+    trace?: TraceStep[];
+    message?: string;
+    required_reinforcement?: RequiredSteel | null;
+  };
 }
 
 export interface Ec5RuleWorking {
@@ -66,13 +76,14 @@ export interface Ec5Summary {
 const DECIDED = (status: string | undefined) =>
   status !== "Indeterminate" && status !== "NotChecked";
 
-export function summarizeEc5Result(
-  result: unknown,
-  ctx: Ec5CheckContext,
-): Ec5Summary {
+/**
+ * The ULS and SLS checks of a check_beam rectangle (timber, concrete), read
+ * rule by rule from the solved document's unity-check results.
+ */
+export function readCheckPair(result: unknown, ids: [string, string]) {
   const res = result as { results?: { unity_check_results?: CheckEntry[] } };
   const ucr = res?.results?.unity_check_results ?? [];
-  const parts = ["ec5", "ec5_sls"]
+  const parts = ids
     .map((id) => ucr.find((u) => u.check_id === id))
     .filter((e): e is CheckEntry => e != null);
 
@@ -113,10 +124,21 @@ export function summarizeEc5Result(
     }
   }
 
+  // A rule over 1.0 fails whatever the other check left open; a pass needs both decided.
+  const ruled = worst != null && Object.keys(checks).length > 0;
   const passes =
-    decided && worst != null && Object.keys(checks).length > 0
-      ? worst.util <= 1.0
-      : null;
+    ruled && worst!.util > 1.0 ? false : ruled && decided ? true : null;
+  return { parts, checks, details, values, notes, worst, passes };
+}
+
+export function summarizeEc5Result(
+  result: unknown,
+  ctx: Ec5CheckContext,
+): Ec5Summary {
+  const { checks, details, values, notes, worst, passes } = readCheckPair(
+    result,
+    ["ec5", "ec5_sls"],
+  );
 
   return {
     code: "EN 1995-1-1",

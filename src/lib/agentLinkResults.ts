@@ -10,13 +10,18 @@
 
 import { summarizeEc3Result, type Ec3Summary } from "~/lib/ec3Summary";
 import {
+  ec2ContextOf,
+  summarizeEc2Result,
+  type Ec2Summary,
+} from "~/lib/ec2Summary";
+import {
   ec5ContextOf,
   summarizeEc5Result,
   type Ec5Summary,
 } from "~/lib/ec5Summary";
 
-/** check_beam's own answer: steel (EN 1993-1-1) or timber (EN 1995-1-1). */
-export type BeamSummary = Ec3Summary | Ec5Summary;
+/** check_beam's own answer: steel (EN 1993-1-1), timber (EN 1995-1-1) or concrete (EN 1992-1-1). */
+export type BeamSummary = Ec3Summary | Ec5Summary | Ec2Summary;
 import { digestSolveResult } from "~/lib/mcpResults";
 import {
   checkPasses,
@@ -258,6 +263,9 @@ export function checkBeamSummary(
   }>;
   if (checks.some((c) => c.check_id === "ec5")) {
     return summarizeEc5Result(solved, ec5ContextOf(solved, beam.span_m));
+  }
+  if (checks.some((c) => c.check_id === "ec2")) {
+    return summarizeEc2Result(solved, ec2ContextOf(solved, beam.span_m));
   }
   const hasLtb = checks.some((c) =>
     (c.governing?.trace ?? []).some((t) => t.label?.includes("LTB")),

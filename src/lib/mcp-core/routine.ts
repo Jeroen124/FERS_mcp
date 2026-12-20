@@ -25,7 +25,7 @@ const steps = (studio: boolean) =>
   `or work out one governing value by a hand formula (wL²/8, 5wL⁴/384EI, PL/4, Euler). State both numbers and the difference in percent. ` +
   `A difference above about 5 % that self-weight, shear deformation or second-order effects do not explain is a modelling error: find it before you go on. ` +
   `The number you report stays FERS's; the hand value only checks it.\n` +
-  `8. CODE CHECK when the brief asks for one: add_unity_check and run_unity_checks, or check_beam for a single steel or timber beam. ` +
+  `8. CODE CHECK when the brief asks for one: add_unity_check and run_unity_checks, or check_beam for a single steel, timber or concrete beam. ` +
   `\`verdict.checks\` must read pass or fail. undecided is not a pass: \`reasons\` names the check that is open and why, and the note says so.\n` +
   `9. CALCULATION NOTE, in this layout:\n` +
   `   - Asked: the brief in one or two sentences\n` +

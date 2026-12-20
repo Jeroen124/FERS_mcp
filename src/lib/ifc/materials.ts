@@ -6,6 +6,10 @@ export interface ResolvedMaterial {
   g_mod: number;
   density: number;
   yield_stress: number;
+  /** Which design check the material belongs to. */
+  family: "Steel" | "Concrete" | "Timber" | "Aluminium";
+  /** A class the name gave and EN 1992-1-1 Table 3.1 lists. */
+  concrete?: { strength_class: string };
   /** The name gave no grade, so this one was assumed and the report says so. */
   assumed: boolean;
 }
@@ -16,8 +20,26 @@ const steel = (fy: number, assumed = false): ResolvedMaterial => ({
   g_mod: 81e9,
   density: 7850,
   yield_stress: fy * 1e6,
+  family: "Steel",
   assumed,
 });
+
+const TABLE_3_1 = new Set([
+  "C12/15",
+  "C16/20",
+  "C20/25",
+  "C25/30",
+  "C30/37",
+  "C35/45",
+  "C40/50",
+  "C45/55",
+  "C50/60",
+  "C55/67",
+  "C60/75",
+  "C70/85",
+  "C80/95",
+  "C90/105",
+]);
 
 // EN 1992-1-1 table 3.1: E_cm = 22 (f_cm / 10)^0.3 GPa, f_cm = f_ck + 8.
 const concrete = (
@@ -26,12 +48,18 @@ const concrete = (
   assumed = false,
 ): ResolvedMaterial => {
   const e = 22e9 * ((fck + 8) / 10) ** 0.3;
+  const cls = `C${fck}/${fcube}`;
   return {
-    name: `Concrete C${fck}/${fcube}`,
+    name: `Concrete ${cls}`,
     e_mod: e,
     g_mod: e / 2.4,
     density: 2500,
     yield_stress: fck * 1e6,
+    family: "Concrete",
+    // An assumed class stays out: the check then reads it off the name and says so.
+    ...(!assumed && TABLE_3_1.has(cls)
+      ? { concrete: { strength_class: cls } }
+      : {}),
     assumed,
   };
 };
@@ -64,6 +92,7 @@ export function resolveMaterial(raw: string | null): ResolvedMaterial {
       g_mod: 0.69e9,
       density: 420,
       yield_stress: 24e6,
+      family: "Timber",
       assumed: !/\bC24\b/.test(name),
     };
 
@@ -74,6 +103,7 @@ export function resolveMaterial(raw: string | null): ResolvedMaterial {
       g_mod: 26e9,
       density: 2700,
       yield_stress: 240e6,
+      family: "Aluminium",
       assumed: true,
     };
 

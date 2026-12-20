@@ -11,8 +11,13 @@
 
 import { miss, MissError, type Miss } from "./mcp-core/miss";
 import { resolveMaterialValue } from "./beamParamAliases";
+import { reinforcementOfLayout } from "./section/reinforcement";
 import { getSteelSection, type SteelSectionGeometry } from "./steelSections";
-import type { LoadDuration, MaterialFamily } from "~/types";
+import type {
+  LoadDuration,
+  MaterialFamily,
+  SectionReinforcement,
+} from "~/types";
 import { solveAssumptions } from "./solveAssumptions";
 
 export type MaterialPreset =
@@ -21,7 +26,13 @@ export type MaterialPreset =
   | "steel_S355"
   | "steel_S460"
   | "aluminium_6061"
+  | "concrete_C20"
+  | "concrete_C25"
   | "concrete_C30"
+  | "concrete_C35"
+  | "concrete_C40"
+  | "concrete_C45"
+  | "concrete_C50"
   | "timber_C16"
   | "timber_C24"
   | "glulam_GL24h"
@@ -36,6 +47,8 @@ interface MaterialProps {
   family: MaterialFamily;
   /** EN 338 / EN 14080 class: the strengths the EN 1995 check reads. */
   timber?: { strength_class: string };
+  /** EN 1992-1-1 Table 3.1 class: the strengths the EN 1992 check reads. */
+  concrete?: { strength_class: string };
 }
 
 const MATERIALS: Record<MaterialPreset, MaterialProps> = {
@@ -79,8 +92,27 @@ const MATERIALS: Record<MaterialPreset, MaterialProps> = {
     yield_stress: 240e6,
     family: "Aluminium",
   },
-  // EN 1992-1-1 Table 3.1: E_cm, the secant modulus. A task that gives 30 GPa
-  // passes it as {"preset":"concrete_C30","e_mod_GPa":30}.
+  // EN 1992-1-1 Table 3.1: E_cm, the secant modulus, G at ν = 0.2, and f_ck as
+  // the yield stress. A task that gives 30 GPa passes it as
+  // {"preset":"concrete_C30","e_mod_GPa":30}.
+  concrete_C20: {
+    name: "Concrete C20/25",
+    e_mod: 30e9,
+    g_mod: 12.5e9,
+    density: 2500,
+    yield_stress: 20e6,
+    family: "Concrete",
+    concrete: { strength_class: "C20/25" },
+  },
+  concrete_C25: {
+    name: "Concrete C25/30",
+    e_mod: 31e9,
+    g_mod: 12.92e9,
+    density: 2500,
+    yield_stress: 25e6,
+    family: "Concrete",
+    concrete: { strength_class: "C25/30" },
+  },
   concrete_C30: {
     name: "Concrete C30/37",
     e_mod: 33e9,
@@ -88,6 +120,43 @@ const MATERIALS: Record<MaterialPreset, MaterialProps> = {
     density: 2500,
     yield_stress: 30e6,
     family: "Concrete",
+    concrete: { strength_class: "C30/37" },
+  },
+  concrete_C35: {
+    name: "Concrete C35/45",
+    e_mod: 34e9,
+    g_mod: 14.17e9,
+    density: 2500,
+    yield_stress: 35e6,
+    family: "Concrete",
+    concrete: { strength_class: "C35/45" },
+  },
+  concrete_C40: {
+    name: "Concrete C40/50",
+    e_mod: 35e9,
+    g_mod: 14.58e9,
+    density: 2500,
+    yield_stress: 40e6,
+    family: "Concrete",
+    concrete: { strength_class: "C40/50" },
+  },
+  concrete_C45: {
+    name: "Concrete C45/55",
+    e_mod: 36e9,
+    g_mod: 15e9,
+    density: 2500,
+    yield_stress: 45e6,
+    family: "Concrete",
+    concrete: { strength_class: "C45/55" },
+  },
+  concrete_C50: {
+    name: "Concrete C50/60",
+    e_mod: 37e9,
+    g_mod: 15.42e9,
+    density: 2500,
+    yield_stress: 50e6,
+    family: "Concrete",
+    concrete: { strength_class: "C50/60" },
   },
   // EN 338 / EN 14080 mean stiffness and density. yield_stress is f_m,k, the
   // characteristic bending strength: no built-in check reads it, and the steel
@@ -165,6 +234,7 @@ export function material(id: number, choice: MaterialChoice) {
     yield_stress: own?.yield_stress ?? m.yield_stress,
     family: m.family,
     ...(m.timber ? { timber: m.timber } : {}),
+    ...(m.concrete ? { concrete: m.concrete } : {}),
   };
 }
 
@@ -1453,15 +1523,22 @@ function defaultPsi2(d: LoadDuration): number {
 }
 
 /**
- * check_beam for timber: a solid rectangle in an EN 338 / EN 14080 grade,
- * a permanent case G (dead_load) and a variable case Q (udl, point_load) with
- * their durations and ψ2, ULS (6.10) and SLS characteristic combinations, and
- * two EN 1995-1-1 checks: one over ULS (§6.1–6.3), one over SLS (deflection),
- * so both breakdowns come back.
+ * What check_beam's two rectangle checks (timber, concrete) share: one span
+ * along X, a permanent case G (dead_load) and a variable case Q (udl,
+ * point_load) with its ψ2, ULS (6.10) and the SLS characteristic combination.
+ * `duration` is timber's: without it the cases carry no load-duration class.
  */
-export function buildCheckTimberBeam(
-  p: CheckTimberBeamParams,
-): Record<string, unknown> {
+function gqBeam(p: {
+  span_m: number;
+  support: CheckBeamSupport;
+  udl?: number;
+  point_load?: number;
+  point_position?: number;
+  dead_load?: number;
+  ulsFactor?: number;
+  psi2: number;
+  duration: LoadDuration | null;
+}) {
   const hasQ = p.udl != null || p.point_load != null;
   const hasG = p.dead_load != null && p.dead_load !== 0;
   if (!hasQ && !hasG) {
@@ -1469,22 +1546,8 @@ export function buildCheckTimberBeam(
       "Provide a load: `udl` (kN/m) and/or `point_load` (kN), variable; `dead_load` (kN/m), permanent.",
     );
   }
-  const sc = p.serviceClass ?? 1;
-  if (![1, 2, 3].includes(sc)) {
-    throw new Error("`service_class` is 1, 2 or 3 (EN 1995-1-1 §2.3.1.3).");
-  }
   const L = p.span_m;
-  const support = p.support ?? "simply_supported";
-  const duration = p.loadDuration ?? "MediumTerm";
-  const psi2 = p.psi2 ?? defaultPsi2(duration);
   const uls = p.ulsFactor ?? CHECK_BEAM_ULS_FACTOR;
-  const b = p.b_mm / 1000;
-  const h = p.h_mm / 1000;
-  const section = {
-    ...rectangleSection(1, 1, h, b),
-    name: `${p.b_mm}x${p.h_mm}`,
-  };
-
   const nodes = [
     { id: 1, X: 0, Y: 0, Z: 0, nodal_support: 1 },
     {
@@ -1492,13 +1555,13 @@ export function buildCheckTimberBeam(
       X: L,
       Y: 0,
       Z: 0,
-      nodal_support: support === "cantilever" ? null : 2,
+      nodal_support: p.support === "cantilever" ? null : 2,
     },
   ];
   const nodal_supports =
-    support === "cantilever"
+    p.support === "cantilever"
       ? [nodalSupport(1, "Fixed", "Fixed", "Fixed")]
-      : support === "fixed"
+      : p.support === "fixed"
         ? [
             nodalSupport(1, "Fixed", "Fixed", "Fixed"),
             nodalSupport(2, "Fixed", "Fixed", "Fixed"),
@@ -1534,7 +1597,7 @@ export function buildCheckTimberBeam(
     load_cases.push({
       ...emptyCase(1, "G"),
       distributed_loads: [udl(1, p.dead_load!)],
-      load_duration: "Permanent",
+      ...(p.duration ? { load_duration: "Permanent" } : {}),
       psi_2: 1,
     });
   }
@@ -1542,7 +1605,7 @@ export function buildCheckTimberBeam(
     const q = emptyCase(2, "Q");
     if (p.udl != null) q.distributed_loads = [udl(2, p.udl)];
     if (p.point_load != null) {
-      const pos = p.point_position ?? (support === "cantilever" ? 1 : 0.5);
+      const pos = p.point_position ?? (p.support === "cantilever" ? 1 : 0.5);
       q.member_point_loads = [
         {
           id: 1,
@@ -1554,7 +1617,11 @@ export function buildCheckTimberBeam(
         },
       ];
     }
-    load_cases.push({ ...q, load_duration: duration, psi_2: psi2 });
+    load_cases.push({
+      ...q,
+      ...(p.duration ? { load_duration: p.duration } : {}),
+      psi_2: p.psi2,
+    });
   }
 
   const combo = (
@@ -1580,10 +1647,44 @@ export function buildCheckTimberBeam(
       ...G(1.35),
       ...Q(uls),
     ]),
-    // Permanent alone has the lowest k_mod, so it can govern a heavy dead load.
+    // Timber: permanent alone has the lowest k_mod, so it can govern a heavy dead load.
     ...(hasG && hasQ ? [combo(2, "ULS 1.35G", "ULS", G(1.35))] : []),
     combo(3, "SLS characteristic", "SLS", [...G(1), ...Q(1)]),
   ];
+
+  return { nodes, nodal_supports, load_cases, load_combinations };
+}
+
+/**
+ * check_beam for timber: a solid rectangle in an EN 338 / EN 14080 grade,
+ * a permanent case G (dead_load) and a variable case Q (udl, point_load) with
+ * their durations and ψ2, ULS (6.10) and SLS characteristic combinations, and
+ * two EN 1995-1-1 checks: one over ULS (§6.1–6.3), one over SLS (deflection),
+ * so both breakdowns come back.
+ */
+export function buildCheckTimberBeam(
+  p: CheckTimberBeamParams,
+): Record<string, unknown> {
+  const sc = p.serviceClass ?? 1;
+  if (![1, 2, 3].includes(sc)) {
+    throw new Error("`service_class` is 1, 2 or 3 (EN 1995-1-1 §2.3.1.3).");
+  }
+  const L = p.span_m;
+  const support = p.support ?? "simply_supported";
+  const duration = p.loadDuration ?? "MediumTerm";
+  const psi2 = p.psi2 ?? defaultPsi2(duration);
+  const b = p.b_mm / 1000;
+  const h = p.h_mm / 1000;
+  const section = {
+    ...rectangleSection(1, 1, h, b),
+    name: `${p.b_mm}x${p.h_mm}`,
+  };
+  const { nodes, nodal_supports, load_cases, load_combinations } = gqBeam({
+    ...p,
+    support,
+    psi2,
+    duration,
+  });
 
   const check = (id: string, ls: "ULS" | "SLS") => ({
     id,
@@ -1627,6 +1728,150 @@ export function buildCheckTimberBeam(
       load_combinations,
       imperfection_cases: [],
       unity_checks: [check("ec5", "ULS"), check("ec5_sls", "SLS")],
+    },
+  };
+}
+
+// ── check_beam for reinforced concrete ───────────────────────────────────────
+
+export function isConcretePreset(key: string): boolean {
+  return MATERIALS[key as MaterialPreset]?.family === "Concrete";
+}
+
+export interface BarCount {
+  count: number;
+  dia_mm: number;
+}
+
+/** "4ø20", "4H20", "4 x 20 mm": a number of bars and their diameter in mm. */
+export function parseBars(text: string): BarCount | null {
+  const m = /^\D*(\d+)\D+(\d+(?:\.\d+)?)\s*(?:mm)?\s*$/i.exec(text);
+  if (!m) return null;
+  const [count, dia_mm] = [Number(m[1]), Number(m[2])];
+  return count > 0 && dia_mm > 0 ? { count, dia_mm } : null;
+}
+
+/** "ø8-200", "H8@200", "8/200 mm": link diameter and spacing in mm. */
+export function parseLinks(
+  text: string,
+): { dia_mm: number; spacing_mm: number } | null {
+  const m = /^\D*(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)\s*(?:mm)?\s*$/i.exec(text);
+  if (!m) return null;
+  const [dia_mm, spacing_mm] = [Number(m[1]), Number(m[2])];
+  return dia_mm > 0 && spacing_mm > 0 ? { dia_mm, spacing_mm } : null;
+}
+
+export const CHECK_CONCRETE_COVER_MM = 30;
+
+export interface CheckConcreteBeamParams {
+  span_m: number;
+  b_mm: number;
+  h_mm: number;
+  support?: CheckBeamSupport;
+  material: MaterialPreset;
+  /** kN/m, variable. */
+  udl?: number;
+  point_load?: number;
+  point_position?: number;
+  /** kN/m, permanent: include the self-weight in it. */
+  dead_load?: number;
+  psi2?: number;
+  ulsFactor?: number;
+  /** mm, to the links, or to the bars where there are none. */
+  cover_mm?: number;
+  /** At the underside. */
+  bottom?: BarCount;
+  top?: BarCount;
+  links?: { dia_mm: number; spacing_mm: number; legs?: number };
+}
+
+/**
+ * check_beam for reinforced concrete: a solid rectangle in an EN 1992-1-1
+ * class with its bars and links, the cases and combinations of `gqBeam`, and
+ * two EN 1992-1-1 checks: one over ULS (bending, shear, detailing), one over
+ * SLS (stresses, crack width, deflection). Without bars the checks answer with
+ * the reinforcement the loads ask for.
+ */
+export function buildCheckConcreteBeam(
+  p: CheckConcreteBeamParams,
+): Record<string, unknown> {
+  const L = p.span_m;
+  const support = p.support ?? "simply_supported";
+  const b = p.b_mm / 1000;
+  const h = p.h_mm / 1000;
+  const face = (f: BarCount | undefined) =>
+    f ? { count: f.count, diameter: f.dia_mm / 1000 } : null;
+
+  let reinforcement: SectionReinforcement | undefined;
+  if (p.bottom || p.top || p.links) {
+    const r = reinforcementOfLayout(h, b, {
+      cover: (p.cover_mm ?? CHECK_CONCRETE_COVER_MM) / 1000,
+      bottom: face(p.bottom),
+      top: face(p.top),
+      links: p.links
+        ? {
+            diameter: p.links.dia_mm / 1000,
+            spacing: p.links.spacing_mm / 1000,
+            legsY: p.links.legs ?? 2,
+            legsZ: 2,
+          }
+        : null,
+    });
+    if ("error" in r) {
+      throw new Error(
+        `The cover, the links and the bars leave no ${r.error === "noWidth" ? "width" : "depth"} in a ${p.b_mm}x${p.h_mm} mm section.`,
+      );
+    }
+    reinforcement = r;
+  }
+  const section = {
+    ...rectangleSection(1, 1, h, b),
+    name: `${p.b_mm}x${p.h_mm}`,
+    ...(reinforcement ? { reinforcement } : {}),
+  };
+  const { nodes, nodal_supports, load_cases, load_combinations } = gqBeam({
+    ...p,
+    support,
+    psi2: p.psi2 ?? 0.3,
+    duration: null,
+  });
+
+  const check = (id: string, ls: "ULS" | "SLS") => ({
+    id,
+    name: `EN 1992-1-1 ${ls}`,
+    applies_to: { type: "AllMembers" },
+    spec: { Ec2Concrete: { member_role: "Beam" } },
+    limit_state: ls,
+  });
+
+  return {
+    schema_version: 1,
+    settings: settings(`EC2 check — ${section.name} ${L} m (${support})`),
+    model: {
+      nodes,
+      members: [memberRecord(1, 1, 2, 1)],
+      member_sets: [
+        {
+          id: 1,
+          classification: "Beam",
+          member_ids: [1],
+          buckling_restraints: [],
+        },
+      ],
+      materials: [material(1, p.material)],
+      sections: [section],
+      nodal_supports,
+      ...modelExtras(),
+    },
+    analysis: {
+      options: {
+        ...analysisOptions("LINEAR"),
+        include_member_deflected_shape: true,
+      },
+      load_cases,
+      load_combinations,
+      imperfection_cases: [],
+      unity_checks: [check("ec2", "ULS"), check("ec2_sls", "SLS")],
     },
   };
 }

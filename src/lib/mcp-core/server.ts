@@ -24,8 +24,13 @@ import {
   describeModel,
   memberMassKg,
   buildCheckBeam,
+  buildCheckConcreteBeam,
   buildCheckTimberBeam,
+  CHECK_CONCRETE_COVER_MM,
+  isConcretePreset,
   isTimberPreset,
+  parseBars,
+  parseLinks,
   resolveFrameMaterialArg,
   resolveMaterialArg,
   timberSize,
@@ -38,6 +43,7 @@ import {
   resultVerdict,
   verdictContextOf,
 } from "~/lib/resultVerdict";
+import { ec2ContextOf, summarizeEc2Result } from "~/lib/ec2Summary";
 import { ec5ContextOf, summarizeEc5Result } from "~/lib/ec5Summary";
 import type { LoadDuration } from "~/types";
 import {
@@ -217,7 +223,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.146.0";
+export const SERVER_VERSION = "2.147.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -706,7 +712,7 @@ const TOOL_META: Record<string, ToolMeta> = {
   },
   run_unity_checks: { title: "Run code checks", readOnly: true, ui: "card" },
   check_beam: {
-    title: "Check a steel or timber beam (EN 1993/1995)",
+    title: "Check a steel, timber or concrete beam",
     readOnly: true,
     ui: "card",
   },
@@ -998,14 +1004,15 @@ function instructionsFor(
       COMMON_VERDICT +
       (takesFeedback ? FEEDBACK_INSTRUCTION : "") +
       // Below the kept 2048 chars since the first-answer rule (2026-12-02); check_beam's own description says it.
-      "FASTEST PATH for a steel member: check_beam builds the beam and its EN 1993-1-1 check in one call.\n\n" +
+      "FASTEST PATH for one beam: check_beam builds the beam and its check in one call: steel (EN 1993-1-1), timber (EN 1995-1-1) or reinforced concrete (EN 1992-1-1).\n\n" +
       COMMON_SHEAR +
       COMMON_RESPONSE_SIZE
     );
   }
   return (
     COMMON_INTRO +
-    "FASTEST PATH for a steel member: check_beam builds, solves and returns the utilization (bending, shear, N+M, LTB) and the characteristic deflection in one call.\n\n" +
+    // Kept short: the lines below it must stay inside INSTRUCTIONS_KEPT_CHARS.
+    "FASTEST PATH for one beam: check_beam builds, solves and checks it in one call: steel (EN 1993-1-1), timber (EN 1995-1-1), concrete (EN 1992-1-1).\n\n" +
     COMMON_AUTHORING +
     COMMON_SHEAR +
     `Units are the model's own (SI by default). Solves run on this machine with the FERS engine and nothing is metered: Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members; a FERS_API_KEY for a Pro account covers ${PRO_TIER_USE} and unlocks ${PRO_MEMBER_LIMIT} (get_usage shows the current tier). If the user works for a business or a client, tell them the Free tier does not cover that.\n\n` +
@@ -1720,10 +1727,98 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     );
   };
 
+  /** check_beam's concrete branch: EN 1992-1-1 on a b x h rectangle with its bars. */
+  const checkConcreteBeam = async (
+    args: Record<string, unknown>,
+    span: number,
+    material: MaterialPreset,
+    support: CheckBeamSupport,
+  ) => {
+    const size = timberSize(String(args.section));
+    if (!size) {
+      return mkError(
+        `For concrete, give section as b x h in mm, e.g. "300x500"; got "${String(args.section)}".`,
+        [miss("section", args.section)],
+      );
+    }
+    const num = (v: unknown) => (v != null ? Number(v) : undefined);
+    const bars = (key: "bottom_bars" | "top_bars") => {
+      const v = args[key];
+      if (v == null || v === "") return { ok: true as const };
+      const read = parseBars(String(v));
+      return read
+        ? { ok: true as const, value: read }
+        : {
+            ok: false as const,
+            error: `${key} is a number of bars and a diameter in mm, e.g. "4ø20" or "4H20"; got "${String(v)}".`,
+          };
+    };
+    const bottom = bars("bottom_bars");
+    if (!bottom.ok) return mkError(bottom.error);
+    const top = bars("top_bars");
+    if (!top.ok) return mkError(top.error);
+    let links: { dia_mm: number; spacing_mm: number } | undefined;
+    if (args.links != null && args.links !== "") {
+      const read = parseLinks(String(args.links));
+      if (!read) {
+        return mkError(
+          `links is a diameter and a spacing in mm, e.g. "ø8-200" or "H8@200"; got "${String(args.links)}".`,
+        );
+      }
+      links = read;
+    }
+    const cover = num(args.cover);
+    if (cover != null && !(cover >= 0)) {
+      return mkError("cover is in mm, to the links, and not negative.");
+    }
+    const psi2 = num(args.psi_2);
+    if (psi2 != null && !(psi2 >= 0 && psi2 <= 1)) {
+      return mkError("psi_2 lies between 0 and 1.");
+    }
+    let model: Record<string, unknown>;
+    try {
+      model = buildCheckConcreteBeam({
+        span_m: span,
+        ...size,
+        support,
+        material,
+        udl: num(args.udl),
+        point_load: num(args.point_load),
+        point_position: num(args.point_position),
+        dead_load: num(args.dead_load),
+        psi2,
+        ulsFactor: num(args.uls_factor),
+        cover_mm: cover ?? CHECK_CONCRETE_COVER_MM,
+        bottom: bottom.value,
+        top: top.value,
+        links,
+      });
+    } catch (err) {
+      return mkThrown(err);
+    }
+    const modelJson = JSON.stringify(model);
+    const cls = MATERIAL_PRESETS[material].concrete?.strength_class ?? material;
+    const outcome = await deps.solve(modelJson, {});
+    if (outcome.kind === "unavailable") {
+      return solveInBrowser(
+        modelJson,
+        `check_beam ${cls} ${size.b_mm}x${size.h_mm} ${span} m`,
+        { checks: true },
+      );
+    }
+    if (outcome.kind !== "ok") return outcomeToError(outcome);
+    return mkJson(
+      behindVerdict(
+        outcome.result,
+        summarizeEc2Result(outcome.result, ec2ContextOf(model, span)),
+      ),
+    );
+  };
+
   // ── Tool: check_beam ───────────────────────────────────────────────────
   defineTool(
     "check_beam",
-    "Check a single-span beam and return the governing utilization (<= 1.0 = OK) with each rule's demand, capacity and working (`checks`, `check_details`) and the `assumptions`. Steel (EN 1993-1-1): a named library section (IPE/HEA/HEB/HEM/UPE/RHS/SHS/CHS, UB/UC/PFC, W/HP/HSS/Pipe); bending, shear, N+M and lateral-torsional buckling (chi_LT, M_cr), plus `design` (M_Ed, V_Ed, reactions), `advice` and the unfactored `deflection` (reported, not checked). Timber (EN 1995-1-1): material C16/C24/GL24h/GL28h and section b x h in mm ('75x225'); §6.1–6.3 under ULS (1.35·dead_load + uls_factor·udl), w_inst and w_fin under SLS, k_mod from load_duration, creep from psi_2. restrained=true skips lateral-torsional buckling. " +
+    "Check a single-span beam and return the governing utilization (<= 1.0 = OK) with each rule's demand, capacity and working (`checks`, `check_details`) and the `assumptions`. Steel (EN 1993-1-1): a named library section (IPE/HEA/HEB/HEM/UPE/RHS/SHS/CHS, UB/UC/PFC, W/HP/HSS/Pipe); bending, shear, N+M and lateral-torsional buckling (chi_LT, M_cr), plus `design` (M_Ed, V_Ed, reactions), `advice` and the unfactored `deflection` (reported, not checked). Timber (EN 1995-1-1): material C16/C24/GL24h/GL28h and section b x h in mm ('75x225'); §6.1–6.3 under ULS (1.35·dead_load + uls_factor·udl), w_inst and w_fin under SLS, k_mod from load_duration, creep from psi_2. Concrete (EN 1992-1-1): material 'C30/37', section b x h in mm and its bars; ULS bending and shear, SLS stresses, crack width and long-term deflection, plus `required_reinforcement`, the whole answer without bars. restrained=true skips lateral-torsional buckling. " +
       solveNote +
       " Units: m, kN, kN/m.",
     {
@@ -1735,7 +1830,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       section: z
         .string()
         .describe(
-          "Steel: library name ('IPE300', 'UB 457x191x67', 'W10X22'). Timber: b x h in mm ('75x225'). Required.",
+          "Steel: library name ('IPE300', 'UB 457x191x67', 'W10X22'). Timber, concrete: b x h in mm ('75x225', '300x500'). Required.",
         ),
       support: z
         .string()
@@ -1747,15 +1842,27 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .string()
         .optional()
         .describe(
-          "steel_S235 (default), S275, S355, S460, or timber C16, C24, GL24h, GL28h",
+          "steel_S235 (default), S275, S355, S460; timber C16, C24, GL24h, GL28h; concrete C20/25–C50/60",
         ),
       udl: looseNumber().describe(
-        "Uniformly distributed load in kN/m, downward, characteristic (unfactored); variable for timber",
+        "Uniformly distributed load in kN/m, downward, characteristic (unfactored); variable for timber, concrete",
       ),
       load_kN_per_m: looseNumber().describe("Alias of udl"),
       uniform_load: looseNumber().describe("Alias of udl"),
       dead_load: looseNumber().describe(
-        "Timber: permanent load in kN/m, characteristic, self-weight included",
+        "Timber, concrete: permanent load in kN/m, characteristic, self-weight included",
+      ),
+      bottom_bars: z
+        .string()
+        .optional()
+        .describe("Concrete: bottom bars, count and diameter in mm ('4ø20')"),
+      top_bars: z.string().optional().describe("Concrete: top bars ('2ø12')"),
+      links: z
+        .string()
+        .optional()
+        .describe("Concrete: link diameter and spacing in mm ('ø8-200')"),
+      cover: looseNumber().describe(
+        "Concrete: cover to the links, mm (default 30)",
       ),
       service_class: looseNumber().describe("Timber: 1 (default), 2 or 3"),
       load_duration: z
@@ -1765,7 +1872,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           "Timber, of udl/point_load: permanent, long_term, medium_term (default), short_term, instantaneous",
         ),
       psi_2: looseNumber().describe(
-        "Timber: ψ2 of udl/point_load (default 0.3; 0 short-term)",
+        "Timber, concrete: ψ2 of udl/point_load (default 0.3; 0 short-term)",
       ),
       point_load: looseNumber().describe(
         "Point load in kN, downward: the characteristic (unfactored) value",
@@ -1829,6 +1936,13 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         "timber_C24",
         "glulam_GL24h",
         "glulam_GL28h",
+        "concrete_C20",
+        "concrete_C25",
+        "concrete_C30",
+        "concrete_C35",
+        "concrete_C40",
+        "concrete_C45",
+        "concrete_C50",
       ]);
       if (!matRes.ok) return mkError(matRes.error, matRes.misses);
       const material = matRes.value as MaterialPreset | undefined;
@@ -1843,6 +1957,26 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         | "cantilever"
         | "fixed";
       const restrained = coerceBool(args.restrained) ?? false;
+      const concrete = material != null && isConcretePreset(material);
+      const rebarGiven = (
+        ["bottom_bars", "top_bars", "links", "cover"] as const
+      ).filter((k) => args[k] != null && args[k] !== "");
+      if (!concrete && rebarGiven.length > 0) {
+        return mkError(
+          `${rebarGiven.join(", ")}: reinforcement is read for a concrete beam only. Give material as a concrete class such as "C30/37", or leave ${rebarGiven.length > 1 ? "them" : "it"} out.`,
+        );
+      }
+      if (concrete) {
+        const steelOnly = (
+          ["load_height", "c1", "c2", "service_class", "load_duration"] as const
+        ).filter((k) => args[k] != null && args[k] !== "");
+        if (steelOnly.length > 0) {
+          return mkError(
+            `${steelOnly.join(", ")}: not read by the concrete check (load_height, c1 and c2 are steel's lateral-torsional buckling, service_class and load_duration are timber's). Leave ${steelOnly.length > 1 ? "them" : "it"} out.`,
+          );
+        }
+        return checkConcreteBeam(args, span, material, support);
+      }
       if (material && isTimberPreset(material)) {
         if (
           (args.load_height != null && args.load_height !== "") ||
@@ -2764,6 +2898,11 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .describe(
           'EN 1993-1-1 design parameters: {"section_class":1,"buckling_curve_y":"a","buckling_curve_z":"b","buckling_curve_lt":"c"}. Unlike the rest of Section, a typo here IS a hard error.',
         ),
+      reinforcement: jsonString()
+        .optional()
+        .describe(
+          'Concrete, shape "rect": {"cover_mm":30,"bottom":"4ø20","top":"2ø12","sides":"1ø12","links":"ø8-200","link_legs":2,"f_yk_MPa":500}. Count and diameter in mm per face, cover to the links; bottom is the −y face (the underside of a horizontal member).',
+        ),
       material: jsonString()
         .optional()
         .describe(
@@ -3286,7 +3425,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
   // ── Tool: list_materials ───────────────────────────────────────────────
   defineTool(
     "list_materials",
-    "List the material presets the builders accept: family, E, G, density, yield stress (SI). Timber: EN 338/14080 mean values and class, yield_stress = f_m,k; checked by Ec5Timber (or check_beam), NotChecked by EN 1993. The builders also take your own E, G and density: see their `material`. Free.",
+    "List the material presets the builders accept: family, E, G, density, yield stress (SI). Timber: EN 338/14080 mean values and class, yield_stress = f_m,k; checked by Ec5Timber (or check_beam), NotChecked by EN 1993. Concrete: E_cm, yield_stress = f_ck; checked by Ec2Concrete (or check_beam). The builders also take your own E, G and density: see their `material`. Free.",
     async () =>
       mkJson({
         presets: Object.entries(MATERIAL_PRESETS).map(([key, m]) => ({
@@ -3299,7 +3438,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           density: "kg/m3",
           yield_stress: "Pa",
         },
-        note: 'Not limited to these: the builders take {"preset":"concrete_C30","e_mod_GPa":30} (also g_mod_GPa or poisson_ratio, density, yield_stress_MPa), and the solver any {name, e_mod, g_mod, density, yield_stress, family}: get_schema(\'Material\'). Steel is EN 1993-1-1 §3.2.6 (E 210 GPa); concrete_C30 is EN 1992-1-1 Table 3.1 E_cm, the secant modulus (33 GPa). Timber: the analysis deflections are instantaneous (mean stiffness); an Ec5Timber check adds creep (k_def) from each load case\'s psi_2.',
+        note: 'Not limited to these: the builders take {"preset":"concrete_C30","e_mod_GPa":30} (also g_mod_GPa or poisson_ratio, density, yield_stress_MPa), and the solver any {name, e_mod, g_mod, density, yield_stress, family}: get_schema(\'Material\'). Steel is EN 1993-1-1 §3.2.6 (E 210 GPa); concrete is EN 1992-1-1 Table 3.1 E_cm, the secant modulus (C30/37: 33 GPa), and the analysis is uncracked. Timber: the analysis deflections are instantaneous (mean stiffness); an Ec5Timber check adds creep (k_def) from each load case\'s psi_2.',
       }),
   );
 

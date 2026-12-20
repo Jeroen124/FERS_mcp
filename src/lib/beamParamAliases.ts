@@ -37,6 +37,10 @@ export const CHECK_BEAM_ALIASES: AliasTable = {
   dead_load: ["permanent_load", "dead_udl"],
   load_duration: ["duration", "load_duration_class"],
   psi_2: ["psi2"],
+  bottom_bars: ["bottom_reinforcement", "tension_bars", "bottom"],
+  top_bars: ["top_reinforcement", "compression_bars", "top"],
+  links: ["stirrups", "shear_links"],
+  cover: ["cover_mm", "concrete_cover"],
 };
 
 // Load-name vocabulary for create_beam: distributed-load names and point-load
@@ -237,6 +241,30 @@ const MATERIAL_VALUE_ALIASES: Readonly<Record<string, string>> = {
   aluminum6061t6: "aluminium_6061",
   concretec3037: "concrete_C30",
   c3037: "concrete_C30",
+  concretec20: "concrete_C20",
+  c20: "concrete_C20",
+  concretec2025: "concrete_C20",
+  c2025: "concrete_C20",
+  concretec25: "concrete_C25",
+  c25: "concrete_C25",
+  concretec2530: "concrete_C25",
+  c2530: "concrete_C25",
+  concretec35: "concrete_C35",
+  c35: "concrete_C35",
+  concretec3545: "concrete_C35",
+  c3545: "concrete_C35",
+  concretec40: "concrete_C40",
+  c40: "concrete_C40",
+  concretec4050: "concrete_C40",
+  c4050: "concrete_C40",
+  concretec45: "concrete_C45",
+  c45: "concrete_C45",
+  concretec4555: "concrete_C45",
+  c4555: "concrete_C45",
+  concretec50: "concrete_C50",
+  c50: "concrete_C50",
+  concretec5060: "concrete_C50",
+  c5060: "concrete_C50",
   c16: "timber_C16",
   timberc16: "timber_C16",
   c24: "timber_C24",
@@ -250,9 +278,10 @@ const MATERIAL_VALUE_ALIASES: Readonly<Record<string, string>> = {
   glulamgl28h: "glulam_GL28h",
 };
 
-/** Timber reaches a tool that checks steel: say so instead of "unknown". */
+/** Timber or concrete reaches a tool that checks steel: say so instead of "unknown". */
 const isTimberPreset = (key: string): boolean =>
   key.startsWith("timber_") || key.startsWith("glulam_");
+const isConcretePreset = (key: string): boolean => key.startsWith("concrete_");
 
 export type ValueResolution =
   | { ok: true; value?: string }
@@ -275,6 +304,13 @@ export function resolveMaterialValue(
       return {
         ok: false,
         error: `"${value}" is timber (${canonical}), and this tool checks steel to EN 1993-1-1. For timber, the FERS connector's check_beam checks it to EN 1995-1-1 with a b x h section such as "75x225". Steel accepted here: ${allowed.join(", ")}.`,
+        misses: [miss("material", value)],
+      };
+    }
+    if (canonical && isConcretePreset(canonical)) {
+      return {
+        ok: false,
+        error: `"${value}" is concrete (${canonical}), and this tool checks steel to EN 1993-1-1. For reinforced concrete, the FERS connector's check_beam checks it to EN 1992-1-1 with a b x h section such as "300x500" and its bars. Steel accepted here: ${allowed.join(", ")}.`,
         misses: [miss("material", value)],
       };
     }

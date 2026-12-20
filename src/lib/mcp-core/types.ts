@@ -160,8 +160,8 @@ export interface ModelFilesApi {
   maxBytes: { ifc: number; step: number };
   readIfc(file: ChatFile): Promise<IfcFileOutcome>;
   /**
-   * Read and convert in one: the STEP reader and its welded groups stay with
-   * the host (several thousand lines and three.js the local server does not need).
+   * Read and convert in one: the STEP reader and three.js stay out of the core,
+   * which each host reaches through its own reader (importGraph.test.ts).
    */
   importStep(
     file: ChatFile,

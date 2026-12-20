@@ -59,6 +59,9 @@ import {
   settings,
   MATERIAL_PRESETS,
   XY_PLANE_COLUMN_ROTATION_DEG,
+  CHECK_CONCRETE_COVER_MM,
+  parseBars,
+  parseLinks,
   materialRows,
   presetOf as materialPresetOf,
   resolveMaterialArg,
@@ -66,6 +69,10 @@ import {
   type MaterialPreset,
 } from "~/lib/mcp-modelBuilders";
 import { getLibrarySection } from "~/lib/librarySections";
+import {
+  rectangleSides,
+  reinforcementOfLayout,
+} from "~/lib/section/reinforcement";
 import { resolveMaterialValue } from "~/lib/beamParamAliases";
 import { miss, missedOption, type Miss } from "~/lib/mcp-core/miss";
 import { FREE_MEMBER_LIMIT, PRO_MEMBER_LIMIT } from "~/lib/limits";
@@ -140,8 +147,122 @@ const SECTION_KEYS = new Set([
   "a_sy",
   "a_sz",
   "ec3",
+  "reinforcement",
   "material",
 ]);
+
+const REINFORCEMENT_KEYS = new Set([
+  "cover_mm",
+  "bottom",
+  "top",
+  "sides",
+  "links",
+  "link_legs",
+  "f_yk_MPa",
+]);
+
+const REINFORCEMENT_EXAMPLE =
+  '{"cover_mm":30,"bottom":"4ø20","top":"2ø12","links":"ø8-200"}';
+
+/**
+ * `reinforcement` of a rectangle: bars per face ("4ø20"), cover and links in
+ * mm, placed as `Section.reinforcement` in metres. `dy` is the depth along
+ * local y, whose −y face `bottom` names.
+ */
+function reinforcementBlock(
+  raw: unknown,
+  dy: number,
+  dz: number,
+): { ok: true; reinforcement?: Doc } | { ok: false; error: string } {
+  const parsed = parseJsonArg(raw, "reinforcement");
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+  if (parsed.value == null) return { ok: true };
+  if (typeof parsed.value !== "object" || Array.isArray(parsed.value)) {
+    return {
+      ok: false,
+      error: `reinforcement must be a JSON object, e.g. ${REINFORCEMENT_EXAMPLE}.`,
+    };
+  }
+  const src = parsed.value as Doc;
+  const bad = Object.keys(src).filter((k) => !REINFORCEMENT_KEYS.has(k));
+  if (bad.length) {
+    return {
+      ok: false,
+      error: `reinforcement: unknown field(s) ${bad.join(", ")}. Valid keys: ${[...REINFORCEMENT_KEYS].join(", ")}.`,
+    };
+  }
+  const face = (key: "bottom" | "top" | "sides") => {
+    const v = src[key];
+    if (v == null || v === "") return { ok: true as const, value: null };
+    const read = parseBars(String(v));
+    return read
+      ? {
+          ok: true as const,
+          value: { count: read.count, diameter: read.dia_mm / 1000 },
+        }
+      : {
+          ok: false as const,
+          error: `reinforcement.${key} is a number of bars and a diameter in mm, e.g. "4ø20"; got ${JSON.stringify(v)}.`,
+        };
+  };
+  const bottom = face("bottom");
+  if (!bottom.ok) return bottom;
+  const top = face("top");
+  if (!top.ok) return top;
+  const sides = face("sides");
+  if (!sides.ok) return sides;
+  let links = null;
+  if (src.links != null && src.links !== "") {
+    const read = parseLinks(String(src.links));
+    if (!read) {
+      return {
+        ok: false,
+        error: `reinforcement.links is a diameter and a spacing in mm, e.g. "ø8-200"; got ${JSON.stringify(src.links)}.`,
+      };
+    }
+    const legs = num(src.link_legs) ?? 2;
+    if (!(Number.isInteger(legs) && legs >= 1)) {
+      return {
+        ok: false,
+        error:
+          "reinforcement.link_legs is a whole number of legs per link set, 2 for one closed link.",
+      };
+    }
+    links = {
+      diameter: read.dia_mm / 1000,
+      spacing: read.spacing_mm / 1000,
+      legsY: legs,
+      legsZ: legs,
+    };
+  }
+  const cover = num(src.cover_mm) ?? CHECK_CONCRETE_COVER_MM;
+  if (!(cover >= 0))
+    return { ok: false, error: "reinforcement.cover_mm is not negative." };
+  const fyk = num(src.f_yk_MPa);
+  if (fyk !== undefined && !(fyk > 0))
+    return { ok: false, error: "reinforcement.f_yk_MPa is above zero." };
+  if (!bottom.value && !top.value && !sides.value) {
+    return {
+      ok: false,
+      error: `reinforcement names no bars: give bottom, top and/or sides, e.g. ${REINFORCEMENT_EXAMPLE}.`,
+    };
+  }
+  const built = reinforcementOfLayout(dy, dz, {
+    cover: cover / 1000,
+    bottom: bottom.value,
+    top: top.value,
+    sides: sides.value,
+    links,
+    fYk: fyk !== undefined ? fyk * 1e6 : null,
+  });
+  if ("error" in built) {
+    return {
+      ok: false,
+      error: `reinforcement: the cover, the links and the bars leave no ${built.error === "noWidth" ? "width" : "depth"} in this section.`,
+    };
+  }
+  return { ok: true, reinforcement: built as unknown as Doc };
+}
 
 /** Ec3SectionParams DOES carry serde(deny_unknown_fields) — a typo is a hard error. */
 const EC3_KEYS = new Set([
@@ -361,7 +482,28 @@ function buildSection(
   if (ec3.ec3)
     section.ec3 = { ...((section.ec3 as Doc | undefined) ?? {}), ...ec3.ec3 };
 
-  if (section.wel_y == null || section.wpl_y == null || section.i_w == null) {
+  const withBars = spec.reinforcement != null && spec.reinforcement !== "";
+  if (withBars) {
+    const sides = rectangleSides(
+      section as { area: number; i_y: number; i_z: number },
+    );
+    if (shape !== "rect" || !sides) {
+      return {
+        ok: false,
+        error: `section "${label}": reinforcement goes on shape "rect" (h_mm, b_mm): the EN 1992-1-1 check covers solid rectangles.`,
+      };
+    }
+    const bars = reinforcementBlock(spec.reinforcement, sides.dy, sides.dz);
+    if (!bars.ok)
+      return { ok: false, error: `section "${label}": ${bars.error}` };
+    if (bars.reinforcement) section.reinforcement = bars.reinforcement;
+  }
+
+  // The steel moduli say nothing about a reinforced section.
+  if (
+    !withBars &&
+    (section.wel_y == null || section.wpl_y == null || section.i_w == null)
+  ) {
     notes.push(
       `Section "${label}" has no ${[
         section.wel_y == null ? "wel_y" : null,
@@ -627,6 +769,7 @@ export interface CreateSectionArgs {
   a_sy?: unknown;
   a_sz?: unknown;
   ec3?: unknown;
+  reinforcement?: unknown;
   material?: unknown;
   apply_to?: unknown;
 }

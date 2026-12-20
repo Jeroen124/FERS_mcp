@@ -670,13 +670,24 @@ export function toAnalysisModel(
       members,
       member_sets: memberSets,
       materials: materials.map(
-        ({ id, name, e_mod, g_mod, density, yield_stress }) => ({
+        ({
           id,
           name,
           e_mod,
           g_mod,
           density,
           yield_stress,
+          family,
+          concrete,
+        }) => ({
+          id,
+          name,
+          e_mod,
+          g_mod,
+          density,
+          yield_stress,
+          family,
+          ...(concrete ? { concrete } : {}),
         }),
       ),
       sections,

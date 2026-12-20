@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.146"
+    "version": "0.2.147"
   },
   "paths": {},
   "components": {
@@ -884,6 +884,15 @@
         },
         "additionalProperties": false
       },
+      "CementClass": {
+        "type": "string",
+        "description": "Cement class of EN 1992-1-1 §3.1.2(6), which sets how fast the concrete\ncreeps and shrinks (Annex B).",
+        "enum": [
+          "S",
+          "N",
+          "R"
+        ]
+      },
       "CheckSpec": {
         "oneOf": [
           {
@@ -921,9 +930,71 @@
               }
             },
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "Ec2Concrete"
+            ],
+            "properties": {
+              "Ec2Concrete": {
+                "$ref": "#/components/schemas/Ec2ConcreteSpec"
+              }
+            },
+            "additionalProperties": false
           }
         ],
         "description": "The evaluator kind. Open union — new codes (AISC, …) add variants; the\nresult/report/colour layer is identical for every variant."
+      },
+      "ConcreteProperties": {
+        "type": "object",
+        "description": "Characteristic values of a concrete for the EN 1992-1-1 check. A\n`strength_class` fills them from Table 3.1 (C12/15–C90/105); a value given\nhere replaces the table's. Stresses in the model's stress unit.",
+        "properties": {
+          "cement_class": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CementClass",
+                "description": "Omitted: N."
+              }
+            ]
+          },
+          "e_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Secant modulus E_cm, which the serviceability rows use.",
+            "exclusiveMinimum": 0
+          },
+          "f_ck": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Characteristic cylinder strength f_ck.",
+            "exclusiveMinimum": 0
+          },
+          "f_ctm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Mean tensile strength f_ctm.",
+            "exclusiveMinimum": 0
+          },
+          "strength_class": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "ConstantDimension": {
         "type": "string",
@@ -1054,6 +1125,139 @@
             "minimum": 0
           }
         }
+      },
+      "Ec2ConcreteSpec": {
+        "type": "object",
+        "description": "Built-in EN 1992-1-1:2004 + A1:2014 check of reinforced concrete members\nwith a solid rectangular section and the bars of `Section.reinforcement`:\n§6.1 bending with axial force, §6.2 shear, §5.8 slender columns and the §9\nreinforcement limits under ULS (and ALS) combinations; §7.2 stresses, §7.3.4\ncrack width and §7.4.3 deflection under SLS ones. Every result states the\nreinforcement it found necessary; a section without bars reads NotChecked\nwith it, or fails where none within the limits of §9 is enough. Values the\nNational Annex chooses default to the recommended ones.",
+        "properties": {
+          "age_at_loading": {
+            "type": "number",
+            "format": "double",
+            "description": "Age of the concrete at loading t_0 in days.",
+            "default": 28.0,
+            "exclusiveMinimum": 0
+          },
+          "alpha_cc": {
+            "type": "number",
+            "format": "double",
+            "description": "α_cc on the compressive strength (§3.1.6(1)).",
+            "default": 1.0,
+            "exclusiveMinimum": 0
+          },
+          "alpha_ct": {
+            "type": "number",
+            "format": "double",
+            "description": "α_ct on the tensile strength (§3.1.6(2)).",
+            "default": 1.0,
+            "exclusiveMinimum": 0
+          },
+          "axis_distance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Distance from a face to the bar centres that the required reinforcement\nof a section without bars is worked out with, in the model's length\nunit. Omitted: 45 mm.",
+            "exclusiveMinimum": 0
+          },
+          "braced": {
+            "type": "boolean",
+            "description": "Whether the structure is braced. Then C = 1.7 − r_m in λ_lim (5.13N) and\nthe equivalent moment M_0e (5.32) apply to a member with end moments\nonly; unbraced, C = 0.7 and the largest moment is taken.",
+            "default": false
+          },
+          "cot_theta": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "cot θ of the shear struts (§6.2.3(2)), 1 to 2.5. Omitted: the largest\nthe struts can take.",
+            "maximum": 2.5,
+            "minimum": 1
+          },
+          "creep_coefficient": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Final creep coefficient φ(∞, t_0). Omitted: Annex B.1 from\n`relative_humidity`, `age_at_loading`, the section and the cement class.",
+            "minimum": 0
+          },
+          "deflection_limit": {
+            "type": "number",
+            "format": "double",
+            "description": "Span divisor of the deflection limit under the quasi-permanent loads\n(§7.4.1(4)): w ≤ L / this.",
+            "default": 250.0,
+            "exclusiveMinimum": 0
+          },
+          "gamma_c": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "γ_C of the persistent and transient situations. Omitted: 1.5. An\naccidental combination takes 1.2 whatever is given (Table 2.1N).",
+            "exclusiveMinimum": 0
+          },
+          "gamma_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "γ_S of the persistent and transient situations. Omitted: 1.15. An\naccidental combination takes 1.0 whatever is given.",
+            "exclusiveMinimum": 0
+          },
+          "include_second_order": {
+            "type": "boolean",
+            "description": "In a first-order solve, add the imperfection e_i = l_0/400 (§5.2(9)) to a\nmember in compression and, where it is slender (§5.8.3.1), the nominal\ncurvature moment of §5.8.8. A second-order solve is read as solved. Set\nfalse when the model itself carries the imperfections and the\nsecond-order effects.",
+            "default": true
+          },
+          "limit_concrete_stress": {
+            "type": "boolean",
+            "description": "Check the concrete stress against 0.6·f_ck (§7.2(2)), which the code asks\nfor in exposure classes XD, XF and XS. Otherwise the stress is stated only.",
+            "default": false
+          },
+          "member_role": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemberRole",
+                "description": "Omitted: a column in a combination whose compression exceeds\n0.1·A_c·f_cd, else a beam."
+              }
+            ]
+          },
+          "relative_humidity": {
+            "type": "number",
+            "format": "double",
+            "description": "Relative humidity of the surroundings in percent.",
+            "default": 50.0,
+            "maximum": 100,
+            "minimum": 0
+          },
+          "shrinkage_strain": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Final shrinkage strain ε_cs. Omitted: §3.1.4(6) and Annex B.2.",
+            "minimum": 0
+          },
+          "w_max": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Crack width limit w_max (Table 7.1N), in the model's length unit.\nOmitted: 0.3 mm.",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "Ec3SectionParams": {
         "type": "object",
@@ -1773,6 +1977,17 @@
             ],
             "description": "Rendered narrative report (from the check's `report_template`), if any."
           },
+          "required_reinforcement": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RequiredReinforcement",
+                "description": "On an EN 1992-1-1 check only."
+              }
+            ]
+          },
           "status": {
             "$ref": "#/components/schemas/UnityStatus"
           },
@@ -2071,6 +2286,42 @@
           }
         }
       },
+      "Links": {
+        "type": "object",
+        "description": "Links (stirrups) at right angles to the member axis.",
+        "required": [
+          "diameter",
+          "spacing"
+        ],
+        "properties": {
+          "diameter": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "legs_y": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Legs that run along local y, which carry the shear force V_y.",
+            "default": 2,
+            "minimum": 1
+          },
+          "legs_z": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Legs that run along local z, which carry V_z.",
+            "default": 2,
+            "minimum": 1
+          },
+          "spacing": {
+            "type": "number",
+            "format": "double",
+            "description": "Spacing along the member, in the model's length unit.",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "LoadAxes": {
         "type": "string",
         "description": "The coordinate frame a member point load/moment direction is expressed in.",
@@ -2154,7 +2405,7 @@
               "null"
             ],
             "format": "double",
-            "description": "EN 1990 quasi-permanent factor ψ2 of this case's action, which the\ntimber check's creep reads. Omitted: 1.0.",
+            "description": "EN 1990 quasi-permanent factor ψ2 of this case's action: the share that\ncreeps in the timber check, and the quasi-permanent load of the concrete\ncheck's crack width and deflection. Omitted: 1.0.",
             "maximum": 1,
             "minimum": 0
           },
@@ -2373,6 +2624,17 @@
           "yield_stress"
         ],
         "properties": {
+          "concrete": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ConcreteProperties",
+                "description": "Characteristic values of a concrete, which the EN 1992-1-1 check reads.\n`e_mod`, `g_mod` and `density` stay what the analysis uses."
+              }
+            ]
+          },
           "density": {
             "type": "number",
             "format": "double",
@@ -2390,7 +2652,7 @@
               },
               {
                 "$ref": "#/components/schemas/MaterialFamily",
-                "description": "What the material is, so a design-code check can tell whether it\napplies: an EN 1993 steel check skips a member that is not steel.\nAbsent, the material counts as steel unless its E/G is timber's\n(see [`Material::is_steel_like`])."
+                "description": "What the material is, so a design-code check can tell whether it\napplies: an EN 1993 steel check skips a member that is not steel.\nAbsent, the material counts as steel unless its E/G is timber's or it\nhas a `timber` or `concrete` block (see [`Material::is_steel_like`])."
               }
             ]
           },
@@ -3166,6 +3428,14 @@
             ]
           }
         }
+      },
+      "MemberRole": {
+        "type": "string",
+        "description": "How the EN 1992-1-1 check details a member: §9.2 for a beam, §9.5 for a column.",
+        "enum": [
+          "Beam",
+          "Column"
+        ]
       },
       "MemberSet": {
         "type": "object",
@@ -5048,6 +5318,42 @@
           }
         }
       },
+      "ReinforcementLocation": {
+        "type": "string",
+        "description": "Where a required reinforcement lies. A member's faces are named by the\nsection's local axes: `YNegative` is the face at −y.",
+        "enum": [
+          "YNegative",
+          "YPositive",
+          "ZNegative",
+          "ZPositive",
+          "Total"
+        ]
+      },
+      "ReinforcingBar": {
+        "type": "object",
+        "description": "One longitudinal reinforcing bar: its centre from the section's centroid in\nthe section's local axes (those of `y_s`/`z_s`), in the model's length unit.",
+        "required": [
+          "y",
+          "z",
+          "diameter"
+        ],
+        "properties": {
+          "diameter": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "y": {
+            "type": "number",
+            "format": "double"
+          },
+          "z": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReleaseAxes": {
         "oneOf": [
           {
@@ -5100,6 +5406,52 @@
           }
         ],
         "description": "The axes a release names: what its `_x`, `_y` and `_z` mean."
+      },
+      "RequiredReinforcement": {
+        "type": "object",
+        "description": "The reinforcement an EN 1992-1-1 check found necessary: per location and\nper link direction the largest any checked combination, and any member of a\nset, asks for. The trace rows are the governing combination's alone.",
+        "properties": {
+          "links_y": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Links for the shear force V_y: A_sw / s, in the model's length unit\n(an area per length)."
+          },
+          "links_z": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Links for V_z; see `links_y`."
+          },
+          "longitudinal": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequiredSteel"
+            },
+            "default": []
+          }
+        }
+      },
+      "RequiredSteel": {
+        "type": "object",
+        "required": [
+          "location",
+          "area"
+        ],
+        "properties": {
+          "area": {
+            "type": "number",
+            "format": "double",
+            "description": "Steel area, in the model's area unit."
+          },
+          "location": {
+            "$ref": "#/components/schemas/ReinforcementLocation"
+          }
+        }
       },
       "ResponseSpectrum": {
         "oneOf": [
@@ -5916,6 +6268,17 @@
             "format": "double",
             "description": "Angle (degrees) from local y to the principal axis y′, positive turning\ny toward z.\n\nWithout `i_yz`, `i_y`/`i_z` are the principal values about y′/z′ and the\nelement is rotated by this angle (default 0). With `i_yz`, it must name a\nprincipal axis of the centroidal values, within 0.02 rad and modulo 180°:\nθ = ½·atan2(−2·i_yz, i_y − i_z) makes y′ the major axis, θ ± 90° the minor\none. Omitted, y′ is the principal axis nearest local y."
           },
+          "reinforcement": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SectionReinforcement",
+                "description": "Reinforcing bars and links; required only for an `Ec2Concrete` unity\ncheck to give a verdict."
+              }
+            ]
+          },
           "shape_path": {
             "type": [
               "integer",
@@ -6023,6 +6386,39 @@
           "Asy",
           "Asz"
         ]
+      },
+      "SectionReinforcement": {
+        "type": "object",
+        "description": "The reinforcement of a concrete section, which the EN 1992-1-1 check reads.\nThe analysis does not: it runs on the gross concrete section. The bars and\nlinks run the full length of every member with the section: the check\nknows no curtailment (§9.2.1.3).",
+        "properties": {
+          "bars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReinforcingBar"
+            },
+            "default": []
+          },
+          "f_yk": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Characteristic yield strength f_yk of bars and links, in the model's\nstress unit. Omitted: 500 MPa (B500).",
+            "exclusiveMinimum": 0
+          },
+          "links": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Links"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "SeismicAnalysisSettings": {
         "type": "object",

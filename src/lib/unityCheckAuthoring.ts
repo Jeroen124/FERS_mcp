@@ -114,7 +114,7 @@ export function getUnityCheckSchema() {
   if (!cachedSchema) {
     cachedSchema = {
       root: ROOT,
-      note: 'Author a UnityCheckDefinition against schemas.UnityCheckDefinition (and its referenced schemas), then pass it to add_unity_check. spec is an externally-tagged union: {"Generic": {...}} or {"Ec3Steel": {...}}. applies_to is internally tagged, e.g. {"type":"AllMembers"}.',
+      note: 'Author a UnityCheckDefinition against schemas.UnityCheckDefinition (and its referenced schemas), then pass it to add_unity_check. spec is an externally-tagged union: {"Generic": {...}}, {"Ec3Steel": {...}} (EN 1993-1-1), {"Ec5Timber": {...}} (EN 1995-1-1, timber rectangles) or {"Ec2Concrete": {...}} (EN 1992-1-1, concrete rectangles with Section.reinforcement). applies_to is internally tagged, e.g. {"type":"AllMembers"}.',
       schemas: schemaClosure(ROOT),
       example: UNITY_CHECK_EXAMPLE,
     };
@@ -233,13 +233,13 @@ const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
   {
     root: "UnityCheckDefinition",
     topic: "checks",
-    what: "Code checks (EC3 steel or a Generic formula). Prefer get_check_schema, which adds a worked example.",
+    what: "Code checks (EC3 steel, EC5 timber, EC2 concrete or a Generic formula). Prefer get_check_schema, which adds a worked example.",
   },
 ];
 
 /** Conventions the JSON Schema cannot express but that an author will trip on. */
 const WIRE_NOTES = [
-  'Rust enums are EXTERNALLY TAGGED on the wire: a variant with data is {"VariantName": {...}}. e.g. EigenLoadRef is {"LoadCase": 1} or {"LoadCombination": 1}; CheckSpec is {"Generic": {...}} or {"Ec3Steel": {...}}.',
+  'Rust enums are EXTERNALLY TAGGED on the wire: a variant with data is {"VariantName": {...}}. e.g. EigenLoadRef is {"LoadCase": 1} or {"LoadCombination": 1}; CheckSpec is {"Generic": {...}}, {"Ec3Steel": {...}}, {"Ec5Timber": {...}} or {"Ec2Concrete": {...}}.',
   'Some unions are INTERNALLY tagged with a `type` field instead, e.g. applies_to: {"type":"AllMembers"}.',
   "The engine does NOT reject unknown fields on analysis.* — a mistyped key is skipped and you get a default, with only a warning (ignored_input_fields) after the solve. Validate with validate_model before spending a solve.",
   "Numbers are in the model's units (settings.unit_settings), SI base by default: metres, newtons, pascals, kg/m3.",
