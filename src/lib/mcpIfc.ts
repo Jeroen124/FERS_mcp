@@ -9,6 +9,7 @@ import {
   namesUsSections,
   usCatalogue,
 } from "~/lib/ifc/catalogue";
+import type { CatalogueLookup } from "~/lib/ifc/sections";
 import { toAnalysisModel } from "~/lib/ifc/toAnalysisModel";
 import {
   DEFAULT_IMPORT_OPTIONS,
@@ -23,11 +24,23 @@ import { miss, type Miss } from "~/lib/mcp-core/miss";
 import { describeModel } from "~/lib/mcp-modelBuilders";
 import { parseJsonArg, type MutationResult } from "~/lib/mcpMutations";
 
+const IFC_READ = `READ: IfcBeam, IfcColumn and IfcMember drawn as a straight profile; bar ends that meet become nodes. Slabs, walls, plates, fasteners, meshes, curved and tapered bars are left out and counted. A profile is matched to a library section by name and size, or computed from its outline. Units become m and N, Y is up (IFC's Z), the model is moved to the origin.`;
+
+export const IMPORT_ASSUMED = `Self weight is the only load: load case 1, in combination 1 (SLS, 1.0) and 2 (ULS, 1.5); add others with add_load_case and add_load. Read \`import.notes\` before solving. Free.`;
+
 export const IMPORT_IFC_TOOL_DOC = `Read an IFC file (IFC2x3 or IFC4, as a BIM program such as Tekla Structures or Revit exports it) from this computer and turn its beams, columns and braces into a FERS model. Returns a model_ref handle for solve_model and the authoring tools, with the ids it built and an import report: members, nodes, supports, what was assumed, what was moved and what was left out, each with its reason. It builds the model only: solve_model calculates it.
 
-READ: IfcBeam, IfcColumn and IfcMember drawn as a straight profile; bar ends that meet become nodes. Slabs, walls, plates, fasteners, meshes, curved and tapered bars are left out and counted. A profile is matched to a library section by name and size, or computed from its outline. Units become m and N, Y is up (IFC's Z), the model is moved to the origin.
+${IFC_READ}
 
-ASSUMED, unless the options say otherwise: column bases hinged, joints rigid, braces pin-ended (axial force only); a material name with no grade in it gets one the report names. Self weight is the only load: load case 1, in combination 1 (SLS, 1.0) and 2 (ULS, 1.5); add others with add_load_case and add_load. Read \`import.notes\` before solving. Free.`;
+ASSUMED, unless the options say otherwise: column bases hinged, joints rigid, braces pin-ended (axial force only); a material name with no grade in it gets one the report names. ${IMPORT_ASSUMED}`;
+
+/** The hosted server's import_ifc: the file comes from the chat, not from a path. */
+export const importIfcFileToolDoc = (maxMb: number) =>
+  `Turn an IFC file the user attached in this chat (IFC2x3 or IFC4, as a BIM program such as Tekla Structures or Revit exports it) into a FERS model: its beams, columns and braces. Pass the attached file as \`file\`; the chat sends it to FERS (ferscloud.com), which reads it and deletes it. Files up to ${maxMb} MB. Returns a model_ref handle for solve_model and the authoring tools, with the ids it built and an import report: members, nodes, supports, what was assumed, what was moved and what was left out, each with its reason. It builds the model only: solve_model calculates it. A drawing (PDF or picture) is not a model file: read it yourself and build the model with build_model (prompt model_from_a_drawing).
+
+${IFC_READ}
+
+ASSUMED, unless the options say otherwise: column bases hinged, joints rigid, braces pin-ended (axial force only); a material name with no grade in it gets one the report names. ${IMPORT_ASSUMED}`;
 
 export interface ImportIfcArgs {
   base_support?: unknown;
@@ -64,13 +77,13 @@ const SOURCE = {
   unmatched: "not read",
 } as const;
 
-const fail = (error: string, misses?: Miss[]): MutationResult => ({
+export const fail = (error: string, misses?: Miss[]): MutationResult => ({
   ok: false,
   error,
   ...(misses?.length ? { misses } : {}),
 });
 
-const mm = (metres: number) => Math.round(metres * 1000);
+export const mm = (metres: number) => Math.round(metres * 1000);
 const squash = (s: string) => s.toLowerCase().replace(/\s+/g, "");
 
 /** What a profile is called in the answer and in the options: the file's name, or its shape and size. */
@@ -98,9 +111,56 @@ function stringList(
   return { ok: true, value: (list as string[]).map((v) => v.trim()) };
 }
 
-function resolveOptions(
+/**
+ * The options a call can get wrong before the file is read, checked before a
+ * chat sends the file: a typo should not cost an upload. The names a file
+ * holds (storeys, profiles) are checked once it is read.
+ */
+export function precheckImportOptions(args: ImportIfcArgs): string | null {
+  const given = (v: unknown) => (typeof v === "string" ? v.trim() : v);
+  for (const [field, allowed] of [
+    ["base_support", ["hinged", "pinned", "fixed", "none"]],
+    ["braces", ["pin_ended", "pinned", "truss", "rigid"]],
+  ] as const) {
+    const r = resolveEnumValue(
+      given(args[field]),
+      allowed as readonly string[],
+      field,
+    );
+    if (!r.ok) return r.error;
+  }
+  if (args.gap_mm != null && args.gap_mm !== "") {
+    const value = Number(args.gap_mm);
+    if (!Number.isFinite(value) || value < 0 || value > MAX_GAP_MM)
+      return `gap_mm must be between 0 and ${MAX_GAP_MM} (millimetres); got "${String(args.gap_mm)}".`;
+  }
+  const classes = stringList(args.exclude_classes, "exclude_classes");
+  if (!classes.ok) return classes.error;
+  for (const name of classes.value) {
+    const key = squash(name).replace(/^ifc/, "");
+    if (!CLASSES.some((c) => c.slice(3).toLowerCase() === key))
+      return `Unknown class "${name}" in exclude_classes. Accepted: ${CLASSES.join(", ")}.`;
+  }
+  for (const field of ["exclude_storeys", "exclude_profiles"] as const) {
+    const list = stringList(args[field], field);
+    if (!list.ok) return list.error;
+  }
+  const sections = parseJsonArg(args.sections, "sections");
+  if (!sections.ok) return sections.error;
+  const map = sections.value ?? {};
+  if (
+    typeof map !== "object" ||
+    Array.isArray(map) ||
+    Object.values(map).some((v) => typeof v !== "string" || !v.trim())
+  )
+    return 'sections must be a JSON object of profile name → library section name, e.g. {"HE200A": "HEA200"}.';
+  return null;
+}
+
+export function resolveOptions(
   extract: IfcExtract,
   args: ImportIfcArgs,
+  defaults: ImportOptions = DEFAULT_IMPORT_OPTIONS,
 ):
   | { ok: true; options: Partial<ImportOptions>; picked: string[] }
   | { ok: false; error: string; misses?: Miss[] } {
@@ -119,7 +179,7 @@ function resolveOptions(
   );
   if (!braces.ok) return braces;
 
-  let gap = DEFAULT_IMPORT_OPTIONS.gap;
+  let gap = defaults.gap;
   if (args.gap_mm != null && args.gap_mm !== "") {
     const value = Number(args.gap_mm);
     if (!Number.isFinite(value) || value < 0 || value > MAX_GAP_MM)
@@ -205,13 +265,13 @@ function resolveOptions(
         base.value === "pinned"
           ? "hinged"
           : ((base.value as ImportOptions["baseSupport"] | undefined) ??
-            DEFAULT_IMPORT_OPTIONS.baseSupport),
+            defaults.baseSupport),
       braces:
         braces.value === "rigid"
           ? "rigid"
           : braces.value
             ? "truss"
-            : DEFAULT_IMPORT_OPTIONS.braces,
+            : defaults.braces,
       excludeClasses,
       excludeStoreys,
       excludeProfiles,
@@ -221,7 +281,7 @@ function resolveOptions(
   };
 }
 
-function leftOut(report: ImportReport, minLength: number) {
+export function leftOut(report: ImportReport, minLength: number) {
   const rows: { count: number; what: string; why: string }[] =
     report.skipped.map((s) => ({
       count: s.count,
@@ -243,7 +303,11 @@ function leftOut(report: ImportReport, minLength: number) {
   return rows;
 }
 
-function notes(report: ImportReport, options: ImportOptions): string[] {
+export function notes(
+  report: ImportReport,
+  options: ImportOptions,
+  filters = "exclude_classes, exclude_storeys and exclude_profiles bring",
+): string[] {
   const out: string[] = [];
   if (report.skipped.some((s) => /^Ifc(Slab|Wall)/.test(s.ifcClass)))
     out.push(
@@ -271,12 +335,12 @@ function notes(report: ImportReport, options: ImportOptions): string[] {
     );
   if (report.members > FREE_MEMBER_LIMIT)
     out.push(
-      `${report.members} members: the Free tier solves up to ${FREE_MEMBER_LIMIT}, Pro up to ${PRO_MEMBER_LIMIT} (get_usage shows the tier in force). exclude_classes, exclude_storeys and exclude_profiles bring the count down.`,
+      `${report.members} members: the Free tier solves up to ${FREE_MEMBER_LIMIT}, Pro up to ${PRO_MEMBER_LIMIT} (get_usage shows the tier in force). ${filters} the count down.`,
     );
   return out;
 }
 
-function profileRows(report: ImportReport) {
+export function profileRows(report: ImportReport) {
   const row = (p: ImportReport["profiles"][number]) => ({
     profile: profileLabel(p),
     size_mm: [mm(p.h), mm(p.b)],
@@ -299,6 +363,31 @@ function profileRows(report: ImportReport) {
   };
 }
 
+/** The section library, with the US table when the file or the picks name it. */
+export async function sectionLookup(
+  extract: IfcExtract,
+  picked: string[],
+): Promise<
+  { ok: true; lookup: CatalogueLookup } | { ok: false; failure: MutationResult }
+> {
+  // The US table is large and most files name none of it: load it when asked for.
+  let lookup = catalogueLookup(
+    namesUsSections(extract) ? await usCatalogue() : undefined,
+  );
+  if (picked.some((name) => !lookup(name)))
+    lookup = catalogueLookup(await usCatalogue());
+  const unknown = picked.filter((name) => !lookup(name));
+  if (unknown.length)
+    return {
+      ok: false,
+      failure: fail(
+        `Unknown section ${unknown.map((n) => `"${n}"`).join(", ")} in sections. Call list_sections (optionally with a family like 'IPE') for valid names.`,
+        unknown.map((n) => miss("section", n)),
+      ),
+    };
+  return { ok: true, lookup };
+}
+
 export async function importIfc(
   extract: IfcExtract,
   fileName: string,
@@ -311,18 +400,9 @@ export async function importIfc(
     ...resolved.options,
   };
 
-  // The US table is large and most files name none of it: load it when asked for.
-  let lookup = catalogueLookup(
-    namesUsSections(extract) ? await usCatalogue() : undefined,
-  );
-  if (resolved.picked.some((name) => !lookup(name)))
-    lookup = catalogueLookup(await usCatalogue());
-  const unknown = resolved.picked.filter((name) => !lookup(name));
-  if (unknown.length)
-    return fail(
-      `Unknown section ${unknown.map((n) => `"${n}"`).join(", ")} in sections. Call list_sections (optionally with a family like 'IPE') for valid names.`,
-      unknown.map((n) => miss("section", n)),
-    );
+  const found = await sectionLookup(extract, resolved.picked);
+  if (!found.ok) return found.failure;
+  const lookup = found.lookup;
 
   const { model, report } = toAnalysisModel(
     extract,

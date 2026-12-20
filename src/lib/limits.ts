@@ -115,6 +115,14 @@ export const IFC_MAX_BYTES = 250_000_000;
 export const STEP_MAX_BYTES = 100_000_000;
 
 /**
+ * Largest model files the hosted connector takes from a chat. These are read on
+ * the server, not in a tab, so they sit far below the browser's limits: the
+ * STEP reader's 11 bytes a byte make 20 MB some 220 MB. A larger file goes
+ * through the Studio's File → Import, which reads it in the browser.
+ */
+export const CHAT_FILE_MAX_BYTES = { ifc: 50_000_000, step: 20_000_000 };
+
+/**
  * Largest drawing (PDF or picture) the 2D calculator lays behind the model to
  * trace over. Like an IFC file it never leaves the browser.
  */

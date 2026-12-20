@@ -1,6 +1,6 @@
 # Tools and prompts
 
-What fers-mcp 2.145.0 offers an MCP client: 37 tools and 6 prompts,
+What fers-mcp 2.145.1 offers an MCP client: 38 tools and 6 prompts,
 listed from the server itself at each release. Each line is the first sentence of the description the
 client receives; the full descriptions say what each tool takes and returns.
 
@@ -21,6 +21,7 @@ client receives; the full descriptions say what each tool takes and returns.
 | `add_imperfection_case` | Add a geometric imperfection — a global sway (out-of-plumb lean, EN 1993-1-1 §5.3.2) and/or a member bow — bound to specific load combinations. |
 | `build_model` | Build a complete, solver-ready FERS model from an arbitrary node/member graph: 3-D frames, trusses, pitched roofs, bracing, towers — anything create_beam/create_frame cannot express. |
 | `import_ifc` | Read an IFC file (IFC2x3 or IFC4, as a BIM program such as Tekla Structures or Revit exports it) from this computer and turn its beams, columns and braces into a FERS model. |
+| `import_step` | Read a STEP file (AP203, AP214 or AP242, as SolidWorks, Inventor, Fusion or another CAD program exports a weldment or a machine frame) from this computer and turn it into a FERS model. |
 | `create_section` | Add or replace a cross-section on an existing FERS model and optionally assign it to members. |
 | `set_support` | Write a nodal support (boundary condition) and point one or more nodes at it: creates or overwrites an entry in model.nodal_supports and sets node.nodal_support on every node you name. |
 | `set_member` | Set structural behaviour on one or more existing members: element type, end releases (hinges), rigid end offsets, cross-section rotation/mirroring and cable parameters. |

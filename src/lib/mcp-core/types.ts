@@ -8,6 +8,7 @@
 // test (importGraph.test.ts) fails the build if that changes.
 
 import type { IfcExtract } from "~/lib/ifc/types";
+import type { MutationResult } from "~/lib/mcpMutations";
 
 import type { ChatAppModel, ChatAppPage, ChatSolveState } from "./chatApp";
 import type { FeedbackOutcome, FeedbackReport } from "./feedback";
@@ -137,6 +138,37 @@ export type IfcFileOutcome =
   | { ok: true; fileName: string; extract: IfcExtract }
   | { ok: false; error: string };
 
+/** A STEP import the host ran: the file, read and converted, or why not. */
+export type StepImportOutcome =
+  | { ok: true; fileName: string; result: MutationResult }
+  | { ok: false; error: string };
+
+/**
+ * A file the user attached in a chat, as the tool call names it. The bytes
+ * never pass through the call: the client sent them to the host beforehand.
+ */
+export interface ChatFile {
+  id: string;
+  name?: string;
+  mimeType?: string;
+  size?: number;
+}
+
+/** Hosted: the files a chat sent with this call, read by the host's parsers. */
+export interface ModelFilesApi {
+  /** Largest file each import takes, in bytes. */
+  maxBytes: { ifc: number; step: number };
+  readIfc(file: ChatFile): Promise<IfcFileOutcome>;
+  /**
+   * Read and convert in one: the STEP reader and its welded groups stay with
+   * the host (several thousand lines and three.js the local server does not need).
+   */
+  importStep(
+    file: ChatFile,
+    args: Record<string, unknown>,
+  ): Promise<StepImportOutcome>;
+}
+
 export interface McpDeps {
   solve(
     modelJson: string,
@@ -162,6 +194,19 @@ export interface McpDeps {
    * registered; the hosted server cannot reach a user's files.
    */
   readIfcFile?(filePath: string): Promise<IfcFileOutcome>;
+  /**
+   * Local only: a STEP file on this machine, read and converted (mcpStep.ts).
+   * Absent → import_step takes no path.
+   */
+  readStepFile?(
+    filePath: string,
+    args: Record<string, unknown>,
+  ): Promise<StepImportOutcome>;
+  /**
+   * Hosted only: model files the chat sent (import_ifc and import_step take a
+   * `file`). Absent → neither is registered with a file argument.
+   */
+  modelFiles?: ModelFilesApi;
   drafts: DraftsApi;
   /** Absent → save_model / load_model / list_models are not registered. */
   models?: ModelsApi;

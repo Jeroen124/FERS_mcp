@@ -14,6 +14,7 @@ import type { McpDeps } from "~/lib/mcp-core/types";
 import { fileDrafts } from "./fileDrafts";
 import { fileModels } from "./fileModels";
 import { readIfcFile } from "./ifcFile";
+import { readStepFile } from "./stepFile";
 import type { Licence } from "./licence";
 import type { LocalEngine } from "./localEngine";
 
@@ -64,6 +65,7 @@ export function localDeps(o: LocalDepsOptions): McpDeps {
         }
       : {}),
     readIfcFile,
+    readStepFile,
     drafts: fileDrafts(path.join(o.home, "mcp-drafts"), now),
     models: fileModels(path.join(o.home, "models"), now),
     account: {

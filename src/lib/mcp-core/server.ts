@@ -123,9 +123,16 @@ import {
 } from "~/lib/mcpGeometry";
 import {
   importIfc,
+  importIfcFileToolDoc,
   IMPORT_IFC_TOOL_DOC,
   type ImportIfcArgs,
 } from "~/lib/mcpIfc";
+import {
+  importStepFileToolDoc,
+  importStepToolDoc,
+  stepReadOptions,
+  type ImportStepArgs,
+} from "~/lib/mcpStepTool";
 import {
   setSupport,
   setMember,
@@ -157,6 +164,7 @@ import {
 
 import {
   MODEL_JSON_MAX_BYTES,
+  STEP_MAX_BYTES,
   FREE_MEMBER_LIMIT,
   FREE_TIER_USE,
   PRO_MEMBER_LIMIT,
@@ -200,6 +208,8 @@ function oneAtATime<T>(key: string, task: () => Promise<T>): Promise<T> {
 /** How often get_results looks again while it waits for the result card. */
 const CHAT_RESULTS_POLL_MS = 750;
 import type {
+  ChatFile,
+  StepImportOutcome,
   McpCtx,
   McpDeps,
   McpMode,
@@ -207,7 +217,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.145.0";
+export const SERVER_VERSION = "2.145.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -822,9 +832,15 @@ const TOOL_META: Record<string, ToolMeta> = {
     readOnly: true,
     idempotent: true,
   },
-  // Local only: the hosted server cannot open a file on the user's computer.
+  // Local: a path on the user's computer. Hosted: a file the chat sent.
   import_ifc: {
     title: "Import an IFC file from a BIM program",
+    readOnly: true,
+    idempotent: true,
+  },
+  // As import_ifc: a path locally, a file the chat sent hosted.
+  import_step: {
+    title: "Import a STEP file from a CAD program",
     readOnly: true,
     idempotent: true,
   },
@@ -2502,6 +2518,91 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     },
   );
 
+  const ifcOptions = {
+    base_support: z
+      .string()
+      .optional()
+      .describe(
+        "Column bases: 'hinged' (default), 'fixed' or 'none' (no supports; add them with set_support).",
+      ),
+    braces: z
+      .string()
+      .optional()
+      .describe(
+        "'pin_ended' (default: a brace carries axial force only) or 'rigid'.",
+      ),
+    gap_mm: looseNumber().describe(
+      "Bar ends this close are one joint, in MILLIMETRES (default 50, at most 500).",
+    ),
+    exclude_classes: jsonString()
+      .optional()
+      .describe(
+        'JSON array of IFC classes to leave out: "IfcBeam", "IfcColumn", "IfcMember" (braces, purlins and other bars).',
+      ),
+    exclude_storeys: jsonString()
+      .optional()
+      .describe(
+        "JSON array of storey names to leave out, as the report lists them.",
+      ),
+    exclude_profiles: jsonString()
+      .optional()
+      .describe(
+        "JSON array of profile names to leave out, as the report lists them.",
+      ),
+    sections: jsonString()
+      .optional()
+      .describe(
+        'JSON object that gives a profile a library section instead of what the file draws: {"profile name": "HEA200"}. Names from list_sections.',
+      ),
+    return_model: returnModelField(),
+  };
+
+  /** The rest of an import once the host has read the file. */
+  const answerImport = async (
+    tool: string,
+    fileName: string,
+    args: Record<string, unknown>,
+    convert: () => Promise<MutationResult>,
+  ) => {
+    let res: MutationResult;
+    try {
+      res = await convert();
+    } catch (err) {
+      deps.report(err);
+      return mkError(
+        `The import of ${fileName} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (!res.ok) return mkError(res.error, res.misses);
+    return coerceBool(args.return_model)
+      ? mkJson({ ...(res.info ?? {}), model: res.model })
+      : answerBuilt(tool, res.model, res.info ?? {});
+  };
+
+  // The file a chat sent: the schema a client fills it by is the host's to
+  // advertise (mcpFiles/fileTransfer.ts); this shape only has to let it through.
+  const chatFileField = (what: string) =>
+    z
+      .object({
+        id: z.string(),
+        name: z.string().optional(),
+        mimeType: z.string().optional(),
+        size: z.number().optional(),
+      })
+      .passthrough()
+      .describe(what);
+  const chatFileOf = (args: Record<string, unknown>): ChatFile | null => {
+    const file = args.file as Partial<ChatFile> | undefined;
+    return file && typeof file.id === "string" && file.id
+      ? (file as ChatFile)
+      : null;
+  };
+  const noChatFile = (kind: string) =>
+    mkError(
+      `file is required: attach the ${kind} file in the chat and pass it as file.`,
+    );
+  const toMb = (bytes: number) => Math.round(bytes / 1e6);
+
   if (deps.readIfcFile) {
     const readIfcFile = deps.readIfcFile;
     defineTool(
@@ -2511,42 +2612,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         path: z
           .string()
           .describe("Full path of the .ifc file on this computer."),
-        base_support: z
-          .string()
-          .optional()
-          .describe(
-            "Column bases: 'hinged' (default), 'fixed' or 'none' (no supports; add them with set_support).",
-          ),
-        braces: z
-          .string()
-          .optional()
-          .describe(
-            "'pin_ended' (default: a brace carries axial force only) or 'rigid'.",
-          ),
-        gap_mm: looseNumber().describe(
-          "Bar ends this close are one joint, in MILLIMETRES (default 50, at most 500).",
-        ),
-        exclude_classes: jsonString()
-          .optional()
-          .describe(
-            'JSON array of IFC classes to leave out: "IfcBeam", "IfcColumn", "IfcMember" (braces, purlins and other bars).',
-          ),
-        exclude_storeys: jsonString()
-          .optional()
-          .describe(
-            "JSON array of storey names to leave out, as the report lists them.",
-          ),
-        exclude_profiles: jsonString()
-          .optional()
-          .describe(
-            "JSON array of profile names to leave out, as the report lists them.",
-          ),
-        sections: jsonString()
-          .optional()
-          .describe(
-            'JSON object that gives a profile a library section instead of what the file draws: {"profile name": "HEA200"}. Names from list_sections.',
-          ),
-        return_model: returnModelField(),
+        ...ifcOptions,
       },
       async (args: Record<string, unknown>) => {
         if (typeof args.path !== "string" || !args.path.trim())
@@ -2555,23 +2621,104 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           );
         const read = await readIfcFile(args.path.trim());
         if (!read.ok) return mkError(read.error);
-        let res: MutationResult;
-        try {
-          res = await importIfc(
-            read.extract,
-            read.fileName,
-            args as ImportIfcArgs,
-          );
-        } catch (err) {
-          deps.report(err);
+        return answerImport("import_ifc", read.fileName, args, () =>
+          importIfc(read.extract, read.fileName, args as ImportIfcArgs),
+        );
+      },
+    );
+  } else if (deps.modelFiles) {
+    const files = deps.modelFiles;
+    defineTool(
+      "import_ifc",
+      importIfcFileToolDoc(toMb(files.maxBytes.ifc)),
+      {
+        file: chatFileField("The .ifc file the user attached in the chat."),
+        ...ifcOptions,
+      },
+      async (args: Record<string, unknown>) => {
+        const file = chatFileOf(args);
+        if (!file) return noChatFile("IFC");
+        const read = await files.readIfc(file);
+        if (!read.ok) return mkError(read.error);
+        return answerImport("import_ifc", read.fileName, args, () =>
+          importIfc(read.extract, read.fileName, args as ImportIfcArgs),
+        );
+      },
+    );
+  }
+
+  const stepOptions = {
+    up_axis: z
+      .string()
+      .optional()
+      .describe(
+        "The file's up axis: 'Y' (default; SolidWorks, Inventor) or 'Z'.",
+      ),
+    round_bars: looseBoolean().describe(
+      "true: take solid round bars in as members (tie rods). Default false: they are shafts and pins, left out.",
+    ),
+    welded: looseBoolean().describe(
+      "Default true: a welded frame, members on their drawn lines. false: building rules (ends within 50 mm meet, braces pin-ended).",
+    ),
+    base_support: ifcOptions.base_support,
+    gap_mm: looseNumber().describe(
+      "Member ends this close are one joint, in MILLIMETRES (default 5 welded, 50 with welded false; at most 500).",
+    ),
+    exclude_profiles: ifcOptions.exclude_profiles,
+    sections: ifcOptions.sections,
+    return_model: returnModelField(),
+  };
+  /** import_step once the host has the file: the host reads and converts it. */
+  const answerStep = (
+    fileName: string,
+    args: Record<string, unknown>,
+    importStep: () => Promise<StepImportOutcome>,
+  ) => {
+    const how = stepReadOptions(args as ImportStepArgs);
+    if (!how.ok) return mkError(how.error);
+    return answerImport("import_step", fileName, args, async () => {
+      const out = await importStep();
+      return out.ok ? out.result : { ok: false, error: out.error };
+    });
+  };
+
+  if (deps.readStepFile) {
+    const readStepFile = deps.readStepFile;
+    defineTool(
+      "import_step",
+      importStepToolDoc(toMb(STEP_MAX_BYTES)),
+      {
+        path: z
+          .string()
+          .describe("Full path of the .step or .stp file on this computer."),
+        ...stepOptions,
+      },
+      async (args: Record<string, unknown>) => {
+        if (typeof args.path !== "string" || !args.path.trim())
           return mkError(
-            `The import of ${read.fileName} failed: ${err instanceof Error ? err.message : String(err)}`,
+            "path is required: the full path of a .step or .stp file on this computer.",
           );
-        }
-        if (!res.ok) return mkError(res.error, res.misses);
-        return coerceBool(args.return_model)
-          ? mkJson({ ...(res.info ?? {}), model: res.model })
-          : answerBuilt("import_ifc", res.model, res.info ?? {});
+        const filePath = args.path.trim();
+        return answerStep(filePath, args, () => readStepFile(filePath, args));
+      },
+    );
+  } else if (deps.modelFiles) {
+    const files = deps.modelFiles;
+    defineTool(
+      "import_step",
+      importStepFileToolDoc(toMb(files.maxBytes.step)),
+      {
+        file: chatFileField(
+          "The .step or .stp file the user attached in the chat.",
+        ),
+        ...stepOptions,
+      },
+      async (args: Record<string, unknown>) => {
+        const file = chatFileOf(args);
+        if (!file) return noChatFile("STEP");
+        return answerStep(file.name || file.id, args, () =>
+          files.importStep(file, args),
+        );
       },
     );
   }
