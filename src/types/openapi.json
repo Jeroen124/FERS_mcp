@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.145"
+    "version": "0.2.146"
   },
   "paths": {},
   "components": {
@@ -2196,6 +2196,13 @@
           "error"
         ],
         "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As [`SolveFailure::code`]."
+          },
           "error": {
             "type": "string",
             "description": "Human-readable solver error (non-convergence, singular system, …)."
@@ -2209,6 +2216,17 @@
           "name": {
             "type": "string",
             "description": "Name of the load case that failed to solve."
+          },
+          "past_critical": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PastCriticalStop",
+                "description": "As [`SolveFailure::past_critical`]."
+              }
+            ]
           }
         }
       },
@@ -4108,6 +4126,32 @@
           }
         },
         "additionalProperties": false
+      },
+      "PastCriticalStop": {
+        "type": "object",
+        "description": "Where a second-order solve stopped past the model's elastic critical load,\nin fractions of its result set's own load (1 is the whole load).",
+        "required": [
+          "load_fraction_reached",
+          "critical_load_fraction",
+          "step_target"
+        ],
+        "properties": {
+          "critical_load_fraction": {
+            "type": "number",
+            "format": "double",
+            "description": "The fraction at which the model buckles, linearized about that\nequilibrium. Below `load_fraction_reached`, that equilibrium is an\nunstable one already."
+          },
+          "load_fraction_reached": {
+            "type": "number",
+            "format": "double",
+            "description": "The fraction of the load the last equilibrium found carried."
+          },
+          "step_target": {
+            "type": "number",
+            "format": "double",
+            "description": "The fraction the step that failed was carrying the load to."
+          }
+        }
       },
       "PathCommand": {
         "type": "string",
@@ -6375,6 +6419,13 @@
           "error"
         ],
         "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`past_critical_load` when a second-order solve stopped because its load\npassed the model's critical load; absent for every other failure."
+          },
           "combination_id": {
             "type": "integer",
             "format": "int32",
@@ -6388,6 +6439,17 @@
           "name": {
             "type": "string",
             "description": "Name of the load combination that failed to solve."
+          },
+          "past_critical": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PastCriticalStop",
+                "description": "The numbers of a past-critical stop, which `error` words."
+              }
+            ]
           }
         }
       },
