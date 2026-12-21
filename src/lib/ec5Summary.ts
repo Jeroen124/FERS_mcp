@@ -49,6 +49,124 @@ export interface Ec5CheckContext {
   load_duration: string;
   psi_2: number;
   uls_factor: number;
+  loads: GqLoads;
+}
+
+/** check_beam's permanent case G (id 1) and variable case Q (id 2), in kN/m and kN. */
+export interface GqLoads {
+  g?: number;
+  q?: number;
+  q_point?: { kN: number; at: number };
+  gamma_g?: number;
+  gamma_q?: number;
+  /** The factor of the ULS combination of G alone, where there is one. */
+  gamma_g_alone?: number;
+}
+
+/** What a rectangle check_beam (gqBeam in mcp-modelBuilders) loaded and factored. */
+export function gqLoadsOf(doc: unknown): GqLoads {
+  type Case = {
+    id?: number;
+    distributed_loads?: { magnitude?: number }[];
+    member_point_loads?: { magnitude?: number; position?: number }[];
+  };
+  type Combo = {
+    id?: number;
+    load_case_factors?: { load_case_id?: number; factor?: number }[];
+  };
+  const d = doc as {
+    analysis?: { load_cases?: Case[]; load_combinations?: Combo[] };
+  };
+  const kilo = (n: unknown) => (typeof n === "number" ? n / 1000 : undefined);
+  const caseOf = (id: number) =>
+    d.analysis?.load_cases?.find((c) => c.id === id);
+  const factorsOf = (id: number) =>
+    d.analysis?.load_combinations?.find((c) => c.id === id)
+      ?.load_case_factors ?? [];
+  const factor = (combo: number, lc: number) =>
+    factorsOf(combo).find((f) => f.load_case_id === lc)?.factor;
+  const point = caseOf(2)?.member_point_loads?.[0];
+  const alone = factorsOf(2);
+  return {
+    g: kilo(caseOf(1)?.distributed_loads?.[0]?.magnitude),
+    q: kilo(caseOf(2)?.distributed_loads?.[0]?.magnitude),
+    ...(typeof point?.magnitude === "number"
+      ? { q_point: { kN: point.magnitude / 1000, at: point.position ?? 0.5 } }
+      : {}),
+    gamma_g: factor(1, 1),
+    gamma_q: factor(1, 2),
+    ...(alone.length === 1 && alone[0]?.load_case_id === 1
+      ? { gamma_g_alone: alone[0].factor }
+      : {}),
+  };
+}
+
+export const n4 = (x: number) => String(Number(x.toPrecision(4)));
+
+export const hasQ = (loads: GqLoads) =>
+  loads.q != null || loads.q_point != null;
+
+interface Term {
+  name: "G" | "Q";
+  factor: number;
+  /** Written instead of the factor on the left, e.g. "ψ2". */
+  symbol?: string;
+  value: number;
+}
+
+/** "1.35·G + 1.5·Q = 1.35·0.9 + 1.5·1.5 = 3.465 kN/m" */
+function termSum(terms: Term[], unit: string): string {
+  const named = (t: Term) =>
+    t.symbol ? `${t.symbol}·` : t.factor === 1 ? "" : `${n4(t.factor)}·`;
+  const valued = (t: Term) => (t.factor === 1 ? "" : `${n4(t.factor)}·`);
+  const total = n4(terms.reduce((s, t) => s + t.factor * t.value, 0));
+  const left = terms.map((t) => `${named(t)}${t.name}`).join(" + ");
+  if (terms.length === 1 && terms[0]!.factor === 1)
+    return `${left} = ${total} ${unit}`;
+  const middle = terms.map((t) => `${valued(t)}${n4(t.value)}`).join(" + ");
+  return `${left} = ${middle} = ${total} ${unit}`;
+}
+
+/** The loads of `loads` under one set of factors, written out with the result. */
+export function loadSum(
+  loads: GqLoads,
+  f: { g?: number; q?: number; qSymbol?: string },
+): string {
+  const line: Term[] = [];
+  if (loads.g != null && f.g != null)
+    line.push({ name: "G", factor: f.g, value: loads.g });
+  if (loads.q != null && f.q != null)
+    line.push({ name: "Q", factor: f.q, symbol: f.qSymbol, value: loads.q });
+  const parts = line.length ? [termSum(line, "kN/m")] : [];
+  if (loads.q_point && f.q != null) {
+    const p = loads.q_point;
+    parts.push(
+      termSum(
+        [{ name: "Q", factor: f.q, symbol: f.qSymbol, value: p.kN }],
+        `kN at x/L ${n4(p.at)}`,
+      ),
+    );
+  }
+  return parts.join(", and ");
+}
+
+/** How check_beam formed its ULS design load, as the answer states it. */
+export function ulsLines(loads: GqLoads): {
+  uls: string;
+  uls_permanent_only?: string;
+} {
+  const g = loads.g != null ? (loads.gamma_g ?? 1.35) : undefined;
+  return {
+    uls: `${loadSum(loads, { g, q: loads.gamma_q })} (EN 1990 6.10)`,
+    ...(loads.gamma_g_alone != null && loads.g != null
+      ? {
+          uls_permanent_only: loadSum(
+            { g: loads.g },
+            { g: loads.gamma_g_alone },
+          ),
+        }
+      : {}),
+  };
 }
 
 export interface Ec5Summary {
@@ -66,7 +184,13 @@ export interface Ec5Summary {
   check_details?: Record<string, Ec5RuleWorking>;
   /** The factors and design values each check used: k_mod, k_def, γ_M, f_m,d, … */
   values?: Record<string, { value: number; unit?: string }>;
-  assumptions: Omit<Ec5CheckContext, "material" | "section" | "span_m"> & {
+  assumptions: Omit<
+    Ec5CheckContext,
+    "material" | "section" | "span_m" | "loads"
+  > & {
+    uls: string;
+    uls_permanent_only?: string;
+    sls: string;
     gamma_m: string;
     self_weight: string;
   };
@@ -157,6 +281,12 @@ export function summarizeEc5Result(
       load_duration: ctx.load_duration,
       psi_2: ctx.psi_2,
       uls_factor: ctx.uls_factor,
+      // Agents saw only uls_factor and could not tell that 1.35 was on G (eval 2026-12-21).
+      ...ulsLines(ctx.loads),
+      sls: `w_inst under ${loadSum(ctx.loads, { g: 1, q: 1 })}; w_fin = w_inst + k_def·Σψ2·w, ψ2 ${[
+        ...(ctx.loads.g != null ? ["1 for G"] : []),
+        ...(hasQ(ctx.loads) ? [`${n4(ctx.psi_2)} for Q`] : []),
+      ].join(" and ")}`,
       gamma_m: "1.3 solid timber, 1.25 glulam (EN 1995-1-1 Table 2.3)",
       self_weight: "not added: include it in dead_load",
     },
@@ -194,5 +324,6 @@ export function ec5ContextOf(doc: unknown, span_m: number): Ec5CheckContext {
     load_duration: q?.load_duration ?? "Permanent",
     psi_2: q?.psi_2 ?? 1,
     uls_factor: uls ?? 1.35,
+    loads: gqLoadsOf(doc),
   };
 }

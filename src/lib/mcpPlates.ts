@@ -58,6 +58,13 @@ import {
   nextId,
   type MutationResult,
 } from "~/lib/mcpMutations";
+import { CHECK_CONCRETE_COVER_MM, parseLinks } from "~/lib/mcp-modelBuilders";
+import {
+  PLATE_LAYERS,
+  layerProblem,
+  reinforcementFromCover,
+  type FaceBars,
+} from "~/lib/plateReinforcement";
 
 // The FERS document is deeply dynamic JSON that no generated type covers end to
 // end (the solver's own OpenAPI has readOnly/derived fields the authoring path
@@ -612,6 +619,116 @@ function materialsOf(model: Doc): number[] {
 }
 
 /** Coordinates of an existing node ring, or an error naming the missing ids. */
+const PLATE_REINFORCEMENT_KEYS = new Set<string>([
+  "cover_mm",
+  ...PLATE_LAYERS,
+  "outer",
+  "f_yk_MPa",
+  "one_way_span",
+]);
+
+const PLATE_REINFORCEMENT_EXAMPLE =
+  '{"cover_mm":30,"z_negative_x":"ø12-150","z_negative_y":"ø10-200","z_positive_x":"ø10-200","z_positive_y":"ø10-200"}';
+
+/**
+ * `reinforcement` of a slab: per face and direction a bar diameter and
+ * spacing in mm ("ø12-150"), laid from the cover, as the plate's
+ * `reinforcement` in metres.
+ */
+function plateReinforcementBlock(
+  raw: unknown,
+  thickness: number,
+): { ok: true; reinforcement?: Doc } | { ok: false; error: string } {
+  const parsed = parseJsonArg(raw, "reinforcement");
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+  if (parsed.value == null) return { ok: true };
+  if (typeof parsed.value !== "object" || Array.isArray(parsed.value)) {
+    return {
+      ok: false,
+      error: `reinforcement must be a JSON object, e.g. ${PLATE_REINFORCEMENT_EXAMPLE}.`,
+    };
+  }
+  const src = parsed.value as Doc;
+  const bad = Object.keys(src).filter((k) => !PLATE_REINFORCEMENT_KEYS.has(k));
+  if (bad.length) {
+    return {
+      ok: false,
+      error: `reinforcement: unknown field(s) ${bad.join(", ")}. Valid keys: ${[...PLATE_REINFORCEMENT_KEYS].join(", ")}.`,
+    };
+  }
+  const faces: Record<"z_negative" | "z_positive", FaceBars> = {
+    z_negative: {},
+    z_positive: {},
+  };
+  let layers = 0;
+  for (const key of PLATE_LAYERS) {
+    const v = src[key];
+    if (v == null || v === "") continue;
+    const read = parseLinks(String(v));
+    if (!read) {
+      return {
+        ok: false,
+        error: `reinforcement.${key} is a bar diameter and a spacing in mm, e.g. "ø12-150"; got ${JSON.stringify(v)}.`,
+      };
+    }
+    const face = key.startsWith("z_negative") ? "z_negative" : "z_positive";
+    faces[face][key.endsWith("_x") ? "x" : "y"] = {
+      diameter: read.dia_mm / 1000,
+      spacing: read.spacing_mm / 1000,
+    };
+    layers++;
+  }
+  const span =
+    src.one_way_span == null || src.one_way_span === ""
+      ? null
+      : src.one_way_span;
+  if (span !== null && span !== "x" && span !== "y") {
+    return {
+      ok: false,
+      error:
+        'reinforcement.one_way_span is "x" or "y": the local axis a one-way slab spans along. Leave it out for a slab that spans both ways.',
+    };
+  }
+  // The span alone is kept: the steel a bare slab asks for is read with it.
+  if (!layers && span === null) {
+    return {
+      ok: false,
+      error: `reinforcement names no bars: give z_negative_x, z_negative_y, z_positive_x and/or z_positive_y, e.g. ${PLATE_REINFORCEMENT_EXAMPLE}.`,
+    };
+  }
+  const cover = coerceNumber(src.cover_mm) ?? CHECK_CONCRETE_COVER_MM;
+  if (!(cover >= 0))
+    return { ok: false, error: "reinforcement.cover_mm is not negative." };
+  const outer = src.outer == null || src.outer === "" ? "x" : src.outer;
+  if (outer !== "x" && outer !== "y") {
+    return {
+      ok: false,
+      error:
+        'reinforcement.outer is "x" or "y": the direction of the bars that lie nearest each face.',
+    };
+  }
+  const fyk = coerceNumber(src.f_yk_MPa);
+  if (fyk !== undefined && !(fyk > 0))
+    return { ok: false, error: "reinforcement.f_yk_MPa is above zero." };
+  const built = reinforcementFromCover(
+    cover / 1000,
+    faces,
+    outer,
+    fyk !== undefined ? fyk * 1e6 : null,
+  );
+  if (span) built.one_way_span = span === "x" ? "AlongX" : "AlongY";
+  for (const key of PLATE_LAYERS) {
+    const layer = built[key];
+    if (layer && layerProblem(layer, thickness)) {
+      return {
+        ok: false,
+        error: `reinforcement.${key}: with ${cover} mm of cover its bars lie ${Math.round(layer.axis_distance * 1000)} mm into a plate ${Math.round(thickness * 1000)} mm thick.`,
+      };
+    }
+  }
+  return { ok: true, reinforcement: built as unknown as Doc };
+}
+
 function ringFromNodeIds(
   model: Doc,
   ids: number[],
@@ -634,7 +751,7 @@ function ringFromNodeIds(
 // ═════════════════════════════════════════════════════════════════════════════
 
 export const ADD_PLATE_SURFACE_TOOL_DOC =
-  'Add a meshed plate/shell surface (slab, wall, deck, panel) to a FERS model. You give the corner points; the tool creates the boundary nodes, optionally the full edge-node grid with a support, and appends the PlateSurface to model.plate_surfaces. The SOLVER meshes it at solve time — never author plate_elements for a surface yourself. Load it with add_load kind:"plate_pressure" (surface_id), not with distributed_loads.\n\nMESHING DECIDES WHETHER YOUR MODEL IS CORRECT. The mesher only ever creates NODES and PLATE ELEMENTS: it never splits members and never adds supports, so a plate connects to the rest of the structure ONLY through nodes it shares by exact coordinate. (1) Leave the mesh unset and the surface becomes TWO TRIANGLES spanning the corners — it still solves and reactions still equal q x A, so nothing looks wrong; this tool rejects that instead. (2) A supported or member-connected EDGE only exists where a node sits at an exact mesh-grid coordinate: structured meshing has predictable positions so edge_support can pre-create them, unstructured/Delaunay does not, so edge_support with unstructured meshing is rejected. (3) If a beam runs along a plate edge, split that beam into segments ending on the grid, or the plate hangs off its two end nodes only (measured 4.2x too flexible, beam moment 2.5x too low) with no warning.\n\nTHEORY — THE ENGINE DEFAULT IS WRONG FOR THIN PLATES. PlateTheory "Auto" is resolved to Mindlin in every analysis but buckling (the OpenAPI text claiming otherwise is stale). Mindlin (DSG3) shear-locks: on a simply-supported square slab at span/thickness 80 the centre-deflection error was -86.1% / -55.2% / -8.1% / -0.4% at 4x4 / 8x8 / 16x16 / 32x32, where Kirchhoff (DKT, rewritten and patch-test-exact in 0.2.44) gave -5.5% / -1.4% / -0.3% / -0.03%. So: span/thickness >= 20 -> "kirchhoff"; span/thickness < 10 -> "mindlin" plus a fine mesh (it correctly adds the ~10% shear deflection Kirchhoff misses). theory:"auto" (the default) makes that choice from the SMALLER IN-PLANE DIMENSION of your boundary (not its shortest edge, which collapses the moment an edge carries intermediate nodes) and tells you which it picked and why.\n\nBOUNDARY POINTS: give the ring OPEN. A closing point that repeats the first is dropped for you (and said so in the notes); any other repeated point is refused, because coincident points collapse onto one node and leave boundary_node_ids with a duplicate id — measured, that solves with no error, balances the load to exactly q x A, and is 513% wrong on deflection.\n\nALSO TRUE OF EVERY PLATE: enable_self_weight weighs plates too (density x thickness x g): do NOT add that as a pressure as well. Plates carry geometric stiffness, so alpha_cr includes plate buckling, and each buckling mode gives the plates\' share in participation_by_plate_surface. Mindlin reads a thin plate\'s alpha_cr high on a coarse mesh (+13.8% at 16x16, span/thickness 100), so buckling solves "auto" plate elements at least 1.5x as wide as thick as Kirchhoff and says so (buckling_plates_kirchhoff); a preloaded modal analysis keeps them Mindlin and warns (preload_plates_mindlin). behavior "membrane" does not remove bending stiffness, it scales it by 1e-6, so an out-of-plane load, its own weight included, gives absurd deflections (warning membrane_sag). Boundary point ORDER sets the element normal and therefore the sign of mx/my/mxy. Keep total model nodes under 20,000: much larger models run the engine out of its 4 GB of wasm32 memory (40,000 shell nodes take 3.1 GB), and it then aborts with a raw wasm trap, so both meshers are rejected here once the projected node count crosses 20,000 (Delaunay produces ~1.7 nodes per target_size^2 of area, measured, so target_size 0.035 on a 4 m x 4 m slab already crosses it).';
+  'Add a meshed plate/shell surface (slab, wall, deck, panel) to a FERS model, or with `material` and no model start a plates-only one (no beam needed). You give the corner points; the tool creates the boundary nodes, optionally the full edge-node grid with a support, and appends the PlateSurface to model.plate_surfaces. The SOLVER meshes it at solve time — never author plate_elements for a surface yourself. Load it with add_load kind:"plate_pressure" (surface_id), not with distributed_loads.\n\nMESHING DECIDES WHETHER YOUR MODEL IS CORRECT. The mesher only ever creates NODES and PLATE ELEMENTS: it never splits members and never adds supports, so a plate connects to the rest of the structure ONLY through nodes it shares by exact coordinate. (1) Leave the mesh unset and the surface becomes TWO TRIANGLES spanning the corners — it still solves and reactions still equal q x A, so nothing looks wrong; this tool rejects that instead. (2) A supported or member-connected EDGE only exists where a node sits at an exact mesh-grid coordinate: structured meshing has predictable positions so edge_support can pre-create them, unstructured/Delaunay does not, so edge_support with unstructured meshing is rejected. (3) If a beam runs along a plate edge, split that beam into segments ending on the grid, or the plate hangs off its two end nodes only (4.2x too flexible) with no warning.\n\nTHEORY — THE ENGINE DEFAULT IS WRONG FOR THIN PLATES. PlateTheory "Auto" is resolved to Mindlin in every analysis but buckling. Mindlin (DSG3) shear-locks: on a simply-supported square slab at span/thickness 80 the centre deflection was -55.2% / -8.1% off at 8x8 / 16x16, where Kirchhoff (DKT) gave -1.4% / -0.3%. So: span/thickness >= 20 -> "kirchhoff"; span/thickness < 10 -> "mindlin" plus a fine mesh (it correctly adds the ~10% shear deflection Kirchhoff misses). theory:"auto" (the default) makes that choice from the SMALLER IN-PLANE DIMENSION of your boundary (not its shortest edge, which collapses the moment an edge carries intermediate nodes) and tells you which it picked and why.\n\nBOUNDARY POINTS: give the ring OPEN. A closing point that repeats the first is dropped for you (and said so in the notes); any other repeated point is refused, because coincident points collapse onto one node and leave boundary_node_ids with a duplicate id — that solves with no error and is 513% wrong on deflection.\n\nALSO TRUE OF EVERY PLATE: enable_self_weight weighs plates too (density x thickness x g): do NOT add that as a pressure as well. Plates carry geometric stiffness, so alpha_cr includes plate buckling, and each buckling mode gives the plates\' share in participation_by_plate_surface. Mindlin reads a thin plate\'s alpha_cr high on a coarse mesh (+13.8% at 16x16, span/thickness 100), so buckling solves "auto" plate elements at least 1.5x as wide as thick as Kirchhoff and says so (buckling_plates_kirchhoff); a preloaded modal analysis keeps them Mindlin and warns (preload_plates_mindlin). behavior "membrane" does not remove bending stiffness, it scales it by 1e-6, so an out-of-plane load, its own weight included, gives absurd deflections (warning membrane_sag). Boundary point ORDER sets the element normal and therefore the sign of mx/my/mxy. Keep total model nodes under 20,000: past that the engine runs out of its 4 GB of wasm32 memory, so both meshers are refused once the projected count crosses it (Delaunay makes ~1.7 nodes per target_size^2: target_size 0.035 on a 4 m x 4 m slab crosses it).';
 
 export interface AddPlateSurfaceArgs {
   model: unknown;
@@ -660,6 +777,7 @@ export interface AddPlateSurfaceArgs {
   surface_id?: unknown;
   name?: unknown;
   classification?: unknown;
+  reinforcement?: unknown;
 }
 
 export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
@@ -681,6 +799,8 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
       `material_id ${materialId} is not in model.materials (defined: ${materials.join(", ")}). The solver fails with "Plate N references unknown material X".`,
     );
   }
+  const rebar = plateReinforcementBlock(args.reinforcement, thickness);
+  if (!rebar.ok) return fail(rebar.error);
 
   // ── boundary ──
   const hasCorners = args.corner_points != null && args.corner_points !== "";
@@ -1000,6 +1120,7 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
     mesh,
   };
   if (stiffnessModifiers) surface.stiffness_modifiers = stiffnessModifiers;
+  if (rebar.reinforcement) surface.reinforcement = rebar.reinforcement;
   surfaces.push(surface);
 
   return {
@@ -1274,7 +1395,7 @@ export function addPlateOpening(args: AddPlateOpeningArgs): MutationResult {
 // ═════════════════════════════════════════════════════════════════════════════
 
 export const ADD_PLATE_GRID_ELEMENTS_TOOL_DOC =
-  'Author plate elements EXPLICITLY (model.plate_elements) as a regular quad grid over four corner points, instead of letting the solver mesh a PlateSurface. Creates the nodes, optionally supports the perimeter, and writes one 4-node PlateElement per cell. Verified to give bit-identical results to the equivalent structured surface mesh (16x16: max|dz| 4.31048e-3 m either way).\n\nUSE THIS WHEN YOU NEED PLATE UNITY CHECKS. In engine 0.2.52 a unity check targeting plates (AllPlates / PlateSurfaces / PlateElements with a PlateStress variable) returns an EMPTY per_entity for anything meshed from a PlateSurface — status "Green", max_utilization 0, no warning — because the mesh is generated on an internal working copy while the checks run against the original document. Explicit plate elements survive in that document and are checked normally (verified 256/256 entities).\n\nALSO USE IT when you need stable, known plate element ids: mesh-generated ids start at max(explicit id)+1 and are never echoed back, so an element-targeted pressure on a generated id is a silent no-op.\n\nCOST: verbosity. An N x N grid emits (N+1)^2 nodes and N^2 elements inline, so keep total model nodes under 20,000 (much larger models run the engine out of memory). Load the grid with ONE add_load kind:"surface" whose polygon covers it, rather than N^2 individual pressures. Same theory guidance as add_plate_surface: PlateTheory "Auto" resolves to Mindlin, which shear-locks (-55% at 8x8 on a span/thickness 80 slab), so prefer "kirchhoff" at span/thickness >= 20.';
+  'Author plate elements EXPLICITLY (model.plate_elements) as a regular quad grid over four corners, instead of letting the solver mesh a PlateSurface. Creates the nodes, optionally supports the perimeter, and writes one 4-node PlateElement per cell. It gives the same results as the equivalent structured surface mesh.\n\nUSE IT when you need stable, known plate element ids: mesh-generated ids start at max(explicit id)+1 and are known only after a solve (results.plate_mesh), so an element-targeted pressure on a generated id is a silent no-op. Unity checks read these and a meshed PlateSurface alike.\n\nCOST: verbosity. An N x N grid emits (N+1)^2 nodes and N^2 elements inline, so keep total model nodes under 20,000 (much larger models run the engine out of memory). Load the grid with ONE add_load kind:"surface" whose polygon covers it, rather than N^2 individual pressures. Same theory guidance as add_plate_surface: PlateTheory "Auto" resolves to Mindlin, which shear-locks (-55% at 8x8 on a span/thickness 80 slab), so prefer "kirchhoff" at span/thickness >= 20.';
 
 export interface AddPlateGridElementsArgs {
   model: unknown;
@@ -1289,6 +1410,7 @@ export interface AddPlateGridElementsArgs {
   local_x_direction?: unknown;
   edge_support?: unknown;
   first_element_id?: unknown;
+  reinforcement?: unknown;
 }
 
 export function addPlateGridElements(
@@ -1335,6 +1457,8 @@ export function addPlateGridElements(
       `material_id ${materialId} is not in model.materials (defined: ${materials.join(", ")}). The solver fails with "Plate N references unknown material X".`,
     );
   }
+  const rebar = plateReinforcementBlock(args.reinforcement, thickness);
+  if (!rebar.ok) return fail(rebar.error);
 
   const nodeCount = (u + 1) * (v + 1);
   const existingNodes = nodesOf(model).length;
@@ -1421,6 +1545,7 @@ export function addPlateGridElements(
         plane_state: ps.value ?? "PlaneStress",
         local_x_direction: localX,
         offset: 0,
+        ...(rebar.reinforcement ? { reinforcement: rebar.reinforcement } : {}),
       });
       id++;
     }
@@ -1441,7 +1566,7 @@ export function addPlateGridElements(
       corner_node_ids: [grid[0]![0]!, grid[u]![0]!, grid[u]![v]!, grid[0]![v]!],
       load_it_with:
         'one add_load kind:"surface" whose polygon covers the grid (every plate element whose centroid is coplanar with and inside the polygon is loaded — verified bit-identical to per-element pressures), or add_load kind:"plate_pressure" with plate_element_id for a single cell.',
-      note: "These elements live in model.plate_elements, so unlike a meshed PlateSurface they ARE visible to plate unity checks and their ids are stable.",
+      note: "These elements live in model.plate_elements, so unlike those of a meshed PlateSurface their ids are known before the solve.",
     },
   };
 }
@@ -1451,7 +1576,7 @@ export function addPlateGridElements(
 // ═════════════════════════════════════════════════════════════════════════════
 
 export const SUMMARIZE_PLATE_RESULTS_TOOL_DOC =
-  "Reduce a solved FERS document to the plate numbers an engineer actually reads, and derive extreme-fibre stresses. READ-ONLY: it returns a summary, not a model.\n\nYou need this because plate results cannot be read back through the model. The mesh is generated on an internal working copy, so the returned document has model.plate_elements = [] and plate_surfaces[].generated_plate_element_ids = [], and the mesh node ids in displacement_nodes have no coordinates anywhere in model.nodes. The only georeferenced plate output is results.<case|combination>.plate_results, keyed by element id, carrying centroid {X,Y,Z}, centroid_displacement_global/local and the stress resultants.\n\nUNITS AND CONVENTION, from the engine's own denormalisation: nx, ny, nxy, qx, qy are membrane forces and transverse shears per unit width, in force/length (N/m); mx, my, mxy are moments per unit width, in force (N.m/m, numerically N). mx is the moment PRODUCING sigma_x (conjugate to curvature about local y), not \"the moment about x\" — on a rectangular slab spanning the short way with local_x along the long side, the large resultant is my. The sign of mx/my/mxy follows the element normal, which follows the boundary/connectivity ordering, so reversing it flips all three; von Mises and |principal| are immune. qx and qy are identically ZERO for Kirchhoff/DKT plates by construction, so non-zero transverse shear is itself proof the Mindlin element was used. results.<case>.summary.total_plate_forces is a COUNT of plate results, not a force.\n\nGive `thickness` and the tool derives the extreme-fibre stresses exactly as the engine's own plate unity check does: sigma_x = nx/t +/- 6mx/t^2, sigma_y = ny/t +/- 6my/t^2, tau_xy = nxy/t +/- 6mxy/t^2, evaluated at both fibres with the governing (larger von Mises) one reported, then vonMises = sqrt(sx^2 - sx.sy + sy^2 + 3txy^2) and the in-plane principals. Add `yield_stress` for a utilisation.";
+  "Reduce a solved FERS document to the plate numbers an engineer actually reads, and derive extreme-fibre stresses. READ-ONLY: it returns a summary, not a model.\n\nYou need this because plate results cannot be read back through the model. The mesh is generated on an internal working copy, so the returned document has model.plate_elements = [] and plate_surfaces[].generated_plate_element_ids = [], and the mesh node ids in displacement_nodes are not in model.nodes (results.plate_mesh has the mesh). This reads results.<case|combination>.plate_results, keyed by element id, carrying centroid {X,Y,Z}, centroid_displacement_global/local and the stress resultants.\n\nUNITS AND CONVENTION, from the engine's own denormalisation: nx, ny, nxy, qx, qy are membrane forces and transverse shears per unit width, in force/length (N/m); mx, my, mxy are moments per unit width, in force (N.m/m, numerically N). mx is the moment PRODUCING sigma_x (conjugate to curvature about local y), not \"the moment about x\" — on a rectangular slab spanning the short way with local_x along the long side, the large resultant is my. The sign of mx/my/mxy follows the element normal, which follows the boundary/connectivity ordering, so reversing it flips all three; von Mises and |principal| are immune. qx and qy are identically ZERO for Kirchhoff/DKT plates by construction, so non-zero transverse shear is itself proof the Mindlin element was used. results.<case>.summary.total_plate_forces is a COUNT of plate results, not a force.\n\nGive `thickness` and the tool derives the extreme-fibre stresses exactly as the engine's own plate unity check does: sigma_x = nx/t +/- 6mx/t^2, sigma_y = ny/t +/- 6my/t^2, tau_xy = nxy/t +/- 6mxy/t^2, evaluated at both fibres with the governing (larger von Mises) one reported, then vonMises = sqrt(sx^2 - sx.sy + sy^2 + 3txy^2) and the in-plane principals. Add `yield_stress` for a utilisation.";
 
 export interface SummarizePlateResultsArgs {
   results: unknown;

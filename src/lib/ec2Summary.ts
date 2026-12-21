@@ -3,7 +3,16 @@
 // from the solved document's unity-check results, with the reinforcement the
 // loads ask for.
 
-import { readCheckPair, type Ec5RuleWorking } from "./ec5Summary";
+import {
+  gqLoadsOf,
+  hasQ,
+  loadSum,
+  readCheckPair,
+  ulsLines,
+  type Ec5RuleWorking,
+  type GqLoads,
+} from "./ec5Summary";
+import { requiredLayers, type PlateLayerKey } from "./plateReinforcement";
 import { reinforcementSummary } from "./section/reinforcement";
 import type { RequiredReinforcement, SectionReinforcement } from "~/types";
 
@@ -15,6 +24,7 @@ export interface Ec2CheckContext {
   reinforcement: string | null;
   psi_2: number;
   uls_factor: number;
+  loads: GqLoads;
 }
 
 export interface Ec2Required {
@@ -48,6 +58,9 @@ export interface Ec2Summary {
   assumptions: {
     psi_2: number;
     uls_factor: number;
+    uls: string;
+    uls_permanent_only?: string;
+    sls: string;
     partial_factors: string;
     analysis: string;
     long_term: string;
@@ -121,6 +134,11 @@ export function summarizeEc2Result(
     assumptions: {
       psi_2: ctx.psi_2,
       uls_factor: ctx.uls_factor,
+      ...ulsLines(ctx.loads),
+      sls: `stresses under ${loadSum(ctx.loads, { g: 1, q: 1 })}; crack width and long-term deflection under the quasi-permanent ${loadSum(
+        ctx.loads,
+        { g: 1, q: ctx.psi_2, qSymbol: "ψ2" },
+      )}${hasQ(ctx.loads) ? `, ψ2 = ${ctx.psi_2}` : ""}`,
       partial_factors:
         "γ_c 1.5, γ_s 1.15, α_cc 1.0: the recommended values of EN 1992-1-1; f_yk 500 MPa",
       analysis: "elastic with E_cm on the uncracked concrete section",
@@ -164,12 +182,107 @@ export function ec2ContextOf(doc: unknown, span_m: number): Ec2CheckContext {
       reinforcementSummary(section?.reinforcement, mmOf(1)) || null,
     psi_2: d.analysis?.load_cases?.find((c) => c.id === 2)?.psi_2 ?? 1,
     uls_factor: uls ?? 1.35,
+    loads: gqLoadsOf(doc),
+  };
+}
+
+export interface ConcreteDigest {
+  /**
+   * The most steel any one result of the check asks for. mm² at a face of a
+   * member's section (y_negative is the −y face) or over the whole section;
+   * mm²/m for links and for a slab's layers (face, then bar direction).
+   */
+  required_reinforcement?: Record<string, number>;
+  /** EN 1992-1-1 §6.4 at each column or point support under a slab, worst first. */
+  punching?: {
+    node_id: number;
+    status: string | null;
+    utilization: number | null;
+    reason?: string;
+  }[];
+  punching_nodes_left_out?: number;
+}
+
+const PUNCHING_MAX_NODES = 30;
+
+const SECTION_KEY: Record<string, string> = {
+  YNegative: "y_negative_mm2",
+  YPositive: "y_positive_mm2",
+  ZNegative: "z_negative_mm2",
+  ZPositive: "z_positive_mm2",
+  Total: "total_mm2",
+};
+
+const METRES: Record<string, number> = {
+  m: 1,
+  cm: 0.01,
+  mm: 0.001,
+  ft: 0.3048,
+  in: 0.0254,
+};
+
+/**
+ * What an agent reads of a concrete check beside its verdict; {} for a check
+ * of another code. `lengthUnit` is the model's (`unit_settings.lengthUnit`).
+ */
+export function concreteDigest(
+  check: unknown,
+  lengthUnit: string | undefined,
+): ConcreteDigest {
+  const metresPerLength = METRES[lengthUnit ?? "m"] ?? 1;
+  const entities = ((check as { per_entity?: unknown })?.per_entity ?? []) as {
+    entity?: { node_id?: number };
+    status?: string;
+    utilization?: number;
+    trace?: unknown[];
+    message?: string | null;
+    required_reinforcement?: RequiredReinforcement | null;
+  }[];
+  if (!Array.isArray(entities)) return {};
+  const area = (metresPerLength * 1000) ** 2;
+  const perLength = area / metresPerLength;
+  const steel: Record<string, number> = {};
+  const keep = (key: string, v: unknown, factor: number) => {
+    if (typeof v !== "number" || !Number.isFinite(v)) return;
+    const shown = Math.round(v * factor);
+    if (shown > (steel[key] ?? -1)) steel[key] = shown;
+  };
+  const nodes: NonNullable<ConcreteDigest["punching"]> = [];
+  for (const e of entities) {
+    const r = e.required_reinforcement;
+    for (const s of r?.longitudinal ?? []) {
+      const key = SECTION_KEY[s.location];
+      if (key) keep(key, s.area, area);
+    }
+    keep("links_y_mm2_per_m", r?.links_y, perLength);
+    keep("links_z_mm2_per_m", r?.links_z, perLength);
+    for (const [key, v] of Object.entries(requiredLayers(r)))
+      keep(`${key}_mm2_per_m`, v, perLength);
+    const nodeId = e.entity?.node_id;
+    if (typeof nodeId !== "number") continue;
+    const decided = e.status !== "NotChecked";
+    nodes.push({
+      node_id: nodeId,
+      status: e.status ?? null,
+      utilization: decided ? r3(e.utilization) : null,
+      ...(!decided && e.message ? { reason: e.message } : {}),
+    });
+  }
+  nodes.sort((a, b) => (b.utilization ?? -1) - (a.utilization ?? -1));
+  return {
+    ...(Object.keys(steel).length ? { required_reinforcement: steel } : {}),
+    ...(nodes.length ? { punching: nodes.slice(0, PUNCHING_MAX_NODES) } : {}),
+    ...(nodes.length > PUNCHING_MAX_NODES
+      ? { punching_nodes_left_out: nodes.length - PUNCHING_MAX_NODES }
+      : {}),
   };
 }
 
 /**
  * "−y 861 mm², links 263 mm²/m": a result's required steel for a table cell.
- * `metresPerLength` is the model's length unit; `us` writes in² and in²/ft.
+ * A plate reads "−z 646 / 585 · +z 323 / — mm²/m": per face the layer along
+ * x, then the one along y. `metresPerLength` is the model's length unit; `us`
+ * writes in² and in²/ft.
  */
 export function requiredSteelText(
   r: RequiredReinforcement | null | undefined,
@@ -203,5 +316,17 @@ export function requiredSteelText(
     parts.push(`links y ${links(r.links_y)} ${l}`);
   if (typeof r.links_z === "number")
     parts.push(`links z ${links(r.links_z)} ${l}`);
+  const layers = requiredLayers(r);
+  const layer = (key: PlateLayerKey) =>
+    layers[key] == null ? "—" : links(layers[key]);
+  const faces = (
+    [
+      ["−z", "z_negative_x", "z_negative_y"],
+      ["+z", "z_positive_x", "z_positive_y"],
+    ] as const
+  )
+    .filter(([, x, y]) => layers[x] != null || layers[y] != null)
+    .map(([face, x, y]) => `${face} ${layer(x)} / ${layer(y)}`);
+  if (faces.length > 0) parts.push(`${faces.join(" · ")} ${l}`);
   return parts.join(", ");
 }

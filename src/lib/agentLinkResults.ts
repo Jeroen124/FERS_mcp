@@ -10,8 +10,10 @@
 
 import { summarizeEc3Result, type Ec3Summary } from "~/lib/ec3Summary";
 import {
+  concreteDigest,
   ec2ContextOf,
   summarizeEc2Result,
+  type ConcreteDigest,
   type Ec2Summary,
 } from "~/lib/ec2Summary";
 import {
@@ -33,7 +35,7 @@ import {
   type VerdictContext,
 } from "~/lib/resultVerdict";
 
-export interface LinkCheckSummary {
+export interface LinkCheckSummary extends ConcreteDigest {
   check_id: string | null;
   name: string | null;
   status: string | null;
@@ -91,6 +93,7 @@ function summarizeChecks(
   combinationNames: Record<string, string>,
   usable: boolean,
   context: VerdictContext,
+  lengthUnit: string | undefined,
 ): LinkCheckSummary[] {
   if (!Array.isArray(unity)) return [];
   return unity
@@ -127,6 +130,7 @@ function summarizeChecks(
               },
             }
           : {}),
+        ...concreteDigest(raw, lengthUnit),
       };
     });
 }
@@ -163,6 +167,7 @@ export function summarizeAgentLinkResults(
       opts.combinationNames ?? {},
       verdict.usable,
       opts,
+      opts.units?.length,
     ),
   };
   return fitToSize(summary);

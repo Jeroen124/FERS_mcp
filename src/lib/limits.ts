@@ -91,6 +91,18 @@ export const FREE_CLOUD_STORAGE = false;
 export const MEMBER_LIMIT_ERROR_SUBSTRING = "exceeds allowed maximum";
 
 /**
+ * The member count and the maximum the engine applied, from its limit error:
+ * "Number of members (13960) exceeds allowed maximum of 10000". The maximum is
+ * the tier the token actually granted, which a page cannot know beforehand.
+ */
+export function memberLimitOfError(
+  message: string,
+): { members: number; max: number } | null {
+  const m = /members \((\d+)\) exceeds allowed maximum of (\d+)/.exec(message);
+  return m ? { members: Number(m[1]), max: Number(m[2]) } : null;
+}
+
+/**
  * Maximum size (in bytes) of a saved model JSON payload — checked on the inputs
  * only, since results are stripped before saving. Guards against CPU/memory DoS
  * from oversized input. 20 MB comfortably covers a PRO_MEMBER_LIMIT

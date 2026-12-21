@@ -16,6 +16,9 @@
 //      "the maxima and where they occur", not 8,000 sample points.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import type { BucklingRef } from "./bucklingReferences";
+import { bucklingRunLabel, type NamedLoads } from "./bucklingRuns";
+import { concreteDigest } from "./ec2Summary";
 import { planResults } from "./resultPlan";
 import {
   isQuickChecksCarrier,
@@ -1015,19 +1018,31 @@ export function digestSolveResult(
             status: gov?.status ?? check.status ?? null,
             utilization: gov?.utilization ?? null,
             governing_entity: gov?.entity ?? null,
+            ...concreteDigest(c, unitSettings?.lengthUnit),
           };
         })
     : [];
 
   const modal = results.modal as Record<string, unknown> | undefined;
-  const buckling = results.buckling as Record<string, unknown> | undefined;
   const bucklingRuns = asEntries(results.buckling_runs).map(([, run]) => ({
     reference: run.reference ?? null,
+    // The reference is an id; agents matched ids to combinations by guessing
+    // their creation order (eval 2026-12-21, M02).
+    name: bucklingRunLabel(
+      (run.reference ?? null) as BucklingRef | null,
+      loadNamesOf(result),
+    ),
     ...(run.error ? { error: run.error } : {}),
     ...(run.results
       ? summarizeBuckling(run.results as Record<string, unknown>)
       : {}),
   }));
+  // With several runs the engine's `buckling` is a copy of the first, which
+  // read as the only one.
+  const buckling =
+    bucklingRuns.length > 1
+      ? undefined
+      : (results.buckling as Record<string, unknown> | undefined);
   const loadCaseFailures = results.load_case_failures;
   const assumptions = solveAssumptions(result);
   const caseDigests = digestMap(cases, sets ? true : combos.length === 0);
@@ -1154,6 +1169,16 @@ function summarizeModal(modal: Record<string, unknown>) {
     effective_mass: m.effective_mass,
   }));
   return modes.length ? { modes } : modal;
+}
+
+function loadNamesOf(result: Record<string, unknown>): NamedLoads {
+  const analysis = (result.analysis ?? {}) as Record<string, unknown>;
+  const named = (list: unknown) =>
+    (Array.isArray(list) ? list : []) as { id: number; name?: string | null }[];
+  return {
+    loadCases: named(analysis.load_cases),
+    combinations: named(analysis.load_combinations),
+  };
 }
 
 function summarizeBuckling(buckling: Record<string, unknown>) {

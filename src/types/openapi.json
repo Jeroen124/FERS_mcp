@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.148"
+    "version": "0.2.149"
   },
   "paths": {},
   "components": {
@@ -1138,7 +1138,7 @@
       },
       "Ec2ConcreteSpec": {
         "type": "object",
-        "description": "Built-in EN 1992-1-1:2004 + A1:2014 check of reinforced concrete members\nwith a solid rectangular section and the bars of `Section.reinforcement`:\n§6.1 bending with axial force, §6.2 shear, §5.8 slender columns and the §9\nreinforcement limits under ULS (and ALS) combinations; §7.2 stresses, §7.3.4\ncrack width and §7.4.3 deflection under SLS ones. Every result states the\nreinforcement it found necessary; a section without bars reads NotChecked\nwith it, or fails where none within the limits of §9 is enough. Values the\nNational Annex chooses default to the recommended ones.",
+        "description": "Built-in EN 1992-1-1:2004 + A1:2014 check of reinforced concrete members\nwith a solid rectangular section and the bars of `Section.reinforcement`:\n§6.1 bending with axial force, §6.2 shear, §5.8 slender columns and the §9\nreinforcement limits under ULS (and ALS) combinations; §7.2 stresses, §7.3.4\ncrack width and §7.4.3 deflection under SLS ones. Every result states the\nreinforcement it found necessary; a section without bars reads NotChecked\nwith it, or fails where none within the limits of §9 is enough. Values the\nNational Annex chooses default to the recommended ones.\n\nOn plates it checks slabs with the layers of `reinforcement`: per element\n§6.1 on the four design moments of Wood and Armer, §6.2.2 shear without\nlinks and the §9.3.1 limits, and under SLS §7.2 and §7.3.4; per column or\npoint support under the slab §6.4 punching without shear reinforcement. A\nslab's deflection is not checked: the analysis gives the elastic one.",
         "properties": {
           "age_at_loading": {
             "type": "number",
@@ -1239,6 +1239,24 @@
                 "description": "Omitted: a column in a combination whose compression exceeds\n0.1·A_c·f_cd, else a beam."
               }
             ]
+          },
+          "punching_beta": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "β on the punching load (§6.4.3(3)), for the moment a column takes from\nthe slab. Omitted: 1.15 inside the slab, 1.4 at an edge, 1.5 at a\ncorner (Figure 6.21N).",
+            "minimum": 1
+          },
+          "punching_support_width": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Side of the square area a point support carries a slab on, in the\nmodel's length unit: a support has no size of its own, where a column\nhas its section's. Also read for a column whose section is not a solid\nrectangle. Omitted: the punching at either reads NotChecked.",
+            "exclusiveMinimum": 0
           },
           "relative_humidity": {
             "type": "number",
@@ -1762,6 +1780,28 @@
                 "type": "string",
                 "enum": [
                   "PlateSurface"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "A column or point support under a slab (punching, EN 1992-1-1 §6.4).",
+            "required": [
+              "node_id",
+              "type"
+            ],
+            "properties": {
+              "node_id": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "Node"
                 ]
               }
             },
@@ -4467,6 +4507,35 @@
           "PlaneStrain"
         ]
       },
+      "PlateBarLayer": {
+        "type": "object",
+        "description": "One layer of reinforcing bars in a plate: one diameter at one spacing.",
+        "required": [
+          "diameter",
+          "spacing",
+          "axis_distance"
+        ],
+        "properties": {
+          "axis_distance": {
+            "type": "number",
+            "format": "double",
+            "description": "From the layer's own face of the plate to the centre of its bars, in\nthe model's length unit. The two layers of one face cross, so each has\nits own.",
+            "exclusiveMinimum": 0
+          },
+          "diameter": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "spacing": {
+            "type": "number",
+            "format": "double",
+            "description": "Centre to centre, in the model's length unit.",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "PlateBehavior": {
         "type": "string",
         "description": "Structural behavior of a plate.\n\n- `Shell` (default): in-plane (membrane) + out-of-plane (bending) behavior.\n- `Membrane`: in-plane only; useful for panels, diaphragms, or fabric-like\n  surfaces. Bending stiffness and bending resultants are suppressed.",
@@ -4532,6 +4601,17 @@
             "$ref": "#/components/schemas/PlaneState",
             "description": "In-plane constitutive assumption (plane stress/strain)."
           },
+          "reinforcement": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlateReinforcement",
+                "description": "Of an element given directly. One meshed from a surface is checked\nwith the surface's."
+              }
+            ]
+          },
           "source_surface_id": {
             "type": [
               "integer",
@@ -4570,6 +4650,16 @@
           "Auto",
           "Triangle",
           "Quad"
+        ]
+      },
+      "PlateLayer": {
+        "type": "string",
+        "description": "A layer of bars in a plate, as the fields of [`PlateReinforcement`] name\nthem.",
+        "enum": [
+          "ZNegativeX",
+          "ZNegativeY",
+          "ZPositiveX",
+          "ZPositiveY"
         ]
       },
       "PlateMesh": {
@@ -4774,6 +4864,73 @@
         ],
         "description": "The target of a [`PlatePressure`]. A tagged union so exactly one target kind\nis set (replaces the previous pair of nullable ids)."
       },
+      "PlateReinforcement": {
+        "type": "object",
+        "description": "The reinforcement of a concrete plate, which the EN 1992-1-1 check reads.\nThe analysis does not: it runs on the plain plate. A layer is named by the\nface it lies at and the local axis its bars run along; the −z face is the\nunderside of a slab whose normal points up.",
+        "properties": {
+          "f_yk": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Characteristic yield strength f_yk, in the model's stress unit.\nOmitted: 500 MPa (B500).",
+            "exclusiveMinimum": 0
+          },
+          "one_way_span": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlateSpan",
+                "description": "The local axis a slab that spans one way spans along. The bars along\nthe other axis are then its secondary reinforcement (EN 1992-1-1\n§9.3.1.1(2)): a fifth of the principal bars at least, and the wider\nspacing. Omitted: the bars of both directions are principal ones."
+              }
+            ]
+          },
+          "z_negative_x": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlateBarLayer"
+              }
+            ]
+          },
+          "z_negative_y": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlateBarLayer"
+              }
+            ]
+          },
+          "z_positive_x": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlateBarLayer"
+              }
+            ]
+          },
+          "z_positive_y": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlateBarLayer"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "PlateResult": {
         "type": "object",
         "description": "Per-plate-element result (stress resultants). `centroid` and its\ndisplacements are the node plane's, the resultants the mid-surface's.",
@@ -4862,6 +5019,14 @@
             "format": "double"
           }
         }
+      },
+      "PlateSpan": {
+        "type": "string",
+        "description": "The local axis of a plate that a one-way slab spans along.",
+        "enum": [
+          "AlongX",
+          "AlongY"
+        ]
       },
       "PlateStiffnessModifiers": {
         "type": "object",
@@ -4992,6 +5157,16 @@
             "default": "PlaneStress",
             "$ref": "#/components/schemas/PlaneState",
             "description": "In-plane constitutive assumption (plane stress/strain)."
+          },
+          "reinforcement": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlateReinforcement"
+              }
+            ]
           },
           "stiffness_modifiers": {
             "oneOf": [
@@ -5417,10 +5592,35 @@
         ],
         "description": "The axes a release names: what its `_x`, `_y` and `_z` mean."
       },
+      "RequiredLayer": {
+        "type": "object",
+        "required": [
+          "layer",
+          "area_per_width"
+        ],
+        "properties": {
+          "area_per_width": {
+            "type": "number",
+            "format": "double",
+            "description": "Steel area per unit width, in the model's length unit (an area per\nlength)."
+          },
+          "layer": {
+            "$ref": "#/components/schemas/PlateLayer"
+          }
+        }
+      },
       "RequiredReinforcement": {
         "type": "object",
         "description": "The reinforcement an EN 1992-1-1 check found necessary: per location and\nper link direction the largest any checked combination, and any member of a\nset, asks for. The trace rows are the governing combination's alone.",
         "properties": {
+          "layers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequiredLayer"
+            },
+            "description": "Of a plate element, where `longitudinal` is a member's.",
+            "default": []
+          },
           "links_y": {
             "type": [
               "number",

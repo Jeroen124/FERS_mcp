@@ -26,9 +26,11 @@ import {
   buildCheckBeam,
   buildCheckConcreteBeam,
   buildCheckTimberBeam,
+  buildPlateOnlyModel,
   CHECK_CONCRETE_COVER_MM,
   isConcretePreset,
   isTimberPreset,
+  materialRows,
   parseBars,
   parseLinks,
   resolveFrameMaterialArg,
@@ -224,7 +226,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.148.0";
+export const SERVER_VERSION = "2.149.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -309,6 +311,13 @@ const materialField = (fallback: string, more = "") =>
     .optional()
     .describe(
       `${fallback} (default) or a list_materials preset; or your own values as JSON {"preset":"concrete_C30","e_mod_GPa":30}: e_mod_GPa, g_mod_GPa or poisson_ratio, density (kg/m3), yield_stress_MPa, the preset filling the rest.${more}`,
+    );
+
+const plateStartMaterialField = () =>
+  jsonString()
+    .optional()
+    .describe(
+      'With no model: start a plates-only model of this list_materials preset, or {"preset":"concrete_C30","poisson_ratio":0.2}.',
     );
 
 const returnModelField = () =>
@@ -2323,6 +2332,61 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     return key ? oneAtATime(key, run) : run();
   };
 
+  /**
+   * The plate tools given no model start a plates-only one from `material`.
+   * Until 2026-12-21 a slab had to begin from create_beam, whose beam and load
+   * stayed in the model and in its reaction sum.
+   */
+  const plateMutation = async (
+    tool: string,
+    args: Record<string, unknown>,
+    mutate: (modelJson: string) => MutationResult,
+  ) => {
+    const input = handleInBuilderAnswer(args);
+    const hasModel = input.model != null || input.model_ref != null;
+    const hasMaterial = args.material != null && args.material !== "";
+    if (hasModel) {
+      if (hasMaterial) {
+        return mkError(
+          "material starts a new plates-only model, so it goes with no model or model_ref. On an existing model, name one of its materials with material_id.",
+        );
+      }
+      return runMutation(input, mutate);
+    }
+    if (!hasMaterial) {
+      return mkError(
+        `Pass model_ref (or model) to add the plate to a model, or material (e.g. "concrete_C30", or {"preset":"concrete_C30","e_mod_GPa":30,"poisson_ratio":0.2}) to start a plates-only model.`,
+      );
+    }
+    const matRes = resolveMaterialArg(args.material, "concrete_C30");
+    if (!matRes.ok) return mkError(matRes.error, matRes.misses);
+    const start = buildPlateOnlyModel(matRes.value ?? "concrete_C30");
+    const { ref } = await deps.drafts.stash(
+      userId,
+      JSON.stringify(start),
+      `(${tool})`,
+    );
+    const { material: _material, ...rest } = input;
+    return runMutation({ ...rest, model_ref: ref }, (json) => {
+      const res = mutate(json);
+      if (!res.ok) return res;
+      return {
+        ...res,
+        info: {
+          ...(res.info ?? {}),
+          new_model: {
+            materials: materialRows(start.model.materials),
+            load_case: { id: 1, name: "Load" },
+            load_combinations: start.analysis.load_combinations.map((c) => ({
+              id: c.id,
+              name: c.name,
+            })),
+          },
+        },
+      };
+    });
+  };
+
   defineTool(
     "stash_model",
     "Park a model and get back a short handle (model_ref). Every authoring tool, and solve_model, accepts `model_ref` instead of `model` — so a multi-step build stops shipping the whole document through your context on every call, which on a real model is thousands of tokens per step. Tools called with a handle return the same handle, so the chain stays cheap. Handles are private to you and expire after 24 hours; they are NOT saved models and never appear in list_models (use save_model for that). Free.",
@@ -3238,9 +3302,15 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       ),
       name: z.string().optional().describe("Label for the surface."),
       classification: z.string().optional().describe("Free-text group name."),
+      reinforcement: jsonString()
+        .optional()
+        .describe(
+          'Bars of a concrete slab. JSON, mm: {"cover_mm":30,"z_negative_x":"ø12-150","z_negative_y":"ø10-200"}: diameter-spacing per face and local axis; -z: underside of a ring counter-clockwise from above. Optional: outer "x"|"y" (nearest face), f_yk_MPa, one_way_span "x"|"y" (bars across it: secondary).',
+        ),
+      material: plateStartMaterialField(),
     },
     async (args: Record<string, unknown>) =>
-      runMutation(args, (model) =>
+      plateMutation("add_plate_surface", args, (model) =>
         addPlateSurface({ ...args, model } as unknown as AddPlateSurfaceArgs),
       ),
   );
@@ -3302,12 +3372,14 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .string()
         .optional()
         .describe("none | pinned | fixed on the perimeter."),
-      first_element_id: looseNumber().describe(
-        "Starting id for the generated elements.",
-      ),
+      first_element_id: looseNumber().describe("First id of the new elements."),
+      reinforcement: jsonString()
+        .optional()
+        .describe("As on add_plate_surface."),
+      material: plateStartMaterialField(),
     },
     async (args: Record<string, unknown>) =>
-      runMutation(args, (model) =>
+      plateMutation("add_plate_grid_elements", args, (model) =>
         addPlateGridElements({
           ...args,
           model,

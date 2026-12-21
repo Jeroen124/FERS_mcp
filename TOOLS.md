@@ -1,6 +1,6 @@
 # Tools and prompts
 
-What fers-mcp 2.148.0 offers an MCP client: 38 tools and 6 prompts,
+What fers-mcp 2.149.0 offers an MCP client: 38 tools and 6 prompts,
 listed from the server itself at each release. Each line is the first sentence of the description the
 client receives; the full descriptions say what each tool takes and returns.
 
@@ -27,9 +27,9 @@ client receives; the full descriptions say what each tool takes and returns.
 | `set_member` | Set structural behaviour on one or more existing members: element type, end releases (hinges), rigid end offsets, cross-section rotation/mirroring and cable parameters. |
 | `set_scissor_hinge` | Let a continuous beam turn or slide on the members it crosses (a scissor hinge, engine 0.2.68), with no link member or extra node: a rail resting on beams, a bracing pair crossing at a bolt. |
 | `set_member_design` | Set the design (code-check) data that lives on a MemberSet — buckling restraints, buckling lengths, LTB length, effective-length factors — plus the per-member chi override. |
-| `add_plate_surface` | Add a meshed plate/shell surface (slab, wall, deck, panel) to a FERS model. |
+| `add_plate_surface` | Add a meshed plate/shell surface (slab, wall, deck, panel) to a FERS model, or with `material` and no model start a plates-only one (no beam needed). |
 | `add_plate_opening` | Cut a hole (stairwell, duct, riser) in an existing PlateSurface: creates the hole's boundary nodes and appends a PlateOpening to that surface's `openings`. |
-| `add_plate_grid_elements` | Author plate elements EXPLICITLY (model.plate_elements) as a regular quad grid over four corner points, instead of letting the solver mesh a PlateSurface. |
+| `add_plate_grid_elements` | Author plate elements EXPLICITLY (model.plate_elements) as a regular quad grid over four corners, instead of letting the solver mesh a PlateSurface. |
 | `summarize_plate_results` | Reduce a solved FERS document to the plate numbers an engineer actually reads, and derive extreme-fibre stresses. |
 | `render_report` | Render the human-readable HTML hand-calc report from an ALREADY-SOLVED document (the full JSON you got back from solve_model or run_unity_checks, including its `results`). |
 | `list_sections` | List the named steel sections FERS knows: European (IPE, HEA, HEB, HEM, UPE, RHS, SHS, CHS, L), UK (UB, UC, PFC) and US (W, HP, HSS, Pipe). |

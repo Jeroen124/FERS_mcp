@@ -114,7 +114,7 @@ export function getUnityCheckSchema() {
   if (!cachedSchema) {
     cachedSchema = {
       root: ROOT,
-      note: 'Author a UnityCheckDefinition against schemas.UnityCheckDefinition (and its referenced schemas), then pass it to add_unity_check. spec is an externally-tagged union: {"Generic": {...}}, {"Ec3Steel": {...}} (EN 1993-1-1), {"Ec5Timber": {...}} (EN 1995-1-1, timber rectangles) or {"Ec2Concrete": {...}} (EN 1992-1-1, concrete rectangles with Section.reinforcement). applies_to is internally tagged, e.g. {"type":"AllMembers"}.',
+      note: 'Author a UnityCheckDefinition against schemas.UnityCheckDefinition (and its referenced schemas), then pass it to add_unity_check. spec is an externally-tagged union: {"Generic": {...}}, {"Ec3Steel": {...}} (EN 1993-1-1), {"Ec5Timber": {...}} (EN 1995-1-1, timber rectangles) or {"Ec2Concrete": {...}} (EN 1992-1-1: concrete rectangles with Section.reinforcement, and with applies_to {"type":"AllPlates"} slabs with the plate\'s reinforcement, punching at each column and point support included; one check per limit state, ULS and SLS). applies_to is internally tagged, e.g. {"type":"AllMembers"}.',
       schemas: schemaClosure(ROOT),
       example: UNITY_CHECK_EXAMPLE,
     };

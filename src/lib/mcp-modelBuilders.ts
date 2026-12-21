@@ -966,6 +966,47 @@ export function buildBeam(
   };
 }
 
+/**
+ * What add_plate_surface / add_plate_grid_elements start from when given no
+ * model: one material, an empty load case 1 and the builders' two combinations.
+ * Before it, a slab began from create_beam, and the throwaway beam's own load
+ * went into the reaction sum (eval 2026-12-21, P01: 290 kN against 280).
+ */
+export function buildPlateOnlyModel(mat: MaterialChoice) {
+  return {
+    schema_version: 1,
+    settings: settings("Plates"),
+    model: {
+      nodes: [],
+      members: [],
+      member_sets: [],
+      materials: [material(1, mat)],
+      sections: [],
+      nodal_supports: [],
+      ...modelExtras(),
+    },
+    analysis: {
+      options: analysisOptions("LINEAR"),
+      load_cases: [
+        {
+          id: 1,
+          name: "Load",
+          nodal_loads: [],
+          nodal_moments: [],
+          distributed_loads: [],
+          surface_loads: [],
+          member_point_loads: [],
+          member_point_moments: [],
+          plate_pressures: [],
+        },
+      ],
+      load_combinations: defaultCombinations([1]),
+      imperfection_cases: [],
+      unity_checks: [],
+    },
+  };
+}
+
 // ── create_frame (2-D rectangular portal frame) ──────────────────────────────
 
 export interface FrameParams {

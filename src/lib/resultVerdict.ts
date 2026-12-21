@@ -106,6 +106,13 @@ const rec = (x: unknown): Rec =>
   x && typeof x === "object" && !Array.isArray(x) ? (x as Rec) : {};
 const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+const ENTITY_NOUN: Record<string, string> = {
+  member_id: "member",
+  memberset_id: "member set",
+  plate_element_id: "plate element",
+  plate_surface_id: "plate surface",
+  node_id: "node",
+};
 // The engine reads enum values in any case and with or without separators.
 const flat = (x: unknown) =>
   String(x ?? "")
@@ -253,8 +260,17 @@ function checkReason(
     );
   }
   if (membersLeftOut && skipped.length) {
+    const kinds = new Set(
+      skipped.map((e) =>
+        Object.keys(ENTITY_NOUN).find((key) => key in rec(e.entity)),
+      ),
+    );
+    const noun =
+      kinds.size === 1
+        ? (ENTITY_NOUN[[...kinds][0] ?? ""] ?? "member")
+        : "part";
     return undecided(
-      `did not check ${count(skipped.length, "member")}${why ? `: ${why}` : ""}`,
+      `did not check ${count(skipped.length, noun)}${why ? `: ${why}` : ""}`,
     );
   }
   if (!evaluated) {
