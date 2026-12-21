@@ -13,6 +13,7 @@ import { miss, MissError, type Miss } from "./mcp-core/miss";
 import { resolveMaterialValue } from "./beamParamAliases";
 import { reinforcementOfLayout } from "./section/reinforcement";
 import { getSteelSection, type SteelSectionGeometry } from "./steelSections";
+import { libraryProfile } from "./section/profile";
 import type {
   LoadDuration,
   MaterialFamily,
@@ -25,6 +26,12 @@ export type MaterialPreset =
   | "steel_S275"
   | "steel_S355"
   | "steel_S460"
+  | "steel_A992"
+  | "steel_A572_50"
+  | "steel_A36"
+  | "steel_A500C_rect"
+  | "steel_A500C_round"
+  | "steel_A53B"
   | "aluminium_6061"
   | "concrete_C20"
   | "concrete_C25"
@@ -44,6 +51,8 @@ interface MaterialProps {
   g_mod: number;
   density: number;
   yield_stress: number;
+  /** F_u, which the AISC 360 check's tension rupture reads. */
+  ultimate_stress?: number;
   family: MaterialFamily;
   /** EN 338 / EN 14080 class: the strengths the EN 1995 check reads. */
   timber?: { strength_class: string };
@@ -82,6 +91,62 @@ const MATERIALS: Record<MaterialPreset, MaterialProps> = {
     g_mod: 81e9,
     density: 7850,
     yield_stress: 460e6,
+    family: "Steel",
+  },
+  // ASTM grades as AISC 360 takes them: E = 29,000 ksi, G = 11,200 ksi,
+  // 490 lb/ft³, in SI like every preset.
+  steel_A992: {
+    name: "Steel A992",
+    e_mod: 1.99948e11,
+    g_mod: 7.722128e10,
+    density: 7849.05,
+    yield_stress: 3.447379e8,
+    ultimate_stress: 4.481592e8,
+    family: "Steel",
+  },
+  steel_A572_50: {
+    name: "Steel A572 Gr 50",
+    e_mod: 1.99948e11,
+    g_mod: 7.722128e10,
+    density: 7849.05,
+    yield_stress: 3.447379e8,
+    ultimate_stress: 4.481592e8,
+    family: "Steel",
+  },
+  steel_A36: {
+    name: "Steel A36",
+    e_mod: 1.99948e11,
+    g_mod: 7.722128e10,
+    density: 7849.05,
+    yield_stress: 2.482113e8,
+    ultimate_stress: 3.998959e8,
+    family: "Steel",
+  },
+  steel_A500C_rect: {
+    name: "Steel A500 Gr C (rect HSS)",
+    e_mod: 1.99948e11,
+    g_mod: 7.722128e10,
+    density: 7849.05,
+    yield_stress: 3.447379e8,
+    ultimate_stress: 4.27475e8,
+    family: "Steel",
+  },
+  steel_A500C_round: {
+    name: "Steel A500 Gr C (round HSS)",
+    e_mod: 1.99948e11,
+    g_mod: 7.722128e10,
+    density: 7849.05,
+    yield_stress: 3.171588e8,
+    ultimate_stress: 4.27475e8,
+    family: "Steel",
+  },
+  steel_A53B: {
+    name: "Steel A53 Gr B",
+    e_mod: 1.99948e11,
+    g_mod: 7.722128e10,
+    density: 7849.05,
+    yield_stress: 2.413165e8,
+    ultimate_stress: 4.136854e8,
     family: "Steel",
   },
   aluminium_6061: {
@@ -474,6 +539,10 @@ export function namedSection(
   name: string,
   geom: SteelSectionGeometry,
 ) {
+  const profile = libraryProfile(
+    name,
+    geom as Parameters<typeof libraryProfile>[1],
+  );
   return {
     id,
     name,
@@ -501,6 +570,8 @@ export function namedSection(
     principal_axis_angle: geom.principal_axis_angle ?? null,
     // Buckling curves: without them the solver takes b for every axis.
     ...(geom.ec3 ? { ec3: geom.ec3 } : {}),
+    // Plate thicknesses: the AISC 360 check classifies the section from them.
+    ...(profile ? { profile } : {}),
   };
 }
 
@@ -1518,6 +1589,98 @@ export function buildCheckBeam(
       unity_checks: [ec3MemberCheck(ltb, p.c1, height)],
     },
   };
+}
+
+// ── check_beam to AISC 360 ──────────────────────────────────────────────────
+
+/**
+ * The steel code a check_beam call asks for: `code` when given, else AISC
+ * 360-22 for an ASTM grade and EN 1993-1-1 for the rest.
+ */
+export function steelCheckCode(
+  code: unknown,
+  designMethod: unknown,
+  material: string | undefined,
+):
+  | { ok: true; aisc: boolean; method: "LRFD" | "ASD" }
+  | { ok: false; field: "code" | "design_method"; error: string } {
+  const codeText = String(code ?? "")
+    .replace(/[\s-]/g, "")
+    .toUpperCase();
+  const parts = /^(EC3|EN19931(?:1)?|AISC(?:360(?:22)?)?(LRFD|ASD)?)$/.exec(
+    codeText,
+  );
+  if (codeText && !parts) {
+    return {
+      ok: false,
+      field: "code",
+      error: `code "${String(code)}": give 'EC3', 'AISC 360-22' or 'AISC 360-22 ASD'.`,
+    };
+  }
+  // "AISC 360-22 ASD" carries its method; design_method is REST's own field.
+  const method = String(parts?.[2] ?? designMethod ?? "LRFD").toUpperCase();
+  if (method !== "LRFD" && method !== "ASD") {
+    return {
+      ok: false,
+      field: "design_method",
+      error: `design_method "${String(designMethod)}": give 'LRFD' or 'ASD'.`,
+    };
+  }
+  const astm = material != null && /^steel_A\d/.test(material);
+  return {
+    ok: true,
+    aisc: codeText ? codeText.startsWith("AISC") : astm,
+    method,
+  };
+}
+
+/**
+ * A check_beam model turned to AISC 360-22: one ASCE 7 combination (LRFD 1.6 or
+ * ASD 1.0 on the load given, unless a factor is given) and the AISC check, with
+ * the frame braced since one span on its supports does not sway.
+ */
+export function asAiscCheckBeam(
+  model: Record<string, unknown>,
+  opts: {
+    method: "LRFD" | "ASD";
+    ulsFactor?: number;
+    restrained: boolean;
+    cb?: number;
+  },
+): Record<string, unknown> {
+  const analysis = model.analysis as Record<string, unknown>;
+  const asd = opts.method === "ASD";
+  analysis.load_combinations = [
+    {
+      id: 1,
+      name: asd ? "ASD" : "LRFD",
+      load_case_factors: [
+        { load_case_id: 1, factor: opts.ulsFactor ?? (asd ? 1.0 : 1.6) },
+      ],
+      situation: asd ? "ASCE 7-22 §2.4" : "ASCE 7-22 §2.3",
+      check: "ULS",
+      limit_state: "ULS",
+      ...(asd ? { design_basis: "AllowableStress" } : {}),
+    },
+  ];
+  analysis.unity_checks = [
+    {
+      id: "aisc360",
+      name: `AISC 360-22 member check (${opts.method})`,
+      applies_to: { type: "AllMembers" },
+      spec: {
+        Aisc360Steel: {
+          design_method: asd ? "Asd" : "Lrfd",
+          stability_method: "DirectAnalysis",
+          braced_frame: true,
+          include_buckling: true,
+          include_ltb: !opts.restrained,
+          ...(opts.cb != null ? { cb: opts.cb } : {}),
+        },
+      },
+    },
+  ];
+  return model;
 }
 
 // ── check_beam for timber ────────────────────────────────────────────────────

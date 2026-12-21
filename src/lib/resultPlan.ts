@@ -162,6 +162,13 @@ interface DetailSource {
  */
 export type CombinationStart = "cold" | "load-cases";
 
+/** What {@link detailModel} was given for one solve of {@link loadResultSet}. */
+export interface DetailSolve {
+  ref: ResultSetRef;
+  name: string | null | undefined;
+  start: CombinationStart;
+}
+
 /**
  * The model that solves one result set of `model` alone, with every block, or
  * null when the model does not say which set that is.
@@ -350,12 +357,18 @@ export function detailSetsToKeep(members: number): number {
  * that is not the whole solve's answer it is solved again from its own load
  * cases, which is; a model whose answer can depend on the start goes there at
  * once.
+ *
+ * `solve` also hears which set it solves: a share link asks its server for a
+ * token bound to those bytes, which the server builds the same way.
  */
 export async function loadResultSet<T extends DetailSource>(
   model: T,
   ref: ResultSetRef,
   lean: Results,
-  solve: (json: string) => Promise<{
+  solve: (
+    json: string,
+    set: DetailSolve,
+  ) => Promise<{
     loadcases: { [key: string]: Results };
     loadcombinations: { [key: string]: Results };
   } | null>,
@@ -376,7 +389,11 @@ export async function loadResultSet<T extends DetailSource>(
     }
     // The whole model again for every set: 17 ms at 8,546 members, of which
     // writing the unchanged part once would save 10.
-    const bundle = await solve(JSON.stringify(alone));
+    const bundle = await solve(JSON.stringify(alone), {
+      ref,
+      name: lean.name,
+      start,
+    });
     const sets =
       (ref.type === "loadcase"
         ? bundle?.loadcases

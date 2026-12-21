@@ -1,6 +1,6 @@
 # Tools and prompts
 
-What fers-mcp 2.149.0 offers an MCP client: 38 tools and 6 prompts,
+What fers-mcp 2.150.0 offers an MCP client: 38 tools and 6 prompts,
 listed from the server itself at each release. Each line is the first sentence of the description the
 client receives; the full descriptions say what each tool takes and returns.
 
@@ -17,7 +17,7 @@ client receives; the full descriptions say what each tool takes and returns.
 | `add_load_case` | Add an empty load case — a named bucket of UNFACTORED loads of one origin (dead, snow, wind, imposed). |
 | `add_load` | Add ONE load of any kind to an existing load case. |
 | `add_load_combination` | Add ONE factored load combination — a weighted sum of load cases at a given limit state. |
-| `generate_load_combinations_ec0` | Generate a complete EN 1990 (Eurocode 0) combination set from the model's load cases in one call, instead of adding them one at a time. |
+| `generate_load_combinations_ec0` | The whole combination set from the load cases; each case's action from `actions`, as saved, or by its name. |
 | `add_imperfection_case` | Add a geometric imperfection — a global sway (out-of-plumb lean, EN 1993-1-1 §5.3.2) and/or a member bow — bound to specific load combinations. |
 | `build_model` | Build a complete, solver-ready FERS model from an arbitrary node/member graph: 3-D frames, trusses, pitched roofs, bracing, towers — anything create_beam/create_frame cannot express. |
 | `import_ifc` | Read an IFC file (IFC2x3 or IFC4, as a BIM program such as Tekla Structures or Revit exports it) from this computer and turn its beams, columns and braces into a FERS model. |

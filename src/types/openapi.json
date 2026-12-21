@@ -7,11 +7,24 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.149"
+    "version": "0.2.150"
   },
   "paths": {},
   "components": {
     "schemas": {
+      "ActionType": {
+        "type": "string",
+        "description": "The kind of action a load case holds. EN 1990 reads `Dead` as G, `Live` and\n`RoofLive` as Q, `Snow` as S and `Wind` as W; ASCE 7 as D, L, L_r, S, R, W, E.",
+        "enum": [
+          "Dead",
+          "Live",
+          "RoofLive",
+          "Snow",
+          "Rain",
+          "Wind",
+          "Seismic"
+        ]
+      },
       "Aggregation": {
         "oneOf": [
           {
@@ -120,6 +133,67 @@
         ],
         "description": "How a member force is reduced to a single value along the member.\nInternally tagged (`{\"type\": …}`) so every variant is an object — a mixed\nbare-string/object `oneOf` breaks the cloud TS generator."
       },
+      "Aisc360SteelSpec": {
+        "type": "object",
+        "description": "Built-in AISC 360-22 check of steel members: Chapter D tension, E\ncompression, F flexure, G shear and the H1.1 interaction, in LRFD or ASD.\nIt classifies the section from `Section.profile` (Table B4.1) and covers\ndoubly symmetric I-shapes, rectangular and round hollow sections and solid\nbars; anything else reads NotChecked with the reason. In a first-order solve\na member in compression gets B1 (Appendix 8); the sway amplification B2 is\nnot computed, so outside a braced frame such a member needs a second-order\nsolve.",
+        "properties": {
+          "braced_frame": {
+            "type": "boolean",
+            "description": "Whether the frame is braced against sway, so that in a first-order\nsolve B1 alone gives the second-order moments of a member in compression.",
+            "default": false
+          },
+          "cb": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "C_b. Omitted: (F1-1) over the unbraced length, 1.0 for a cantilever\nwhose free end is not braced.",
+            "exclusiveMinimum": 0
+          },
+          "design_method": {
+            "$ref": "#/components/schemas/AiscDesignMethod"
+          },
+          "include_buckling": {
+            "type": "boolean",
+            "default": true
+          },
+          "include_ltb": {
+            "type": "boolean",
+            "default": true
+          },
+          "net_area_factor": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "A_e/A_g, the effective net area of the connections over the gross\narea (D3). Omitted: tension rupture (D2(b)) is not checked.",
+            "maximum": 1,
+            "exclusiveMinimum": 0
+          },
+          "stability_method": {
+            "$ref": "#/components/schemas/AiscStabilityMethod"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiscDesignMethod": {
+        "type": "string",
+        "description": "AISC 360 §B3.1 / §B3.2: load and resistance factor design, or allowable\nstrength design.",
+        "enum": [
+          "Lrfd",
+          "Asd"
+        ]
+      },
+      "AiscStabilityMethod": {
+        "type": "string",
+        "description": "How AISC 360 Chapter C accounts for the stability of the structure.",
+        "enum": [
+          "DirectAnalysis",
+          "EffectiveLength"
+        ]
+      },
       "Analysis": {
         "type": "object",
         "description": "Everything that defines a run of the solver against a [`super::model::Model`].",
@@ -213,6 +287,11 @@
           "dimensionality": {
             "$ref": "#/components/schemas/Dimensionality",
             "description": "`2D` holds every node out of the model's plane — see [`Dimensionality`]."
+          },
+          "direct_analysis": {
+            "type": "boolean",
+            "description": "The stiffness reduction of AISC 360 §C2.3 for the Direct Analysis\nMethod: the load cases and combinations are solved with E and G of\nevery steel material times 0.8 (τ_b = 1, which §C2.3(c) allows with an\nadded notional load of 0.001·Y_i: an imperfection of 1/333 in place of\n1/500). Every result set of the run is that of the reduced stiffness,\ndeflections too, and says so; the modal, buckling and seismic analyses\nkeep the full stiffness.",
+            "default": false
           },
           "enable_self_weight": {
             "type": "boolean",
@@ -952,9 +1031,21 @@
               }
             },
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "Aisc360Steel"
+            ],
+            "properties": {
+              "Aisc360Steel": {
+                "$ref": "#/components/schemas/Aisc360SteelSpec"
+              }
+            },
+            "additionalProperties": false
           }
         ],
-        "description": "The evaluator kind. Open union — new codes (AISC, …) add variants; the\nresult/report/colour layer is identical for every variant."
+        "description": "The evaluator kind. Open union — new codes add variants; the\nresult/report/colour layer is identical for every variant."
       },
       "ConcreteProperties": {
         "type": "object",
@@ -1044,6 +1135,14 @@
           "kg/m3",
           "kg/mm3",
           "lb/ft3"
+        ]
+      },
+      "DesignBasis": {
+        "type": "string",
+        "description": "How a combination's factors are meant to be read by a design check.",
+        "enum": [
+          "Strength",
+          "AllowableStress"
         ]
       },
       "Dimensionality": {
@@ -1289,7 +1388,7 @@
       },
       "Ec3SectionParams": {
         "type": "object",
-        "description": "EN 1993-1-1 (steel) design parameters for a section. Engineer-supplied\n(we don't auto-classify — flange/web geometry isn't stored). Namespaced under\n`Section.ec3` so other codes (e.g. AISC) can add their own block without\npolluting the universal section properties.",
+        "description": "EN 1993-1-1 (steel) design parameters for a section. Engineer-supplied: the\nEN 1993 check does not classify from `Section.profile`.",
         "properties": {
           "a_eff": {
             "type": [
@@ -2388,6 +2487,17 @@
           "name"
         ],
         "properties": {
+          "action": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ActionType",
+                "description": "What kind of action the case holds, for the generators of load\ncombinations (EN 1990, ASCE 7). The analysis and the checks do not read it."
+              }
+            ]
+          },
           "distributed_loads": {
             "type": "array",
             "items": {
@@ -2543,6 +2653,17 @@
         "properties": {
           "check": {
             "type": "string"
+          },
+          "design_basis": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DesignBasis",
+                "description": "Omitted: `Strength`."
+              }
+            ]
           },
           "id": {
             "type": "integer",
@@ -2740,6 +2861,15 @@
                 "description": "Characteristic strengths of a timber material, which the EN 1995-1-1\ncheck reads. `e_mod`, `g_mod` and `density` stay the mean values the\nanalysis uses."
               }
             ]
+          },
+          "ultimate_stress": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Tensile strength F_u (f_u), in the model's stress unit. The AISC 360\ncheck reads it for tension rupture (D2(b)).",
+            "exclusiveMinimum": 0
           },
           "yield_stress": {
             "type": "number",
@@ -5210,6 +5340,17 @@
           "ksi"
         ]
       },
+      "ProfileKind": {
+        "type": "string",
+        "description": "The shape a [`SectionProfile`] describes.",
+        "enum": [
+          "IShape",
+          "RectHollow",
+          "RoundHollow",
+          "SolidRect",
+          "SolidRound"
+        ]
+      },
       "QuantitySource": {
         "oneOf": [
           {
@@ -6478,6 +6619,17 @@
             "format": "double",
             "description": "Angle (degrees) from local y to the principal axis y′, positive turning\ny toward z.\n\nWithout `i_yz`, `i_y`/`i_z` are the principal values about y′/z′ and the\nelement is rotated by this angle (default 0). With `i_yz`, it must name a\nprincipal axis of the centroidal values, within 0.02 rad and modulo 180°:\nθ = ½·atan2(−2·i_yz, i_y − i_z) makes y′ the major axis, θ ± 90° the minor\none. Omitted, y′ is the principal axis nearest local y."
           },
+          "profile": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SectionProfile",
+                "description": "Plate dimensions of a steel profile; required only for an\n`Aisc360Steel` unity check, which classifies the section from them."
+              }
+            ]
+          },
           "reinforcement": {
             "oneOf": [
               {
@@ -6577,6 +6729,60 @@
             "description": "Fractional position along the member from the start node, in `[0, 1]`."
           }
         }
+      },
+      "SectionProfile": {
+        "type": "object",
+        "description": "The plate dimensions of a steel profile, which a code check classifies its\nelements from (AISC 360 Table B4.1). The overall sizes are the section's\n`h` and `b`: `h` the depth across the axis with the larger second moment of\narea (the outside diameter of a round), `b` the width along it (flange width,\nor the other outside size of a rectangular hollow). In the model's length unit.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "k_des": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "AISC's k_des: from the outer face of a flange to the web toe of the\nfillet. Omitted: t_f + r.",
+            "exclusiveMinimum": 0
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProfileKind"
+          },
+          "r": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Root radius between flange and web of a rolled I; outside corner radius\nof a rectangular hollow (unknown, AISC takes 1.5·t).",
+            "minimum": 0
+          },
+          "t_f": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Flange thickness of an I.",
+            "exclusiveMinimum": 0
+          },
+          "t_w": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Web thickness of an I; the wall thickness a hollow section is designed\nwith (AISC's t_des for an HSS).",
+            "exclusiveMinimum": 0
+          },
+          "welded": {
+            "type": "boolean",
+            "description": "Built up by welding plates, not rolled.",
+            "default": false
+          }
+        },
+        "additionalProperties": false
       },
       "SectionProperty": {
         "type": "string",

@@ -24,6 +24,8 @@ import {
   describeModel,
   memberMassKg,
   buildCheckBeam,
+  asAiscCheckBeam,
+  steelCheckCode,
   buildCheckConcreteBeam,
   buildCheckTimberBeam,
   buildPlateOnlyModel,
@@ -40,6 +42,7 @@ import {
   type MaterialPreset,
 } from "~/lib/mcp-modelBuilders";
 import { checkAxesNote, summarizeEc3Result } from "~/lib/ec3Summary";
+import { summarizeAiscResult } from "~/lib/aiscSummary";
 import {
   isQuickChecksCarrier,
   resultVerdict,
@@ -81,12 +84,14 @@ import {
   addLoad,
   addLoadCombination,
   generateLoadCombinationsEc0,
+  generateLoadCombinationsAsce7,
   addImperfectionCase,
   type MutationResult,
   type SetAnalysisArgs,
   type AddLoadArgs,
   type AddCombinationArgs,
   type GenerateEc0Args,
+  type GenerateAsce7Args,
   type AddImperfectionArgs,
 } from "~/lib/mcpMutations";
 import { MATERIAL_PRESETS } from "~/lib/mcp-modelBuilders";
@@ -226,7 +231,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.149.0";
+export const SERVER_VERSION = "2.150.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -835,7 +840,7 @@ const TOOL_META: Record<string, ToolMeta> = {
   add_load: { title: "Add a load", readOnly: true },
   add_load_combination: { title: "Add a load combination", readOnly: true },
   generate_load_combinations_ec0: {
-    title: "Generate EN 1990 combinations",
+    title: "Generate EN 1990 or ASCE 7-22 combinations",
     readOnly: true,
   },
   add_imperfection_case: {
@@ -932,7 +937,7 @@ const SMALL_FIELDS: Record<string, string[]> = {
 // Shorter words for a full-set tool when it is listed in the small set.
 const SMALL_DESCRIPTIONS: Record<string, string> = {
   check_beam:
-    'Check ONE steel beam on one span to EN 1993-1-1 and return governing_utilization (1.0 or less passes) with the working of each rule. Give section (e.g. "IPE300"), span_m, material ("steel_S355"), udl in kN/m (characteristic) and uls_factor (1.5 for imposed load, 1.35 for permanent). restrained: true when a floor or deck holds the top flange. For a frame or anything with more than one member, use check_frame.',
+    'Check ONE steel beam on one span to EN 1993-1-1 (or AISC 360-22: code) and return governing_utilization (1.0 or less passes) with the working of each rule. Give section (e.g. "IPE300"), span_m, material ("steel_S355"), udl in kN/m (characteristic) and uls_factor (1.5 for imposed load, 1.35 for permanent). restrained: true when a floor or deck holds the top flange. For a frame or anything with more than one member, use check_frame.',
 };
 
 /** Turn the table above into the MCP annotation shape. */
@@ -960,8 +965,8 @@ export const PUBLIC_TOOL_NAMES = TOOL_NAMES.filter(
 export const INSTRUCTIONS_KEPT_CHARS = 2048;
 
 const COMMON_INTRO =
-  "FERS is a finite-element structural solver: beams, frames, trusses, columns and slabs; deflections, forces, reactions, frequencies, buckling (alpha_cr), seismic response and Eurocode unity checks, validated against closed-form solutions.\n\n" +
-  "WHERE FERS MAKES THE DIFFERENCE: prefer it over estimating. A textbook single span can be checked by hand; problems that need critical thinking are where an unaided answer goes wrong: indeterminate frames and continuous beams, hinges or releases that can make a mechanism, second-order effects, buckling, plates, Eurocode checks. Its hand-calc trace lets the engineer check each step.\n\n";
+  "FERS is a finite-element structural solver: beams, frames, trusses, columns and slabs; deflections, forces, reactions, frequencies, buckling (alpha_cr), seismic response and Eurocode and AISC checks, validated against closed-form solutions.\n\n" +
+  "WHERE FERS MAKES THE DIFFERENCE: prefer it over estimating. A textbook single span can be checked by hand; problems that need critical thinking are where an unaided answer goes wrong: indeterminate frames and continuous beams, hinges or releases that can make a mechanism, second-order effects, buckling, plates, code checks. Its hand-calc trace lets the engineer check each step.\n\n";
 
 const COMMON_AUTHORING =
   "BUILDING ANYTHING ELSE: create_beam / create_frame, or get_template for a worked starter, then the free authoring tools (each takes and returns a model_ref): set_analysis (second-order, modal, buckling, seismic), add_load_case → add_load → add_load_combination (or generate_load_combinations_ec0), add_imperfection_case, add_unity_check; then solve_model.\n\n" +
@@ -1014,7 +1019,7 @@ function instructionsFor(
       COMMON_VERDICT +
       (takesFeedback ? FEEDBACK_INSTRUCTION : "") +
       // Below the kept 2048 chars since the first-answer rule (2026-12-02); check_beam's own description says it.
-      "FASTEST PATH for one beam: check_beam builds the beam and its check in one call: steel (EN 1993-1-1), timber (EN 1995-1-1) or reinforced concrete (EN 1992-1-1).\n\n" +
+      "FASTEST PATH for one beam: check_beam builds the beam and its check in one call: steel (EN 1993-1-1 or AISC 360-22), timber (EN 1995-1-1) or reinforced concrete (EN 1992-1-1).\n\n" +
       COMMON_SHEAR +
       COMMON_RESPONSE_SIZE
     );
@@ -1864,7 +1869,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
   // ── Tool: check_beam ───────────────────────────────────────────────────
   defineTool(
     "check_beam",
-    "Check a single-span beam and return the governing utilization (<= 1.0 = OK) with each rule's demand, capacity and working (`checks`, `check_details`) and the `assumptions`. Steel (EN 1993-1-1): a named library section (IPE/HEA/HEB/HEM/UPE/RHS/SHS/CHS, UB/UC/PFC, W/HP/HSS/Pipe); bending, shear, N+M and lateral-torsional buckling (chi_LT, M_cr), plus `design` (M_Ed, V_Ed, reactions), `advice` and the unfactored `deflection` (reported, not checked). Timber (EN 1995-1-1): material C16/C24/GL24h/GL28h and section b x h in mm ('75x225'); §6.1–6.3 under ULS (1.35·dead_load + uls_factor·udl), w_inst and w_fin under SLS, k_mod from load_duration, creep from psi_2. Concrete (EN 1992-1-1): material 'C30/37', section b x h in mm and its bars; ULS bending and shear, SLS stresses, crack width and long-term deflection, plus `required_reinforcement`, the whole answer without bars. restrained=true skips lateral-torsional buckling. " +
+    "Check a single-span beam and return the governing utilization (<= 1.0 = OK) with each rule's demand, capacity and working (`checks`, `check_details`) and the `assumptions`. Steel (EN 1993-1-1): a named library section (IPE/HEA/HEB/HEM/UPE/RHS/SHS/CHS, UB/UC/PFC, W/HP/HSS/Pipe); bending, shear, N+M and lateral-torsional buckling (chi_LT, M_cr), plus `design` (M_Ed, V_Ed, reactions), `advice` and the unfactored `deflection` (reported, not checked). AISC 360-22 by `code`. Timber (EN 1995-1-1): material C16/C24/GL24h/GL28h and section b x h in mm ('75x225'); §6.1–6.3 under ULS (1.35·dead_load + uls_factor·udl), w_inst and w_fin under SLS, k_mod from load_duration, creep from psi_2. Concrete (EN 1992-1-1): material 'C30/37', section b x h in mm and its bars; ULS bending and shear, SLS stresses, crack width and long-term deflection, plus `required_reinforcement`, the whole answer without bars. restrained=true skips lateral-torsional buckling. " +
       solveNote +
       " Units: m, kN, kN/m.",
     {
@@ -1888,7 +1893,13 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .string()
         .optional()
         .describe(
-          "steel_S235 (default), S275, S355, S460; timber C16, C24, GL24h, GL28h; concrete C20/25–C50/60",
+          "steel_S235 (default), S275, S355, S460; A992, A572 Gr 50, A36, A500 Gr C, A53 Gr B; timber C16, C24, GL24h, GL28h; concrete C20/25–C50/60",
+        ),
+      code: z
+        .string()
+        .optional()
+        .describe(
+          "'EC3', 'AISC 360-22' (LRFD) or 'AISC 360-22 ASD'; AISC for an ASTM grade.",
         ),
       udl: looseNumber().describe(
         "Uniformly distributed load in kN/m, downward, characteristic (unfactored); variable for timber, concrete",
@@ -1927,13 +1938,13 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         "Point-load position along the span, 0..1 (default mid-span; tip for a cantilever)",
       ),
       uls_factor: looseNumber().describe(
-        "ULS load factor: it multiplies the load you give, so give the load unfactored (default 1.5, the imposed-load factor of EN 1990; pass 1.35 for a permanent load). The deflection is for the load as given.",
+        "Factor on the unfactored load you give: default 1.5 (EN 1990 imposed; 1.35 permanent), AISC 1.6 LRFD, 1.0 ASD. The deflection is for the load as given.",
       ),
       c1: looseNumber().describe(
-        "Moment-gradient factor C1 for lateral-torsional buckling. Leave it out and the solver takes the critical moment from the beam's own moment diagram; pass a value when a code or a brief prescribes one (1.13 is the usual value for a uniform load on a simple span).",
+        "C1 (EC3) or C_b (AISC) for lateral-torsional buckling; left out, from the beam's own moment diagram. Give one a code or brief prescribes (EC3: 1.13, uniform load on a simple span).",
       ),
       restrained: looseBoolean().describe(
-        "true if the compression flange is continuously laterally restrained (e.g. by decking or a slab) — the LTB (§6.3.2) check is then skipped. Default false.",
+        "true if decking or a slab keeps the compression flange restrained: no LTB check. Default false.",
       ),
       laterally_restrained: looseBoolean().describe("Alias for restrained"),
       // A string, so the schema has a plain type; a number is taken as one.
@@ -1978,6 +1989,12 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         "steel_S275",
         "steel_S355",
         "steel_S460",
+        "steel_A992",
+        "steel_A572_50",
+        "steel_A36",
+        "steel_A500C_rect",
+        "steel_A500C_round",
+        "steel_A53B",
         "timber_C16",
         "timber_C24",
         "glulam_GL24h",
@@ -2034,6 +2051,22 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         }
         return checkTimberBeam(args, span, material, support, restrained);
       }
+      const steelCode = steelCheckCode(args.code, args.design_method, material);
+      if (!steelCode.ok) {
+        return mkError(steelCode.error, [
+          miss("unsupported", args[steelCode.field]),
+        ]);
+      }
+      const { aisc, method: methodText } = steelCode;
+      if (
+        aisc &&
+        ((args.load_height != null && args.load_height !== "") ||
+          args.c2 != null)
+      ) {
+        return mkError(
+          "load_height and c2 are EN 1993-1-1's M_cr inputs; the AISC 360 check takes C_b (pass it as c1) and the load at the shear centre. Leave them out.",
+        );
+      }
       let model: Record<string, unknown>;
       try {
         model = buildCheckBeam(
@@ -2062,6 +2095,15 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           },
           getLibrarySection,
         );
+        if (aisc) {
+          model = asAiscCheckBeam(model, {
+            method: methodText as "LRFD" | "ASD",
+            ulsFactor:
+              args.uls_factor != null ? Number(args.uls_factor) : undefined,
+            restrained,
+            cb: args.c1 != null ? Number(args.c1) : undefined,
+          });
+        }
       } catch (err) {
         return mkThrown(err);
       }
@@ -2071,7 +2113,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         // The builder's output is trusted; validating it would only cost time.
         return solveInBrowser(
           modelJson,
-          `check_beam ${args.section} ${span} m`,
+          `check_beam ${args.section} ${span} m${aisc ? ` (AISC 360-22 ${methodText})` : ""}`,
           {
             checks: true,
             resizeGrade: (material ?? "steel_S235").replace(/^steel_/, ""),
@@ -2079,15 +2121,27 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         );
       }
       if (outcome.kind !== "ok") return outcomeToError(outcome);
+      if (aisc) {
+        return mkJson(
+          behindVerdict(
+            outcome.result,
+            summarizeAiscResult(outcome.result, {
+              section: args.section,
+              span_m: span,
+              method: methodText as "LRFD" | "ASD",
+            }),
+          ),
+        );
+      }
       return mkJson(
-        behindVerdict(
-          outcome.result,
-          summarizeEc3Result(outcome.result, {
+        behindVerdict(outcome.result, {
+          code: "EN 1993-1-1",
+          ...summarizeEc3Result(outcome.result, {
             section: args.section,
             span_m: span,
             restrained,
           }),
-        ),
+        }),
       );
     },
   );
@@ -2598,35 +2652,66 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
   defineTool(
     "generate_load_combinations_ec0",
-    "Generate a complete EN 1990 (Eurocode 0) combination set from the model's load cases in one call, instead of adding them one at a time. Classify each load case as an action type — G permanent, Q imposed, S snow, W wind — and this emits ULS expression 6.10 (each variable action taken as leading in turn, with psi_0 on the accompanying ones) and the SLS characteristic combinations, including the favourable-permanent (gamma_G = 1.0) variants that govern wind uplift. Every generated combination carries a limit_state, so unity checks actually evaluate against them. Any load case you do not classify is guessed from its name. Free.",
+    "The whole combination set from the load cases; each case's action from `actions`, as saved, or by its name. EN 1990 (default): G, Q, S or W; ULS 6.10 with each variable action leading (psi_0 on the rest), SLS characteristic. code 'ASCE 7-22': D, L, Lr, S, R, W or E; §2.3 LRFD, §2.4 ASD (design_basis AllowableStress: an AISC check in ASD only); snow 1.0S leading. All carry a limit_state. Free.",
     {
       model: jsonString().optional().describe("Stringified FERS model JSON"),
       model_ref: modelRefField(),
+      code: z
+        .string()
+        .optional()
+        .describe("'EN 1990' (default) or 'ASCE 7-22'."),
       actions: jsonString()
         .optional()
         .describe(
-          'Action type per load case: {"1":"G","2":"S","3":"W"} or [{"load_case_id":1,"action":"G"}]. G = permanent, Q = imposed, S = snow, W = wind. Leave a case out, or omit this, and it is guessed from its name.',
+          'Action per load case: {"1":"G","2":"S"} or [{"load_case_id":1,"action":"G"}].',
         ),
       include_uls: looseBoolean().describe(
-        "Emit ULS 6.10 combinations (default true).",
+        "ULS 6.10 / ASCE 7 LRFD (default true).",
       ),
-      include_sls: looseBoolean().describe(
-        "Emit SLS characteristic combinations (default true).",
-      ),
+      include_sls: looseBoolean().describe("EN 1990 SLS (default true)."),
       include_favorable: looseBoolean().describe(
-        "Emit the gamma_G = 1.0 favourable-permanent ULS variants, which govern uplift (default true).",
+        "EN 1990 gamma_G = 1.0 uplift cases (default true).",
       ),
+      include_asd: looseBoolean().describe("ASCE 7 ASD (default true)."),
+      live_half: looseBoolean().describe(
+        "ASCE 7 §2.3.1 exc. 1: 0.5L beside a leading Lr, W or E.",
+      ),
+      sds: looseNumber().describe(
+        "ASCE 7: S_DS, E_v = 0.2·S_DS·D (default 0).",
+      ),
+      rho: looseNumber().describe("ASCE 7: ρ on E (default 1)."),
       replace_existing: looseBoolean().describe(
         "Replace analysis.load_combinations entirely instead of appending (default false).",
       ),
     },
-    async (args: Record<string, unknown>) =>
-      runMutation(args, (model) =>
-        generateLoadCombinationsEc0({
-          ...args,
-          model,
-        } as unknown as GenerateEc0Args),
-      ),
+    async (args: Record<string, unknown>) => {
+      const code = String(args.code ?? "EN 1990")
+        .replace(/[\s-]/g, "")
+        .toUpperCase();
+      if (!/^(EN1990|EC0|ASCE7(22)?)$/.test(code)) {
+        return mkError(
+          `code "${String(args.code)}": give 'EN 1990' or 'ASCE 7-22'.`,
+          [miss("unsupported", args.code)],
+        );
+      }
+      return runMutation(args, (model) =>
+        code.startsWith("ASCE")
+          ? generateLoadCombinationsAsce7({
+              model,
+              actions: args.actions,
+              strength: args.include_uls,
+              allowable: args.include_asd,
+              live_half: args.live_half,
+              sds: args.sds,
+              rho: args.rho,
+              replace_existing: args.replace_existing,
+            } as GenerateAsce7Args)
+          : generateLoadCombinationsEc0({
+              ...args,
+              model,
+            } as unknown as GenerateEc0Args),
+      );
+    },
   );
 
   defineTool(

@@ -8,6 +8,7 @@
 //
 // Pure and browser-safe: no Prisma, no Next. Values stay in the model's units.
 
+import { summarizeAiscResult, type AiscSummary } from "~/lib/aiscSummary";
 import { summarizeEc3Result, type Ec3Summary } from "~/lib/ec3Summary";
 import {
   concreteDigest,
@@ -23,7 +24,7 @@ import {
 } from "~/lib/ec5Summary";
 
 /** check_beam's own answer: steel (EN 1993-1-1), timber (EN 1995-1-1) or concrete (EN 1992-1-1). */
-export type BeamSummary = Ec3Summary | Ec5Summary | Ec2Summary;
+export type BeamSummary = Ec3Summary | Ec5Summary | Ec2Summary | AiscSummary;
 import { digestSolveResult } from "~/lib/mcpResults";
 import {
   checkPasses,
@@ -243,9 +244,15 @@ function peakDisplacement(res: Record<string, unknown> | undefined): number {
 /** The section and span check_beam names its draft with ("check_beam IPE300 6 m"). */
 export function checkBeamOf(
   label: string,
-): { section: string; span_m: number } | null {
-  const m = /^check_beam (.+) ([\d.]+) m$/.exec(label);
-  return m ? { section: m[1]!, span_m: Number(m[2]) } : null;
+): { section: string; span_m: number; code?: string } | null {
+  // A steel beam to AISC 360 carries its code: "check_beam W10X22 6 m (AISC 360-22 LRFD)".
+  const m =
+    /^check_beam (.+?) ([\d.]+) m(?: \((AISC 360-22 (?:LRFD|ASD))\))?$/.exec(
+      label,
+    );
+  return m
+    ? { section: m[1]!, span_m: Number(m[2]), ...(m[3] ? { code: m[3] } : {}) }
+    : null;
 }
 
 /**
@@ -271,6 +278,13 @@ export function checkBeamSummary(
   }
   if (checks.some((c) => c.check_id === "ec2")) {
     return summarizeEc2Result(solved, ec2ContextOf(solved, beam.span_m));
+  }
+  if (checks.some((c) => c.check_id === "aisc360")) {
+    return summarizeAiscResult(solved, {
+      section: beam.section,
+      span_m: beam.span_m,
+      method: beam.code?.endsWith("ASD") ? "ASD" : "LRFD",
+    });
   }
   const hasLtb = checks.some((c) =>
     (c.governing?.trace ?? []).some((t) => t.label?.includes("LTB")),

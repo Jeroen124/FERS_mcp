@@ -37,6 +37,11 @@ import {
   type ActionType,
   type GeneratorLoadCase,
 } from "~/lib/combinationGenerator";
+import {
+  ASCE_ACTIONS,
+  generateAsce7Combinations,
+  type AsceAction,
+} from "~/lib/asce7Combinations";
 import { solveAssumptions } from "~/lib/solveAssumptions";
 
 export type MutationResult =
@@ -977,6 +982,161 @@ export function generateLoadCombinationsEc0(
         name: c.name,
         limit_state: c.limit_state,
       })),
+    },
+  };
+}
+
+// ─── ASCE 7-22 combination generator ─────────────────────────────────────────
+
+export interface GenerateAsce7Args {
+  model: unknown;
+  actions?: unknown;
+  strength?: unknown;
+  allowable?: unknown;
+  live_half?: unknown;
+  sds?: unknown;
+  rho?: unknown;
+  replace_existing?: unknown;
+}
+
+const ASCE_SYMBOLS: Record<string, AsceAction> = {
+  D: "Dead",
+  DEAD: "Dead",
+  L: "Live",
+  LIVE: "Live",
+  LR: "RoofLive",
+  ROOFLIVE: "RoofLive",
+  S: "Snow",
+  SNOW: "Snow",
+  R: "Rain",
+  RAIN: "Rain",
+  W: "Wind",
+  WIND: "Wind",
+  E: "Seismic",
+  SEISMIC: "Seismic",
+};
+
+/** EN 1990's guess from a case name, read as an ASCE 7 action. */
+const ASCE_FROM_GUESS: Record<ActionType, AsceAction> = {
+  G: "Dead",
+  Q: "Live",
+  S: "Snow",
+  W: "Wind",
+};
+
+/**
+ * Build the ASCE 7-22 §2.3 (LRFD) and §2.4 (ASD) combination set in one call,
+ * with the generator the web app's dialog uses. The ASD combinations carry
+ * design_basis AllowableStress, which only an AISC 360 check in ASD reads.
+ * Each case's action is saved on it.
+ */
+export function generateLoadCombinationsAsce7(
+  args: GenerateAsce7Args,
+): MutationResult {
+  const parsed = parseModel(args.model);
+  if (!parsed.ok) return parsed;
+  const analysis = analysisOf(parsed.model);
+  const cases = listOf(analysis, "load_cases");
+  if (!cases.length) {
+    return fail(
+      "This model has no load cases — add some with add_load_case first.",
+    );
+  }
+  const a = parseJsonArg(args.actions, "actions");
+  if (!a.ok) return fail(a.error);
+  const declared = new Map<number, AsceAction>();
+  const unknown: string[] = [];
+  const record = (id: unknown, action: unknown) => {
+    const n = coerceNumber(id);
+    const key = String(action ?? "")
+      .replace(/[\s_]/g, "")
+      .toUpperCase();
+    const asce = ASCE_SYMBOLS[key];
+    if (n === undefined) return;
+    if (asce) declared.set(n, asce);
+    else unknown.push(`${n}: ${String(action)}`);
+  };
+  if (Array.isArray(a.value)) {
+    for (const x of a.value)
+      record((x as Doc)?.load_case_id, (x as Doc)?.action);
+  } else if (a.value && typeof a.value === "object") {
+    for (const [k, v] of Object.entries(a.value as Record<string, unknown>))
+      record(k, v);
+  }
+  if (unknown.length) {
+    return fail(
+      `Unknown action (${unknown.join(", ")}). Use D, L, Lr, S, R, W or E (or Dead, Live, RoofLive, Snow, Rain, Wind, Seismic).`,
+    );
+  }
+  for (const id of declared.keys()) {
+    if (!cases.some((c) => c?.id === id)) {
+      return fail(`actions references load case ${id}, which does not exist.`);
+    }
+  }
+  const actionOf = (c: Doc): { action: AsceAction; source: string } => {
+    const id = c.id as number;
+    if (declared.has(id))
+      return { action: declared.get(id)!, source: "declared" };
+    const saved = c.action as AsceAction | undefined;
+    if (saved && ASCE_ACTIONS.includes(saved))
+      return { action: saved, source: "saved on the case" };
+    return {
+      action: ASCE_FROM_GUESS[guessActionType(String(c.name ?? ""))],
+      source: "guessed from the name",
+    };
+  };
+  const classified = cases.map((c) => ({
+    id: c.id as number,
+    name: String(c.name ?? `LC ${c.id}`),
+    ...actionOf(c),
+  }));
+  if (!classified.some((c) => c.action === "Dead")) {
+    return fail("No load case is Dead (D): give one the action D in actions.");
+  }
+  const truthy = (v: unknown, dflt: boolean) =>
+    v == null ? dflt : v === "false" ? false : Boolean(v);
+  const sds = coerceNumber(args.sds) ?? 0;
+  const rho = coerceNumber(args.rho) ?? 1;
+  if (sds < 0 || rho <= 0)
+    return fail("sds must be zero or more and rho greater than zero.");
+  const replace = truthy(args.replace_existing, false);
+  const existing = listOf(analysis, "load_combinations");
+  const generated = generateAsce7Combinations(
+    classified.map((c) => ({ id: c.id, action: c.action })),
+    {
+      strength: truthy(args.strength, true),
+      allowable: truthy(args.allowable, true),
+      liveHalf: truthy(args.live_half, false),
+      sds,
+      rho,
+      startId: replace ? 1 : nextId(existing),
+    },
+  );
+  analysis.load_combinations = replace
+    ? generated
+    : [...existing, ...generated];
+  analysis.load_cases = cases.map((c) => ({
+    ...c,
+    action: classified.find((x) => x.id === c.id)?.action ?? c.action ?? null,
+  }));
+  return {
+    ok: true,
+    model: parsed.model,
+    info: {
+      generated: generated.length,
+      classified: classified.map((c) => ({
+        load_case_id: c.id,
+        name: c.name,
+        action: c.action,
+        source: c.source,
+      })),
+      combinations: generated.map((c) => ({
+        id: c.id,
+        name: c.name,
+        limit_state: c.limit_state,
+        design_basis: c.design_basis,
+      })),
+      note: "ASCE 7-22 factors; snow is a strength-level load (1.0S leading, 0.3S beside another load). ASD combinations have design_basis AllowableStress: only an Aisc360Steel check with design_method Asd reads them.",
     },
   };
 }

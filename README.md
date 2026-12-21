@@ -1,7 +1,7 @@
 # FERS MCP server
 
 An MCP server for structural finite-element analysis. It lets an AI agent build a structural model, load it,
-solve it and check its members to the Eurocodes, instead of estimating by hand. The model is solved on your own
+solve it and check its members to the Eurocodes or AISC 360, instead of estimating by hand. The model is solved on your own
 machine by the FERS engine (Rust compiled to WebAssembly), inside this process: nothing is uploaded.
 
 - npm: [`@ferscloud/fers-mcp`](https://www.npmjs.com/package/@ferscloud/fers-mcp). Hosted endpoint, for clients
@@ -36,15 +36,15 @@ VS Code (`.vscode/mcp.json`) uses `servers` instead of `mcpServers`. Codex, Chat
   (`build_model`), or from an IFC file exported by a BIM program (`import_ifc`).
 - **Analyses:** first- and second-order (P-Delta) statics, natural frequencies, linear buckling (α_cr), and
   seismic to EN 1998-1 (response spectrum or lateral force).
-- **Loads:** load cases, EN 1990 combinations generated in one call, self weight, and EN 1993-1-1 sway and bow
+- **Loads:** load cases, EN 1990 or ASCE 7-22 combinations generated in one call, self weight, and EN 1993-1-1 sway and bow
   imperfections.
-- **Checks:** steel members to EN 1993-1-1 and timber members to EN 1995-1-1, each rule with its demand, capacity
+- **Checks:** steel members to EN 1993-1-1 or AISC 360-22, timber members to EN 1995-1-1 and reinforced concrete to EN 1992-1-1, each rule with its demand, capacity
   and working, and an HTML hand-calculation report. Concrete member checks to EN 1992-1-1 are being added.
 - **Sections:** European (IPE, HEA, HEB, HEM, UPE, RHS, SHS, CHS, L), UK (UB, UC, PFC) and US (W, HP, HSS, Pipe)
   libraries, or a section of your own (`create_section`).
 - **Units:** the model's own, SI by default.
 
-All 37 tools and 6 prompts, listed from the server itself: [TOOLS.md](TOOLS.md).
+All tools and prompts, listed from the server itself: [TOOLS.md](TOOLS.md).
 
 **Not covered:** masonry and connection design; wind and snow load generation (give the loads); foundations.
 
