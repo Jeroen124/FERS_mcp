@@ -39,3 +39,10 @@ export const FEEDBACK_THANKS =
 /** The line in the server's instructions, where the host takes reports. */
 export const FEEDBACK_INSTRUCTION =
   "SOMETHING WRONG OR MISSING IN FERS: send_feedback tells the developer. FERS is improved continuously and every report is read.\n\n";
+
+/**
+ * The line under every error answer, where the host takes reports: a week with
+ * only the instructions line brought no outside report (2026-12-14 to 12-21).
+ */
+export const FEEDBACK_ON_ERROR =
+  "If this looks like a fault in FERS rather than in your input, send_feedback tells the developer.";

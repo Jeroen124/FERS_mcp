@@ -7,7 +7,7 @@
 // `src/types/openapi.json` (and the typed models in `src/types/models/`). This
 // module does NOT redefine that shape; it (C) serves the canonical schema
 // straight from openapi.json, and (A) validates a caller-authored check with the
-// GENERATED `instanceOfUnityCheckDefinition` guard before appending it to a
+// GENERATED `instanceOfUnityCheckDefinition` guard before adding it to a
 // model. Zero hand-maintained duplication of the contract.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -338,15 +338,17 @@ function msg(e: unknown): string {
 }
 
 /**
- * (A) Validate a caller-authored check with the GENERATED guard and append it to
- * the model's `analysis.unity_checks`. Deeper validation (variable sources,
- * expressions) is delegated to the solver on run_unity_checks — the ultimate
- * single source of truth.
+ * (A) Validate a caller-authored check with the GENERATED guard and add it to
+ * the model's `analysis.unity_checks`, in place of a check with the same id.
+ * Deeper validation (variable sources, expressions) is delegated to the solver
+ * on run_unity_checks — the ultimate single source of truth.
  */
 export function addUnityCheckToModel(
   modelJson: string,
   checkJson: string,
-): { ok: true; model: Record<string, unknown> } | { ok: false; error: string } {
+):
+  | { ok: true; model: Record<string, unknown>; replaced?: string }
+  | { ok: false; error: string } {
   let model: unknown;
   let check: unknown;
   try {
@@ -384,7 +386,26 @@ export function addUnityCheckToModel(
   const checks = Array.isArray(analysis.unity_checks)
     ? (analysis.unity_checks as unknown[])
     : (analysis.unity_checks = [] as unknown[]);
-  checks.push(check);
-
-  return { ok: true, model: m };
+  // Appended, a check resent to narrow it left two checks under one id, and a
+  // verdict reason naming that id could mean either.
+  const id = check.id;
+  if (typeof id !== "string" || id === "") {
+    return {
+      ok: false,
+      error:
+        "check.id must be a non-empty string: results and verdict reasons name the check by it.",
+    };
+  }
+  const same = (c: unknown) =>
+    typeof c === "object" && c !== null && (c as { id?: unknown }).id === id;
+  const at = checks.findIndex(same);
+  if (at < 0) {
+    checks.push(check);
+    return { ok: true, model: m };
+  }
+  // A model that already held the id twice keeps one check under it.
+  analysis.unity_checks = checks.flatMap((c, i) =>
+    i === at ? [check] : same(c) ? [] : [c],
+  );
+  return { ok: true, model: m, replaced: id };
 }

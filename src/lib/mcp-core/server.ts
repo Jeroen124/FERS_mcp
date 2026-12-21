@@ -91,6 +91,7 @@ import { MATERIAL_PRESETS } from "~/lib/mcp-modelBuilders";
 import { miss, MissError, type Miss } from "./miss";
 import {
   FEEDBACK_INSTRUCTION,
+  FEEDBACK_ON_ERROR,
   FEEDBACK_KINDS,
   FEEDBACK_MESSAGE_MAX,
   FEEDBACK_MESSAGE_MIN,
@@ -223,7 +224,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.147.0";
+export const SERVER_VERSION = "2.148.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -1141,6 +1142,38 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       };
     };
 
+  // The hosted server lives for one request, so the pointer goes under every
+  // error, not only the session's first. A throw is caught here too: the SDK
+  // would answer it with the same text, and it is the likeliest FERS fault.
+  const withFeedbackPointer =
+    (cb: (...args: unknown[]) => unknown) =>
+    async (...args: unknown[]) => {
+      let answer: {
+        isError?: boolean;
+        content?: Array<{ type: string; text: string }>;
+      };
+      try {
+        answer = (await cb(...args)) as typeof answer;
+      } catch (err) {
+        answer = mkThrown(err);
+      }
+      if (!answer?.isError) return answer;
+      const [first, ...others] = answer.content ?? [];
+      return {
+        ...answer,
+        content:
+          first?.type === "text"
+            ? [
+                { ...first, text: `${first.text}\n\n${FEEDBACK_ON_ERROR}` },
+                ...others,
+              ]
+            : [
+                ...(answer.content ?? []),
+                { type: "text", text: FEEDBACK_ON_ERROR },
+              ],
+      };
+    };
+
   /**
    * Register a tool with its TOOL_META title and annotations in one step, so
    * the table stays the single answer to "what does this tool do to state" and
@@ -1176,7 +1209,11 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
             return answer;
           }
         : handler;
-    const cb = small ? withRepeatNote(name, counted) : counted;
+    const noted = small ? withRepeatNote(name, counted) : counted;
+    const cb =
+      deps.sendFeedback && name !== "send_feedback"
+        ? withFeedbackPointer(noted)
+        : noted;
     const fullSchema = rest.length > 1 ? rest[0] : undefined;
     const keep = small ? SMALL_FIELDS[name] : undefined;
     const inputSchema =
@@ -3471,7 +3508,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
   // ── Tool: add_unity_check ──────────────────────────────────────────────
   defineTool(
     "add_unity_check",
-    "Append a unity (code) check to a model's analysis.unity_checks. `check` is a UnityCheckDefinition JSON (see get_check_schema). Returns the updated model JSON to pass to run_unity_checks. Free.",
+    "Add a unity (code) check to analysis.unity_checks; one with the same id is replaced (answer: `replaced`). `check` is a UnityCheckDefinition JSON (see get_check_schema); then run_unity_checks. Free.",
     {
       model: jsonString().optional().describe("Stringified FERS model JSON"),
       model_ref: modelRefField(),
@@ -3482,9 +3519,14 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     async (args: Record<string, unknown>) =>
       runMutation(args, (model) => {
         const res = addUnityCheckToModel(model, args.check as string);
-        return res.ok
-          ? { ok: true as const, model: res.model }
-          : { ok: false as const, error: res.error };
+        if (!res.ok) return { ok: false as const, error: res.error };
+        return {
+          ok: true as const,
+          model: res.model,
+          ...(res.replaced === undefined
+            ? {}
+            : { info: { replaced: res.replaced } }),
+        };
       }),
   );
 
@@ -3752,7 +3794,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
             ...(inChat ? { in_chat: inChat } : {}),
             message:
               inChat?.state === "failed"
-                ? `FERS's result card in the chat could not solve it: ${inChat.error ?? "no reason given"}. Give the user open_url: it solves the model in their browser and sends the results here. Then call get_results again.`
+                ? `FERS's result card in the chat could not solve it: ${inChat.error ?? "no reason given"}. Give the user open_url: it solves the model in their browser and sends the results here. Then call get_results again.${sendFeedback ? ` ${FEEDBACK_ON_ERROR}` : ""}`
                 : inChat?.state === "solving"
                   ? `FERS's result card in the chat is still solving. Call get_results again with wait_seconds ${CHAT_RESULTS_SUGGESTED_WAIT_S}; if that answers waiting too, give the user open_url.`
                   : waitS > 0
