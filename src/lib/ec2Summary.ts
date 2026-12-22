@@ -14,7 +14,11 @@ import {
 } from "./ec5Summary";
 import { requiredLayers, type PlateLayerKey } from "./plateReinforcement";
 import { reinforcementSummary } from "./section/reinforcement";
-import type { RequiredReinforcement, SectionReinforcement } from "~/types";
+import type {
+  EntityRef,
+  RequiredReinforcement,
+  SectionReinforcement,
+} from "~/types";
 
 export interface Ec2CheckContext {
   material: string;
@@ -186,6 +190,41 @@ export function ec2ContextOf(doc: unknown, span_m: number): Ec2CheckContext {
   };
 }
 
+export interface ConcreteNote {
+  note: string;
+  entities: EntityRef[];
+}
+
+/**
+ * What the concrete results with a verdict leave open or take on trust, each
+ * sentence once with the results it holds for: a column can read OK on a
+ * buckling length its reader has to confirm. A result without a verdict says
+ * why in its own row; a steel result's message holds its factors, not these.
+ */
+export function concreteNotes(checks: unknown): ConcreteNote[] {
+  const found = new Map<string, EntityRef[]>();
+  for (const check of Array.isArray(checks) ? checks : []) {
+    const results = (check as { per_entity?: unknown } | null)?.per_entity;
+    for (const e of (Array.isArray(results) ? results : []) as {
+      entity: EntityRef;
+      status?: string;
+      message?: string | null;
+      required_reinforcement?: unknown;
+    }[]) {
+      if (!e.required_reinforcement || !e.message || e.status === "NotChecked")
+        continue;
+      // The engine joins its sentences with "; ".
+      e.message.split(".; ").forEach((text, i, all) => {
+        const note = i < all.length - 1 ? `${text}.` : text;
+        const at = found.get(note);
+        if (at) at.push(e.entity);
+        else found.set(note, [e.entity]);
+      });
+    }
+  }
+  return [...found].map(([note, entities]) => ({ note, entities }));
+}
+
 export interface ConcreteDigest {
   /**
    * The most steel any one result of the check asks for. mm² at a face of a
@@ -201,9 +240,13 @@ export interface ConcreteDigest {
     reason?: string;
   }[];
   punching_nodes_left_out?: number;
+  /** What results with a verdict leave open or take on trust. `results` counts them; `member_ids` names the first members. */
+  notes?: { note: string; results: number; member_ids?: number[] }[];
 }
 
 const PUNCHING_MAX_NODES = 30;
+const NOTES_MAX = 12;
+const NOTE_MAX_MEMBERS = 20;
 
 const SECTION_KEY: Record<string, string> = {
   YNegative: "y_negative_mm2",
@@ -269,12 +312,27 @@ export function concreteDigest(
     });
   }
   nodes.sort((a, b) => (b.utilization ?? -1) - (a.utilization ?? -1));
+  const notes = concreteNotes([check])
+    .slice(0, NOTES_MAX)
+    .map(({ note, entities }) => {
+      const members = entities.flatMap((e) =>
+        "member_id" in e ? [e.member_id] : [],
+      );
+      return {
+        note,
+        results: entities.length,
+        ...(members.length
+          ? { member_ids: members.slice(0, NOTE_MAX_MEMBERS) }
+          : {}),
+      };
+    });
   return {
     ...(Object.keys(steel).length ? { required_reinforcement: steel } : {}),
     ...(nodes.length ? { punching: nodes.slice(0, PUNCHING_MAX_NODES) } : {}),
     ...(nodes.length > PUNCHING_MAX_NODES
       ? { punching_nodes_left_out: nodes.length - PUNCHING_MAX_NODES }
       : {}),
+    ...(notes.length ? { notes } : {}),
   };
 }
 

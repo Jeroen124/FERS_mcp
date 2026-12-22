@@ -45,6 +45,7 @@ import {
 import { collinear, distance, type Vec3 } from "~/lib/geometry";
 import { parseReleaseAxes, withSchemaVersionAtLeast } from "~/lib/releaseAxes";
 import { assignScissorHinge, clearScissorHinge } from "~/lib/scissorHingeOps";
+import { springTexts, springUnit } from "~/lib/springUnits";
 import type FERS from "~/types/extendedFERS";
 
 // The FERS document is a deep, partly-open JSON tree whose shape varies with the
@@ -415,13 +416,13 @@ export interface SetSupportArgs {
 
 export const SET_SUPPORT_TOOL_DOC = `Write a nodal support (boundary condition) and point one or more nodes at it: creates or overwrites an entry in model.nodal_supports and sets node.nodal_support on every node you name. Returns the updated model — feed it to solve_model.
 
-All 7 DOFs are set independently, in the GLOBAL frame: X/Y/Z (translations), RX/RY/RZ (rotations about the global axes) and warping (the 7th DOF, only live when analysis.options.include_warping is true and the section has i_w). Condition types are case-sensitive: Fixed (rigid), Free (no restraint), Spring (needs the matching <DOF>_stiffness > 0 — N/m for translations, N*m/rad for rotations), PositiveOnly (one-way: may only push in the +global direction, i.e. lift-off) and NegativeOnly (the mirror image). A one-way condition may also carry a <DOF>_stiffness, which from engine 0.2.65 is the bedding stiffness it acts through while in contact — a base plate on a slab is not infinitely stiff. Released, it is free regardless. On 0.2.64 and earlier that number was accepted, range-checked and then silently discarded, so the model solved as rigid contact.
+All 7 DOFs are set independently, in the GLOBAL frame: X/Y/Z (translations), RX/RY/RZ (rotations about the global axes) and warping (the 7th DOF, only live when analysis.options.include_warping is true and the section has i_w). Condition types are case-sensitive: Fixed (rigid), Free (no restraint), Spring (needs the matching <DOF>_stiffness > 0, in the model's own units: force/length for translations, force*length/rad for rotations, force*length^2/rad for warping), PositiveOnly (one-way: may only push in the +global direction, i.e. lift-off) and NegativeOnly (the mirror image). A one-way condition may also carry a <DOF>_stiffness, which from engine 0.2.65 is the bedding stiffness it acts through while in contact — a base plate on a slab is not infinitely stiff. Released, it is free regardless.
 
 THERE IS NO "FREE BY OMISSION". Once a node references a support, any DOF you leave out is treated by the solver as FULLY FIXED — a support of literally {"id":1} is an encastre, and the OpenAPI text claiming an absent field means free is wrong. This tool therefore always writes all six translation/rotation conditions explicitly, and anything you do not name is written as Free. Use \`preset\` to fill them in one go: fixed (encastre), pinned (X/Y/Z fixed, rotations free), free, holds_x/holds_y/holds_z (ONLY that translation fixed, everything else free), slides_x/slides_y/slides_z (free along that axis, the other two translations fixed; roller_x|y|z means holds_* here but slides_* in build_model, so use the new names), ground_contact_y (X/Z fixed, Y PositiveOnly, rotations free — a base plate that can lift off). Per-DOF fields are applied on top of the preset. Warping is the one exception: leaving it out really does mean free.
 
-ONE-WAY SUPPORTS have a prerequisite this tool checks for you: analysis.options.rigid_strategy must be RigidMember (LinearMpc is a hard validation error). Tension/Compression members are fine alongside them from engine 0.2.65 -- before that the combination was refused at validation, so if you are reading advice written against an older engine, that restriction is gone. There is also a SILENT prerequisite — the release tolerance is 0.5*axial_slack in force units, so a coarse axial_slack leaves the DOF engaged while still reporting its reaction as 0, and the printed reactions stop summing to the applied load. This tool lowers axial_slack to 1e-3 when it writes a one-way condition (set keep_axial_slack to skip that). Beware that a support which lifts off can leave the structure unrestrained, and that a one-way support can break an eigen solve if the model also has a modal or buckling block.
+ONE-WAY SUPPORTS have a prerequisite this tool checks for you: analysis.options.rigid_strategy must be RigidMember (LinearMpc is a hard validation error). Tension/Compression members are fine alongside them. There is also a SILENT prerequisite — the release tolerance is 0.5*axial_slack in force units, so a coarse axial_slack leaves the DOF engaged while still reporting its reaction as 0, and the printed reactions stop summing to the applied load. This tool lowers axial_slack to 1e-3 when it writes a one-way condition (set keep_axial_slack to skip that). Beware that a support which lifts off can leave the structure unrestrained, and that a one-way support can break an eigen solve if the model also has a modal or buckling block.
 
-Reactions use ONE SIGN CONVENTION for every support type from engine 0.2.60: each row is the force the support applies to the structure, so reactions can be summed against the applied load without checking which kind of support produced each one. (Up to 0.2.59 a Spring DOF reported the spring force k*u, the negative of what a Fixed DOF reported for the same physical situation. If you are reading results solved on an older engine, that flip is still in them.) A stiffness curve (stiffness_curves) makes the spring load-dependent and forces the DOF to Spring. Under a LINEAR order (engine 0.2.108 and later) each load case and combination is solved at its own load with the curve iterated to its secant, so results do not superpose: a combination is not the sum of its load cases. NONLINEAR adds second-order effects on top. Note its driver is the EXTERNAL nodal load at that node, not the reaction, so a base-plate curve with no direct nodal load degenerates to the first point's stiffness.`;
+Reactions use ONE SIGN CONVENTION for every support type from engine 0.2.60: each row is the force the support applies to the structure, so reactions can be summed against the applied load without checking which kind of support produced each one. (Up to 0.2.59 a Spring DOF reported the spring force k*u, the negative of what a Fixed DOF reported for the same physical situation. If you are reading results solved on an older engine, that flip is still in them.) A stiffness curve (stiffness_curves) makes the spring load-dependent and forces the DOF to Spring. Under a LINEAR order (engine 0.2.108 and later) each load case and combination is solved at its own load with the curve iterated to its secant, so results do not superpose: a combination is not the sum of its load cases. NONLINEAR adds second-order effects on top. Its driver (depends_on) is a reaction component of this support, by its size unless signed is true.`;
 
 export function setSupport(args: SetSupportArgs): MutationResult {
   const parsed = parseModel(args.model);
@@ -559,7 +560,7 @@ export function setSupport(args: SetSupportArgs): MutationResult {
     if (type === "Spring" && curves[dof] === undefined) {
       if (k === undefined || !(k > 0)) {
         return fail(
-          `${dof} is "Spring" but ${dof}_stiffness is missing or not > 0. The solver fails with "Support <id> displacement ${dof} is Spring but stiffness is missing." Units: force/length for X/Y/Z, force*length/rad for RX/RY/RZ.`,
+          `${dof} is "Spring" but ${dof}_stiffness is missing or not > 0. The solver fails with "Support <id> displacement ${dof} is Spring but stiffness is missing." Units: force/length for X/Y/Z, force*length/rad for RX/RY/RZ; ${springUnit(dof, doc)} in this model.`,
         );
       }
       stiffness[dof] = k;
@@ -653,16 +654,14 @@ export function setSupport(args: SetSupportArgs): MutationResult {
     );
   }
 
-  if (curveArg.value != null) {
-    if (String(options.order ?? "").toLowerCase() !== "nonlinear") {
-      notes.push(CURVE_UNDER_LINEAR_NOTE);
-    }
-    notes.push(
-      "A support stiffness curve is driven by the EXTERNAL nodal load at that node, not by the reaction. With no nodal load applied directly at the supported node the curve degenerates to points[0] stiffness for every load level.",
-    );
-  }
+  if (
+    curveArg.value != null &&
+    String(options.order ?? "").toLowerCase() !== "nonlinear"
+  )
+    notes.push(CURVE_UNDER_LINEAR_NOTE);
 
   const unnamed = DOFS.filter((d) => !named.includes(d));
+  const springs = springTexts({ ...stiffness, ...curves }, doc);
   return {
     ok: true,
     model: doc,
@@ -681,6 +680,7 @@ export function setSupport(args: SetSupportArgs): MutationResult {
       warping:
         warpingType ??
         "Free (absent — the only DOF where absent really is free)",
+      ...(springs ? { springs } : {}),
       ...(unnamed.length
         ? {
             written_free: `${unnamed.join(", ")} were not named, so they were written explicitly as Free. Had they been left absent the solver would have treated them as FIXED.`,
@@ -917,7 +917,7 @@ export const SET_MEMBER_TOOL_DOC = `Set structural behaviour on one or more exis
 
 member_type: Normal (full 6-DOF beam), Truss (axial only — carries exactly zero moment), Tension (tie that drops out in compression), Compression (strut that drops out in tension), Rigid (near-rigid link; produces NO entry in results.member_results at all) or Cable (analytic elastic catenary; forces the whole solve onto the nonlinear path and only sags when analysis.options.enable_self_weight is true). Tension/Compression drop-out is governed by analysis.options.axial_slack in FORCE units — a member switches off when its axial force passes 0.5*axial_slack on the wrong side — so this tool lowers axial_slack to 1e-3 when it writes one (set keep_axial_slack to skip). With a coarse axial_slack the member never drops out and quietly behaves like a plain Truss. To build a truss use member_type Truss: two double-hinged Normal members meeting at a free node give a singular stiffness matrix.
 
-END RELEASES ARE A TRISTATE and that is the whole point: for each release DOF, null (or simply not naming it) = RIGID, 0.0 = FULLY RELEASED, and a positive number = a spring of that stiffness (force/length for vx/vy/vz, force*length/rad for mx/my/mz/warp). Release DOFs are in the MEMBER LOCAL frame. On an encastre beam, mz 0.0 at both ends gives exactly the simply supported wL^2/8. Each release object fully defines that end's hinge — DOFs you do not name are written as rigid — and passing "rigid" clears the release. A rotational release is rejected when it would leave a node with NO rotational stiffness at all, because the stiffness matrix would be singular: either a dead-end node (no other member frames in and the support does not restrain it) or a node where every member meeting there releases the same DOF. A plain pinned support does NOT hold a warp release: an absent warping_condition is free, unlike an absent RX/RY/RZ. Releasing the same vx, vy, vz or mx at BOTH ends of one member is refused outright: that one is singular at the element level, while my/mz/warp at both ends is an ordinary pin-pin beam.
+END RELEASES ARE A TRISTATE and that is the whole point: for each release DOF, null (or simply not naming it) = RIGID, 0.0 = FULLY RELEASED, and a positive number = a spring of that stiffness in the model's own units (force/length for vx/vy/vz, force*length/rad for mx/my/mz, force*length^2/rad for warp). Release DOFs are in the MEMBER LOCAL frame. On an encastre beam, mz 0.0 at both ends gives exactly the simply supported wL^2/8. Each release object fully defines that end's hinge — DOFs you do not name are written as rigid — and passing "rigid" clears the release. A rotational release is rejected when it would leave a node with NO rotational stiffness at all, because the stiffness matrix would be singular: either a dead-end node (no other member frames in and the support does not restrain it) or a node where every member meeting there releases the same DOF. A plain pinned support does NOT hold a warp release: an absent warping_condition is free, unlike an absent RX/RY/RZ. Releasing the same vx, vy, vz or mx at BOTH ends of one member is refused outright: that one is singular at the element level, while my/mz/warp at both ends is an ordinary pin-pin beam.
 
 A release object may also carry rotation_axes: "Global" or {"User":{"x":[...],"y":[...]}} takes mx/my/mz, their curves and their moment-rotation diagrams about those axes instead of the member's own — a beam at an angle in plan, pinned about the axis of the girder it hangs from, needs {"mx":0.0,"rotation_axes":"Global"}. A user frame's first axis runs along x and its second along y made square to it. Translations stay member-local, member results stay in member axes, and the axes stay fixed in space on the corotational path. A model whose hinges release in other axes is written with schema_version 3 (engine 0.2.68), so an older engine refuses it instead of solving the release about the member's axes.
 
@@ -1315,6 +1315,20 @@ export function setMember(args: SetMemberArgs): MutationResult {
   const turned = [start.value, end.value].some(
     (r) => r?.hinge.rotation_axes != null,
   );
+  const springsAt = (release: Release | null | undefined) =>
+    release
+      ? springTexts(
+          Object.fromEntries(
+            Object.entries(RELEASE_FIELDS).map(([dof, field]) => [
+              dof,
+              release.hinge[CURVE_FIELDS[dof]] ?? release.hinge[field],
+            ]),
+          ),
+          doc,
+        )
+      : undefined;
+  const startSprings = springsAt(start.value);
+  const endSprings = springsAt(end.value);
   return {
     ok: true,
     model: turned ? withSchemaVersionAtLeast(doc, 3) : doc,
@@ -1325,6 +1339,8 @@ export function setMember(args: SetMemberArgs): MutationResult {
       ...(endHingeId !== undefined ? { end_hinge: endHingeId } : {}),
       ...(start.value ? { start_released: start.value.released } : {}),
       ...(end.value ? { end_released: end.value.released } : {}),
+      ...(startSprings ? { start_springs: startSprings } : {}),
+      ...(endSprings ? { end_springs: endSprings } : {}),
       ...(rotation !== undefined ? { rotation_angle_deg: rotation } : {}),
       ...(loweredFrom !== undefined
         ? { axial_slack_lowered_from: loweredFrom }
@@ -1360,7 +1376,7 @@ export interface SetScissorHingeArgs {
 
 export const SET_SCISSOR_HINGE_TOOL_DOC = `Let a continuous beam turn or slide on the members it crosses (a scissor hinge, engine 0.2.68), with no link member or extra node: a rail resting on beams, a bracing pair crossing at a bolt. Name the beam by member_ids (or an existing member_set_id) and give the releases. Returns the model.
 
-releases is an object over tx, ty, tz (translations) and rx, ry, rz (rotations): 0.0 FREES that axis, a positive number is a spring between the beam and the node (force/length for t*, force*length/rad for r*), and an axis you do not name is HELD — the same tristate as a member hinge. {"rz":0.0} lets a beam in the XY plane turn on what it crosses; {"tx":0.0} lets it slide along X.
+releases is an object over tx, ty, tz (translations) and rx, ry, rz (rotations): 0.0 FREES that axis, a positive number is a spring between the beam and the node (in the model's units: force/length for t*, force*length/rad for r*), and an axis you do not name is HELD — the same tristate as a member hinge. {"rz":0.0} lets a beam in the XY plane turn on what it crosses; {"tx":0.0} lets it slide along X.
 
 The hinge goes on a MEMBER SET and applies wherever one of the set's members meets a member OUTSIDE the set (or a plate). Inside the set the members stay joined to each other, so the beam stays continuous. A set holding every member meets nothing and the solver refuses it, so when no set holds exactly these members they leave their sets for a new one; info lists the sets they were taken from. at_nodes limits the hinge to those nodes of the beam (a rail that slides over its first post only); omit it for every crossing.
 
@@ -1558,6 +1574,12 @@ export function setScissorHinge(args: SetScissorHingeArgs): MutationResult {
       `The members left member set(s) ${assigned.takenFrom.join(", ")} for set ${assigned.setId}; buckling lengths and design data on those sets no longer cover them.`,
     );
   }
+  const springs = springTexts(
+    Object.fromEntries(
+      Object.entries(SCISSOR_FIELDS).map(([dof, field]) => [dof, hinge[field]]),
+    ),
+    doc,
+  );
   return {
     ok: true,
     model: assigned.data as unknown as Doc,
@@ -1565,6 +1587,7 @@ export function setScissorHinge(args: SetScissorHingeArgs): MutationResult {
       member_set_id: assigned.setId,
       scissor_hinge_id: Number(hinge.id),
       members: memberIds,
+      ...(springs ? { springs } : {}),
       ...(nodes ? { at_nodes: nodes } : {}),
       ...(assigned.takenFrom.length
         ? { taken_from_sets: assigned.takenFrom }

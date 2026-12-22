@@ -231,7 +231,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.150.1";
+export const SERVER_VERSION = "2.151.2";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -1620,7 +1620,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
   // ── Tool: validate_model ───────────────────────────────────────────────
   defineTool(
     "validate_model",
-    "Check a FERS model against the solver's own schema WITHOUT solving it — free. Reports field-level errors (missing or wrong-typed fields, invalid enum values), broken id references (a member pointing at a node that does not exist, a load on a deleted member, duplicate ids), and warns about unknown fields under analysis.* — which matter because the engine skips those and gives you a default, with only a warning (ignored_input_fields) after the solve. Always run this before solve_model on a hand-authored model.",
+    "Check a FERS model against the solver's own schema WITHOUT solving it — free. Reports field-level errors (missing or wrong-typed fields, invalid enum values), broken id references (a member pointing at a node that does not exist, a load on a deleted member, duplicate ids), and warns about unknown fields under analysis.* (the engine skips those and gives you a default, with only a warning, ignored_input_fields, after the solve) and about a steel whose E is not near 200 GPa in the model's own unit. Always run this before solve_model on a hand-authored model.",
     {
       model: jsonString()
         .optional()
@@ -2782,7 +2782,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       supports: jsonString()
         .optional()
         .describe(
-          'JSON object mapping a 1-based node number to "fixed" / "pinned" / "slides_x|y|z" (free along that axis) / "holds_x|y|z" (only that translation held) / "free", or to a DOF object {"X":"fixed","Y":"fixed","RZ":1.0e7} where a NUMBER is a spring stiffness. "roller_*" means slides_* here but holds_* in set_support. Required.',
+          'JSON object mapping a 1-based node number to "fixed" / "pinned" / "slides_x|y|z" (free along that axis) / "holds_x|y|z" (only that translation held) / "free", or to a DOF object {"X":"fixed","Y":"fixed","RZ":1.0e7} where a NUMBER is a spring in N/m or N·m/rad. "roller_*" means slides_* here but holds_* in set_support. Required.',
         ),
       plane: z
         .string()
@@ -3077,8 +3077,12 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       wpl_y: looseNumber().describe("Plastic modulus about y, m³."),
       wpl_z: looseNumber().describe("Plastic modulus about z, m³."),
       i_w: looseNumber().describe("Warping constant, m⁶."),
-      a_sy: looseNumber().describe("Shear area along local y, m²."),
-      a_sz: looseNumber().describe("Shear area along local z, m²."),
+      a_sy: looseNumber().describe(
+        "Shear area for force along local z (bending about y), m².",
+      ),
+      a_sz: looseNumber().describe(
+        "Same, force along y (bending about z): an I's web.",
+      ),
       ec3: jsonString()
         .optional()
         .describe(
@@ -3092,7 +3096,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       material: jsonString()
         .optional()
         .describe(
-          "A list_materials preset, a material in the model (id or name), or your own values as build_model's material takes them.",
+          "A list_materials preset, a material in the model (id or name), or your own values as build_model's material takes them. Omitted: a section being replaced keeps its own, a new one takes the model's first.",
         ),
       apply_to: jsonString()
         .optional()
@@ -3140,25 +3144,23 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       RY: z.string().optional().describe("Same, rotation about global Y."),
       RZ: z.string().optional().describe("Same, rotation about global Z."),
       warping: z.string().optional().describe("Warping DOF condition."),
-      X_stiffness: looseNumber().describe("N/m — required when X is Spring."),
-      Y_stiffness: looseNumber().describe("N/m — required when Y is Spring."),
-      Z_stiffness: looseNumber().describe("N/m — required when Z is Spring."),
+      X_stiffness: looseNumber().describe(
+        "Spring X: force/length in the model's units.",
+      ),
+      Y_stiffness: looseNumber().describe("Same, spring Y."),
+      Z_stiffness: looseNumber().describe("Same, spring Z."),
       RX_stiffness: looseNumber().describe(
-        "N·m/rad — required when RX is Spring.",
+        "Spring RX: force·length/rad in the model's units.",
       ),
-      RY_stiffness: looseNumber().describe(
-        "N·m/rad — required when RY is Spring.",
-      ),
-      RZ_stiffness: looseNumber().describe(
-        "N·m/rad — required when RZ is Spring.",
-      ),
+      RY_stiffness: looseNumber().describe("Same, spring RY."),
+      RZ_stiffness: looseNumber().describe("Same, spring RZ."),
       warping_stiffness: looseNumber().describe(
-        "Required when warping is Spring.",
+        "Spring warping: force·length²/rad.",
       ),
       stiffness_curves: jsonString()
         .optional()
         .describe(
-          'Nonlinear support springs: {"Y":{"depends_on":"Fy","points":[[0,1e5],[10000,1e6]]}}. Forces that DOF to Spring and the analysis to NONLINEAR.',
+          'Nonlinear support springs: {"Y":{"depends_on":"Fy","points":[[0,1e5],[10000,1e6]]}}, points as [force or moment, stiffness] in the model\'s units. Forces that DOF to Spring.',
         ),
       classification: z.string().optional().describe("Free-text label."),
       keep_axial_slack: looseBoolean().describe(
@@ -3189,7 +3191,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       start_release: jsonString()
         .optional()
         .describe(
-          'End release at the START node, in the MEMBER LOCAL frame: {"mz":0.0} releases the major-axis moment. CAREFUL: an unnamed DOF or null means RIGID, 0.0 means FULLY RELEASED, and a positive number is a rotational spring (N·m/rad). Add "rotation_axes":"Global" (or {"User":{"x":[...],"y":[...]}}) to take mx/my/mz about other axes. Use "rigid" to clear.',
+          'End release at the START node, in the MEMBER LOCAL frame: {"mz":0.0} releases the major-axis moment. CAREFUL: an unnamed DOF or null means RIGID, 0.0 means FULLY RELEASED, and a positive number is a spring in the model\'s units (force·length/rad for mz). Add "rotation_axes":"Global" (or {"User":{"x":[...],"y":[...]}}) to take mx/my/mz about other axes. Use "rigid" to clear.',
         ),
       end_release: jsonString().optional().describe("Same, at the END node."),
       start_offset: jsonString()
@@ -3324,7 +3326,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           "JSON array of EXISTING node ids to hang the plate off, e.g. [1,3,8,6].",
         ),
       thickness: looseNumber().describe(
-        "Plate thickness in metres. Required, > 0.",
+        "Plate thickness in the model's length unit (default metres). Required, > 0.",
       ),
       material_id: looseNumber().describe(
         "Existing model.materials id. Defaults to the first material.",
@@ -3342,7 +3344,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           "auto | structured | unstructured (Delaunay — required for openings).",
         ),
       target_size: looseNumber().describe(
-        "Element edge length for the unstructured mesher, in metres.",
+        "Element edge length for the unstructured mesher, in model length units.",
       ),
       element_shape: z.string().optional().describe("auto | triangle | quad."),
       theory: z
@@ -3362,7 +3364,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           "[x,y,z] setting the plate's local axes, which fix the sign and meaning of mx/my/mxy. Defaults to the first edge.",
         ),
       offset: looseNumber().describe(
-        "Offset of the plate mid-surface, metres.",
+        "Offset of the plate mid-surface, model length units.",
       ),
       stiffness_modifier_membrane: looseNumber().describe(
         "Multiplier on membrane stiffness.",
@@ -3418,7 +3420,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .optional()
         .describe("Existing node ids bounding the hole instead."),
       target_size: looseNumber().describe(
-        "Mesh size around the hole, metres. Openings force the Delaunay mesher.",
+        "Mesh size around the hole, in model length units. Openings force the Delaunay mesher.",
       ),
       opening_id: looseNumber().describe("Overwrite this opening id."),
     },
@@ -3439,7 +3441,9 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       ),
       divisions_u: looseNumber().describe("Cells along the first edge."),
       divisions_v: looseNumber().describe("Cells along the other edge."),
-      thickness: looseNumber().describe("Plate thickness in metres."),
+      thickness: looseNumber().describe(
+        "Plate thickness in the model's length unit (default metres).",
+      ),
       material_id: looseNumber().describe("Existing model.materials id."),
       theory: z
         .string()
@@ -3480,7 +3484,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         "A solved FERS document (or just its `results` block) from solve_model.",
       ),
       thickness: looseNumber().describe(
-        "Plate thickness in metres — needed to turn moments and forces into extreme-fibre stresses.",
+        "Plate thickness in model length units, for the extreme-fibre stresses.",
       ),
       case_or_combination: z
         .string()
@@ -3497,7 +3501,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           "JSON array from: deflection, nx, ny, nxy, mx, my, mxy, qx, qy, von_mises, sigma_x, sigma_y, tau_xy, principal_max, principal_min.",
         ),
       yield_stress: looseNumber().describe(
-        "Yield stress in Pa — adds a von Mises utilization if given.",
+        "Yield stress as the model's material has it: adds a von Mises utilization.",
       ),
     },
     // Read-only: it consumes results and returns a summary, not a model, so it
@@ -4371,8 +4375,18 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         }
         // What build_model and the preflight said must reach the reader: a
         // column turned the weak way or a skipped load changes every number.
+        const supports = (built.json.supports ?? []) as Array<{
+          nodes: number[];
+          springs?: Record<string, string>;
+        }>;
         const warnings = [
           ...((built.json.warnings as unknown[] | undefined) ?? []),
+          ...supports.flatMap((row) =>
+            Object.entries(row.springs ?? {}).map(
+              ([dof, k]) =>
+                `Support at node ${row.nodes.join(", ")}: ${dof} is a spring of ${k}.`,
+            ),
+          ),
           ...(built.json.auto_rotation
             ? [
                 `Members ${(built.json.auto_rotation as { members: number[] }).members.join(", ")} were turned 90 degrees so their strong axis takes the sway in this plane.`,

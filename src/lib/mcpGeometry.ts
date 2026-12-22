@@ -70,6 +70,11 @@ import {
 } from "~/lib/mcp-modelBuilders";
 import { getLibrarySection } from "~/lib/librarySections";
 import {
+  materialToModelUnits,
+  metresPerModelLength,
+  sectionToModelUnits,
+} from "~/lib/section/modelUnits";
+import {
   rectangleSides,
   reinforcementOfLayout,
 } from "~/lib/section/reinforcement";
@@ -77,6 +82,8 @@ import { resolveMaterialValue } from "~/lib/beamParamAliases";
 import { miss, missedOption, type Miss } from "~/lib/mcp-core/miss";
 import { FREE_MEMBER_LIMIT, PRO_MEMBER_LIMIT } from "~/lib/limits";
 import { solveAssumptions } from "~/lib/solveAssumptions";
+import { springTexts } from "~/lib/springUnits";
+import { isSteel, steelModulusProblem } from "~/lib/steelModulus";
 
 // The FERS document is an open JSON schema that grows with the engine; typing it
 // structurally here would only duplicate src/types/generated.ts and go stale.
@@ -733,12 +740,12 @@ function parametricSection(
 // create_section
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const CREATE_SECTION_TOOL_DOC = `Add or replace a cross-section on an existing FERS model and optionally assign it to members. Takes the model JSON, mutates model.sections (and model.materials when a new material is introduced), returns the model.
+export const CREATE_SECTION_TOOL_DOC = `Add or replace a cross-section on an existing FERS model and optionally assign it to members. Give the numbers below in mm and SI: the section, and a new material, are stored in the model's own units.
 
 THREE WAYS TO DEFINE IT:
 1) LIBRARY — shape:"library" with library_name (or just \`name\`) set to a library profile — European IPE/HEA/HEB/HEM/UPE/RHS/SHS/CHS/L or UK UB/UC/PFC, e.g. "IPE300", "HEB240", "CHS 114.3x5", "RHS 100x50x5", "UB 457x191x67". This is the ONLY way to get exact rolled-profile properties (root fillets included) and it carries every EC3 modulus. Prefer it whenever a standard profile fits.
 2) PARAMETRIC — shape:"rect" (h_mm, b_mm), "circle" (d_mm), "chs" (d_mm, t_mm), "rhs"/"shs"/"box" (h_mm, b_mm, t_mm) or "i" (h_mm, b_mm, tf_mm, tw_mm), dimensions in MILLIMETRES. rect/circle/chs are exact and rhs area+inertias are exact (its Bredt torsion J is ~2% low), but the "i" generator assumes SHARP fillets: against a real rolled IPE300 it is 3.6% low on area, 4.3% low on i_z and 22% low on J. Use "i" for WELDED plate girders, not for rolled profiles.
-3) CUSTOM — shape:"custom" with your own SI numbers. area, i_y, i_z and j are all MANDATORY and strictly positive; a missing one is a hard parse error and a MISTYPED one is silently ignored (Section has no deny_unknown_fields), giving a wrong answer that still solves.
+3) CUSTOM — shape:"custom" with your own SI numbers. area, i_y, i_z and j are MANDATORY and strictly positive, h_mm and b_mm too in a model not in metres; a MISTYPED one is silently ignored, giving a wrong answer that still solves.
 
 AXIS CONVENTION: local z is the STRONG axis. For depth h and width b, i_z = b·h³/12 (strong, resists gravity on a horizontal member) and i_y = h·b³/12 (weak). Getting these the wrong way round is the most common authoring error and the solver cannot detect it.
 
@@ -774,14 +781,18 @@ export interface CreateSectionArgs {
   apply_to?: unknown;
 }
 
-/** The id of a material with these properties, appended when the model has none. */
+/**
+ * The id of a material with these properties, appended when the model has none.
+ * `doc` gives the units to store it in; without one they are SI.
+ */
 function materialIdOf(
   materials: Doc[],
   choice: MaterialChoice,
+  doc?: Doc,
 ): { id: number; added?: string } {
   const props = ({ id: _id, name: _name, ...rest }: Doc) =>
     JSON.stringify(rest);
-  const want = material(0, choice);
+  const want = materialToModelUnits(material(0, choice), doc);
   const same = materials.find((m) => props(m) === props(want));
   if (same) return { id: same.id as number };
   const id = nextId(materials);
@@ -789,27 +800,38 @@ function materialIdOf(
   return { id, added: want.name };
 }
 
-/** Resolve `material` to an id, appending a preset or own material to the model if it is new. */
+/**
+ * Resolve `material` to an id, appending a preset or own material to the model
+ * if it is new. With none given: `kept`, that of the section being replaced, or
+ * the model's first.
+ */
 function resolveMaterial(
-  modelBlock: Doc,
+  doc: Doc,
   wanted: unknown,
+  kept?: unknown,
 ): { ok: true; id: number; added?: string } | Failed {
-  const materials = listOf(modelBlock, "materials");
+  const materials = listOf(doc.model as Doc, "materials");
+  const append = (key: MaterialPreset) => {
+    const id = nextId(materials);
+    const added = materialToModelUnits(material(id, key), doc);
+    materials.push(added);
+    return { ok: true as const, id, added: added.name };
+  };
   if (
     (wanted !== null && typeof wanted === "object") ||
     (typeof wanted === "string" && wanted.trim().startsWith("{"))
   ) {
     const own = resolveMaterialArg(wanted, "steel_S355");
     if (!own.ok) return own;
-    return { ok: true, ...materialIdOf(materials, own.value ?? "steel_S355") };
+    const choice = own.value ?? "steel_S355";
+    return { ok: true, ...materialIdOf(materials, choice, doc) };
   }
   const want = wanted == null ? "" : String(wanted).trim();
 
   if (!want) {
-    if (materials.length) return { ok: true, id: materials[0].id as number };
-    const id = nextId(materials);
-    materials.push(material(id, "steel_S355"));
-    return { ok: true, id, added: MATERIAL_PRESETS.steel_S355.name };
+    const present = materials.find((m) => m.id === kept) ?? materials[0];
+    if (present) return { ok: true, id: present.id as number };
+    return append("steel_S355");
   }
 
   const asId = coerceNumber(want);
@@ -834,9 +856,7 @@ function resolveMaterial(
       (m) => typeof m.name === "string" && norm(m.name) === norm(preset.name),
     );
     if (existing) return { ok: true, id: existing.id as number };
-    const id = nextId(materials);
-    materials.push(material(id, key as MaterialPreset));
-    return { ok: true, id, added: preset.name };
+    return append(key as MaterialPreset);
   }
 
   return {
@@ -844,6 +864,63 @@ function resolveMaterial(
     error: `material "${want}" is neither a preset (${Object.keys(MATERIAL_PRESETS).join(", ")}) nor a material already in this model (${materials.map((m) => `${m.id} "${String(m.name)}"`).join(", ") || "none"}).`,
     misses: [miss("material", want)],
   };
+}
+
+/**
+ * A section's numbers are SI whatever the model's units. Read off an inch or
+ * foot model instead, they convert to a section far too stiff or too strong,
+ * which solves and passes its checks. The box it fits in tells the two apart,
+ * all but an area in ft² and a j in ft⁴.
+ */
+function numbersNotSi(section: Doc, doc: Doc): string | null {
+  if (metresPerModelLength(doc) === 1) return null;
+  const { name, area, h, b, i_y, i_z } = section;
+  const give = `Give every number in m², m³, m⁴ and m⁶, area and j too, whatever the model's unit (${doc.settings.unit_settings.lengthUnit}): they are converted for you.`;
+  if (h == null || b == null)
+    return `section "${name}": give h_mm and b_mm too, the box it fits in, which shows whether its numbers are SI. ${give}`;
+  // No radius of gyration is over half the side; 20 % to spare.
+  const inertia = 0.3 * area;
+  // Ten times I / (side / 2): a cracked I may stand beside gross moduli.
+  const w_y = (20 * i_y) / b;
+  const w_z = (20 * i_z) / h;
+  const shear = 1.25 * area;
+  const most: Record<string, number> = {
+    area: 10 * h * b, // a transformed section counts its steel n times
+    i_y: inertia * b ** 2,
+    i_z: inertia * h ** 2,
+    j: inertia * (h ** 2 + b ** 2),
+    i_w: area * (h * b) ** 2,
+    wel_y: w_y,
+    wpl_y: w_y,
+    wel_y_eff: w_y,
+    wel_z: w_z,
+    wpl_z: w_z,
+    wel_z_eff: w_z,
+    a_sy: shear,
+    a_sz: shear,
+    a_eff: shear,
+    a_v_y: shear,
+    a_v_z: shear,
+    z_j: Math.max(h, b),
+  };
+  const given: Doc = { ...section.ec3, ...section };
+  const digits = (v: number) => Number(v.toPrecision(3));
+  const over = Object.keys(most)
+    .filter((k) => Math.abs(given[k]) > most[k]!)
+    .map((k) => `${k} ${digits(given[k])} (at most ${digits(most[k]!)})`);
+  if (!over.length) return null;
+  return `section "${name}": too large for ${digits(h * 1000)} × ${digits(b * 1000)} mm: ${over.join(", ")}. ${give} i_z goes with h_mm, i_y with b_mm.`;
+}
+
+/** Which units a model that is not in SI got its numbers in. */
+function unitsNote(doc: Doc): string | null {
+  const units = [
+    ["lengthUnit", "m"],
+    ["pressureUnit", "Pa"],
+    ["densityUnit", "kg/m3"],
+  ].map(([key, si]) => [doc.settings?.unit_settings?.[key!] ?? si, si]);
+  if (units.every(([unit, si]) => unit === si)) return null;
+  return `Units of this model: ${units.map(([unit]) => unit).join(", ")}. The section, a new material and \`properties\` are in those; what you give stays mm and SI.`;
 }
 
 export function createSection(args: CreateSectionArgs): MutationResult {
@@ -864,13 +941,16 @@ export function createSection(args: CreateSectionArgs): MutationResult {
   }
   const name = args.name.trim();
 
-  const mat = resolveMaterial(modelBlock, args.material);
-  if (!mat.ok) return fail(mat.error, mat.misses);
-
   const sections = listOf(modelBlock, "sections");
   const existingIdx = sections.findIndex(
     (s) => typeof s?.name === "string" && norm(s.name) === norm(name),
   );
+  const mat = resolveMaterial(
+    doc,
+    args.material,
+    sections[existingIdx]?.material,
+  );
+  if (!mat.ok) return fail(mat.error, mat.misses);
   const id =
     existingIdx >= 0 ? (sections[existingIdx].id as number) : nextId(sections);
 
@@ -884,7 +964,21 @@ export function createSection(args: CreateSectionArgs): MutationResult {
 
   const built = buildSection(spec, id, mat.id);
   if (!built.ok) return fail(built.error, built.misses);
-  const { section, shape, notes } = built.build;
+  const { shape, notes } = built.build;
+  const notSi = numbersNotSi(built.build.section, doc);
+  if (notSi) return fail(notSi);
+  const materials = listOf(modelBlock, "materials");
+  const used = materials.find((m) => m.id === mat.id);
+  const pressureUnit = doc.settings?.unit_settings?.pressureUnit;
+  const oddSteel = steelModulusProblem(used, pressureUnit);
+  if (oddSteel) notes.push(oddSteel);
+  const noMaterial = !String(args.material ?? "").trim();
+  if (noMaterial && shape === "library" && used && !isSteel(used, pressureUnit))
+    notes.push(
+      `No \`material\` was given, so this steel profile is in "${used.name}". Name a steel if it should be one.`,
+    );
+  const section = sectionToModelUnits(built.build.section, doc);
+  const units = unitsNote(doc);
 
   if (existingIdx >= 0) sections[existingIdx] = section;
   else sections.push(section);
@@ -926,6 +1020,16 @@ export function createSection(args: CreateSectionArgs): MutationResult {
         );
       }
     }
+    if (noMaterial) {
+      const had = chosen.map(
+        (m) => sections.find((s) => s.id === m.section)?.material,
+      );
+      const left = materials.filter((m) => m !== used && had.includes(m.id));
+      if (left.length)
+        notes.push(
+          `No \`material\` was given, so members in ${left.map((m) => `"${m.name}" (id ${m.id})`).join(" and ")} are now in "${used?.name}" (id ${mat.id}). Give the material they should have.`,
+        );
+    }
     for (const m of chosen) {
       m.section = id;
       applied.push(m.id as number);
@@ -941,6 +1045,7 @@ export function createSection(args: CreateSectionArgs): MutationResult {
       shape,
       replaced_existing: existingIdx >= 0,
       material_id: mat.id,
+      material: used?.name,
       ...(mat.added ? { material_added: mat.added } : {}),
       properties: {
         area: section.area,
@@ -951,6 +1056,7 @@ export function createSection(args: CreateSectionArgs): MutationResult {
         ...(section.wpl_z != null ? { wpl_z: section.wpl_z } : {}),
         ...(section.i_w != null ? { i_w: section.i_w } : {}),
       },
+      ...(units ? { units_note: units } : {}),
       applied_to_members: applied.length ? applied : null,
       ...(notes.length ? { notes } : {}),
     },
@@ -1334,7 +1440,13 @@ function supportRows(
 ) {
   const rows = new Map<
     string,
-    { nodes: number[]; preset?: string; holds: string; free: string }
+    {
+      nodes: number[];
+      preset?: string;
+      holds: string;
+      free: string;
+      springs?: Record<string, string>;
+    }
   >();
   const list = (dofs: string[]) => dofs.join(" ") || "nothing";
   for (const [node, preset] of [...presetOf.entries()].sort(
@@ -1347,7 +1459,10 @@ function supportRows(
         dofs[d].condition_type === "Spring" ? `${d}(spring)` : d,
       ),
     );
-    const key = `${preset ?? ""}|${holds}`;
+    const springs = springTexts(
+      Object.fromEntries(DOF_NAMES.map((d) => [d, dofs[d].stiffness])),
+    );
+    const key = JSON.stringify([preset, holds, springs]);
     const row = rows.get(key);
     if (row) row.nodes.push(node);
     else {
@@ -1356,6 +1471,7 @@ function supportRows(
         ...(preset ? { preset } : {}),
         holds,
         free: list(DOF_NAMES.filter((d) => dofs[d].condition_type === "Free")),
+        ...(springs ? { springs } : {}),
       });
     }
   }

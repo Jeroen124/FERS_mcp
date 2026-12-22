@@ -26,6 +26,7 @@ import openapiRaw from "~/types/openapi.json";
 import { schemaProperties } from "~/lib/unityCheckAuthoring";
 import { frameProblem } from "~/lib/releaseAxes";
 import { aliasesForAllowedValues } from "~/lib/engineEnumAliases";
+import { steelModulusProblem } from "~/lib/steelModulus";
 
 export type Severity = "error" | "warning";
 
@@ -648,6 +649,21 @@ function validateSelfWeight(doc: Doc, problems: ValidationProblem[]) {
   );
 }
 
+function warnSteelModulus(doc: Doc, problems: ValidationProblem[]) {
+  const materials = doc?.model?.materials;
+  if (!Array.isArray(materials)) return;
+  const unit = doc.settings?.unit_settings?.pressureUnit;
+  materials.forEach((m: Doc, i) => {
+    const message = steelModulusProblem(m, unit);
+    if (message)
+      problems.push({
+        path: `model.materials[${i}].e_mod`,
+        message,
+        severity: "warning",
+      });
+  });
+}
+
 // ─── Entry point ─────────────────────────────────────────────────────────────
 
 export function validateModelDeep(jsonData: string): ValidationReport {
@@ -718,6 +734,7 @@ export function validateModelDeep(jsonData: string): ValidationReport {
   validateScissorHinges(doc as Doc, problems);
   validateSelfWeight(doc as Doc, problems);
   warnUnknownAnalysisKeys(doc as Doc, problems);
+  warnSteelModulus(doc as Doc, problems);
 
   const errors = problems.filter((p) => p.severity === "error");
   const warnings = problems.filter((p) => p.severity === "warning");

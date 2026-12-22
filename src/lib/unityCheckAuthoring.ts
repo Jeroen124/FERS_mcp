@@ -173,7 +173,7 @@ const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
   {
     root: "Material",
     topic: "geometry",
-    what: "Isotropic material: e_mod, g_mod, density, yield_stress (SI).",
+    what: "Isotropic material: e_mod, g_mod, density, yield_stress, in the model's units.",
   },
   {
     root: "NodalSupport",
