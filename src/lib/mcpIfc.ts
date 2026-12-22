@@ -325,6 +325,10 @@ export function notes(
     out.push(
       `Supports above the lowest level: ${report.raisedSupports}. A column that starts on a slab, a wall or a beam that was not read is held there instead.`,
     );
+  if (report.builtUp)
+    out.push(
+      `Bars drawn as two or more parallel parts, such as a double angle: ${report.builtUp}. Only the longest part is read, so their section is too small: give them their full section (create_section, set_member) before solving. Their names in the file: ${report.builtUpNames.slice(0, 20).join(", ")}${report.builtUpNames.length > 20 ? ", …" : ""}.`,
+    );
   if (report.profiles.some((p) => p.sizeDiffers))
     out.push(
       "A profile marked size_differs has a library name with another size than the file draws, so the outline in the file is used.",

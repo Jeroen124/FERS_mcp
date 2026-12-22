@@ -83,23 +83,32 @@ export function withTimberDefaults<
 /** 1.5 × 0.7 etc. produce float noise (1.0499999…) — keep factors readable. */
 const round = (x: number): number => Math.round(x * 1000) / 1000;
 
-/**
- * Best-effort action-type guess from a load-case name (used as the dialog
- * default; the user confirms). Falls back to imposed (Q).
- */
-export function guessActionType(name: string): ActionType {
-  const n = name.toLowerCase();
+/** Wind, not "window", "winding", "Seilwinde" (a winch) or "Schwinden" (shrinkage). */
+export const WIND_WORD =
+  /\bwind(?!ow|ing|en|e\b|lass|\W*turbine)|wind\b(?!\W*turbine)/;
+
+/** The action type a load case's name states, or null where it does not tell. */
+export function actionTypeInName(name: string): ActionType | null {
+  const n = name.toLowerCase().replace(/_/g, " ");
   // A name that opens with its EN 1990 symbol says it outright: "G grating",
   // "Gk1", "Q imposed", "S - Snow". "SW" and "Gravel" do not match.
   const symbol = /^([gqsw])(?:k?\d*)(?=$|[\s_:(-])/.exec(n);
   if (symbol) return symbol[1].toUpperCase() as ActionType;
-  // "SW" is the self-weight case build_model adds.
-  if (/self[\s_-]?weight|dead|permanent|eigengewicht|\bdl\b|\bsw\b/.test(n))
+  if (/self[\s-]?weight|dead|permanent|eigen[\s-]?gewicht|\bs?dl\b/.test(n))
     return "G";
   if (/snow|sneeuw/.test(n)) return "S";
-  if (/wind/.test(n)) return "W";
-  return "Q";
+  if (WIND_WORD.test(n)) return "W";
+  // The self-weight case build_model adds; beside "wind" it is a direction.
+  if (/\bsw\b/.test(n)) return "G";
+  return /\blive\b|imposed/.test(n) ? "Q" : null;
 }
+
+/**
+ * Best-effort action-type guess from a load-case name (used as the dialog
+ * default; the user confirms). Falls back to imposed (Q).
+ */
+export const guessActionType = (name: string): ActionType =>
+  actionTypeInName(name) ?? "Q";
 
 export function generateEc0Combinations(
   loadCases: GeneratorLoadCase[],

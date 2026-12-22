@@ -31,15 +31,18 @@
 import { miss, missedOption, type Miss } from "~/lib/mcp-core/miss";
 import { schemaProperties } from "~/lib/unityCheckAuthoring";
 import {
+  actionTypeInName,
   generateEc0Combinations,
-  guessActionType,
   withTimberDefaults,
   type ActionType,
   type GeneratorLoadCase,
 } from "~/lib/combinationGenerator";
 import {
-  ASCE_ACTIONS,
+  actionAfterEn1990,
+  asceActionOf,
+  en1990KindOf,
   generateAsce7Combinations,
+  guessAsceAction,
   type AsceAction,
 } from "~/lib/asce7Combinations";
 import { solveAssumptions } from "~/lib/solveAssumptions";
@@ -874,6 +877,57 @@ export function addLoadCombination(args: AddCombinationArgs): MutationResult {
 
 // ─── EN 1990 combination generator ───────────────────────────────────────────
 
+/**
+ * The `actions` argument, {"1":"G"} or [{"load_case_id":1,"action":"G"}], by load case
+ * id. An entry that cannot be used is refused: dropped, its case would go in by its
+ * name without a word.
+ */
+function declaredActions<A>(
+  json: unknown,
+  cases: Doc[],
+  symbols: Record<string, A>,
+  known: string,
+): { ok: true; declared: Map<number, A> } | { ok: false; error: string } {
+  const a = parseJsonArg(json, "actions");
+  if (!a.ok) return a;
+  const given = a.value ?? [];
+  const entries: unknown[] = Array.isArray(given)
+    ? given
+    : typeof given === "object"
+      ? Object.entries(given).map(([load_case_id, action]) => ({
+          load_case_id,
+          action: action as unknown,
+        }))
+      : [given];
+  const declared = new Map<number, A>();
+  const unusable: string[] = [];
+  for (const entry of entries) {
+    const id = coerceNumber((entry as Doc)?.load_case_id);
+    const symbol = String((entry as Doc)?.action)
+      .replace(/[\s_]/g, "")
+      .toUpperCase();
+    if (
+      id !== undefined &&
+      cases.some((c) => c?.id === id) &&
+      symbol in symbols
+    )
+      declared.set(id, symbols[symbol]);
+    else unusable.push(JSON.stringify(entry));
+  }
+  if (!unusable.length) return { ok: true, declared };
+  return {
+    ok: false,
+    error: `actions: cannot use ${unusable.join(", ")}. Give load case ids (${cases.map((c) => `${c.id} "${c.name}"`).join(", ")}), each with ${known}: {"${cases[0].id}":"…"} or [{"load_case_id":${cases[0].id},"action":"…"}].`,
+  };
+}
+
+const EN_SYMBOLS: Record<string, ActionType> = {
+  G: "G",
+  Q: "Q",
+  S: "S",
+  W: "W",
+};
+
 export interface GenerateEc0Args {
   model: unknown;
   actions?: unknown;
@@ -904,39 +958,20 @@ export function generateLoadCombinationsEc0(
     );
   }
 
-  const a = parseJsonArg(args.actions, "actions");
-  if (!a.ok) return fail(a.error);
+  const given = declaredActions(
+    args.actions,
+    cases,
+    EN_SYMBOLS,
+    "G, Q, S or W",
+  );
+  if (!given.ok) return given;
+  const { declared } = given;
 
-  // {"1":"G","2":"S"} or [{"load_case_id":1,"action":"G"}]. Anything omitted is
-  // guessed from the case name, exactly as the web dialog pre-fills it.
-  const declared = new Map<number, ActionType>();
-  const record = (id: unknown, action: unknown) => {
-    const n = coerceNumber(id);
-    const t = String(action ?? "").toUpperCase();
-    if (n !== undefined && ["G", "Q", "S", "W"].includes(t)) {
-      declared.set(n, t as ActionType);
-    }
-  };
-  if (Array.isArray(a.value)) {
-    for (const x of a.value) {
-      record((x as Doc)?.load_case_id, (x as Doc)?.action);
-    }
-  } else if (a.value && typeof a.value === "object") {
-    for (const [k, v] of Object.entries(a.value as Record<string, unknown>)) {
-      record(k, v);
-    }
-  }
-  for (const id of declared.keys()) {
-    if (!cases.some((c) => c?.id === id)) {
-      return fail(`actions references load case ${id}, which does not exist.`);
-    }
-  }
-
+  // What is not declared is as saved, or by its name, as the web dialog opens it.
   const generatorCases: GeneratorLoadCase[] = cases.map((c) => ({
     id: c.id as number,
     name: String(c.name ?? `LC ${c.id}`),
-    actionType:
-      declared.get(c.id as number) ?? guessActionType(String(c.name ?? "")),
+    actionType: declared.get(c.id as number) ?? en1990KindOf(c),
   }));
 
   const truthy = (v: unknown, dflt: boolean) =>
@@ -954,10 +989,41 @@ export function generateLoadCombinationsEc0(
   analysis.load_combinations = replace
     ? generated
     : [...existing, ...generated];
+  const kindOf = (id: unknown): ActionType =>
+    generatorCases.find((c) => c.id === id)?.actionType ?? "Q";
+  const list = (which: Doc[]): string =>
+    which.map((c) => `${c.id} "${c.name}"`).join(", ");
+  const nameOf = (c: Doc): string => String(c.name ?? "");
+  const assumed = cases.filter((c) => !declared.has(c.id as number));
+  const unknown = assumed.filter(
+    (c) =>
+      !c.action && !guessAsceAction(nameOf(c)) && !actionTypeInName(nameOf(c)),
+  );
+  const renamed = assumed.filter(
+    (c) =>
+      c.action &&
+      guessAsceAction(nameOf(c)) &&
+      en1990KindOf({ name: nameOf(c) }) !== kindOf(c.id),
+  );
+  const seismic = cases.filter(
+    (c) => (c.action ?? guessAsceAction(nameOf(c))) === "Seismic",
+  );
+  const warnings = [
+    unknown.length &&
+      `Taken as imposed (Q), since the name does not tell: load case ${list(unknown)}. Give it in actions if it is another.`,
+    renamed.length &&
+      `Taken as saved, not as named: load case ${renamed.map((c) => `${c.id} "${c.name}" (${kindOf(c.id)})`).join(", ")}. Give it in actions if the name is right.`,
+    seismic.length &&
+      `Load case ${list(seismic)} is an earthquake load: the seismic situation of EN 1990 (6.12) is not made here, and it went in as ${kindOf(seismic[0].id)}.`,
+  ].filter(Boolean);
   // The timber check's k_mod and creep read these; a value given stays.
   analysis.load_cases = withTimberDefaults(
-    cases as { id: number }[],
-    (id) => generatorCases.find((c) => c.id === id)?.actionType ?? "Q",
+    cases.map((c) =>
+      declared.has(c.id as number)
+        ? { ...c, action: actionAfterEn1990(c, kindOf(c.id)) }
+        : c,
+    ) as { id: number }[],
+    kindOf,
   );
 
   return {
@@ -971,12 +1037,13 @@ export function generateLoadCombinationsEc0(
           load_case_id: c.id,
           name: c.name,
           action: c.actionType,
-          source: declared.has(c.id) ? "declared" : "guessed from the name",
+          source: declared.has(c.id) ? "declared" : sourceOf(lc),
           // For the EN 1995 timber check: from the action, unless the model set them.
           load_duration: lc?.load_duration ?? null,
           psi_2: lc?.psi_2 ?? null,
         };
       }),
+      ...(warnings.length ? { warning: warnings.join(" ") } : {}),
       combinations: generated.map((c) => ({
         id: c.id,
         name: c.name,
@@ -985,6 +1052,9 @@ export function generateLoadCombinationsEc0(
     },
   };
 }
+
+const sourceOf = (loadCase: Doc | undefined): string =>
+  loadCase?.action ? "saved on the case" : "guessed from the name";
 
 // ─── ASCE 7-22 combination generator ─────────────────────────────────────────
 
@@ -999,7 +1069,7 @@ export interface GenerateAsce7Args {
   replace_existing?: unknown;
 }
 
-const ASCE_SYMBOLS: Record<string, AsceAction> = {
+const ASCE_SYMBOLS: Record<string, AsceAction | null> = {
   D: "Dead",
   DEAD: "Dead",
   L: "Live",
@@ -1014,21 +1084,15 @@ const ASCE_SYMBOLS: Record<string, AsceAction> = {
   WIND: "Wind",
   E: "Seismic",
   SEISMIC: "Seismic",
-};
-
-/** EN 1990's guess from a case name, read as an ASCE 7 action. */
-const ASCE_FROM_GUESS: Record<ActionType, AsceAction> = {
-  G: "Dead",
-  Q: "Live",
-  S: "Snow",
-  W: "Wind",
+  NONE: null,
 };
 
 /**
  * Build the ASCE 7-22 §2.3 (LRFD) and §2.4 (ASD) combination set in one call,
  * with the generator the web app's dialog uses. The ASD combinations carry
  * design_basis AllowableStress, which only an AISC 360 check in ASD reads.
- * Each case's action is saved on it.
+ * Each case's action is saved on it. A case whose name does not state an action
+ * is asked for; "none" leaves one out.
  */
 export function generateLoadCombinationsAsce7(
   args: GenerateAsce7Args,
@@ -1042,54 +1106,37 @@ export function generateLoadCombinationsAsce7(
       "This model has no load cases — add some with add_load_case first.",
     );
   }
-  const a = parseJsonArg(args.actions, "actions");
-  if (!a.ok) return fail(a.error);
-  const declared = new Map<number, AsceAction>();
-  const unknown: string[] = [];
-  const record = (id: unknown, action: unknown) => {
-    const n = coerceNumber(id);
-    const key = String(action ?? "")
-      .replace(/[\s_]/g, "")
-      .toUpperCase();
-    const asce = ASCE_SYMBOLS[key];
-    if (n === undefined) return;
-    if (asce) declared.set(n, asce);
-    else unknown.push(`${n}: ${String(action)}`);
-  };
-  if (Array.isArray(a.value)) {
-    for (const x of a.value)
-      record((x as Doc)?.load_case_id, (x as Doc)?.action);
-  } else if (a.value && typeof a.value === "object") {
-    for (const [k, v] of Object.entries(a.value as Record<string, unknown>))
-      record(k, v);
-  }
-  if (unknown.length) {
+  const given = declaredActions(
+    args.actions,
+    cases,
+    ASCE_SYMBOLS,
+    "D, L, Lr, S, R, W or E (or Dead, Live, RoofLive, Snow, Rain, Wind, Seismic), or none to leave the case out",
+  );
+  if (!given.ok) return given;
+  const { declared } = given;
+  const classified = cases.map((c) => {
+    const id = c.id as number;
+    const said = declared.get(id);
+    return {
+      id,
+      name: String(c.name ?? `LC ${id}`),
+      action: said === undefined ? asceActionOf(c) : said,
+      source: said === undefined ? sourceOf(c) : "declared",
+    };
+  });
+  const open = classified.filter((c) => !c.action && c.source !== "declared");
+  if (open.length) {
+    const why = (id: number): string => {
+      const saved = cases.find((c) => c.id === id)?.action as unknown;
+      if (saved === undefined) return "";
+      return saved === null
+        ? " (left out before)"
+        : ` (saved as ${String(saved)})`;
+    };
     return fail(
-      `Unknown action (${unknown.join(", ")}). Use D, L, Lr, S, R, W or E (or Dead, Live, RoofLive, Snow, Rain, Wind, Seismic).`,
+      `Load case ${open.map((c) => `${c.id} "${c.name}"${why(c.id)}`).join(", ")}: say which ASCE 7 action each is. Its name does not tell, or says something else than what was saved; ask the user where you do not know. In actions, as {"${open[0].id}":"…"}: D, L, Lr, S, R, W or E, or none to leave it out of every combination.`,
     );
   }
-  for (const id of declared.keys()) {
-    if (!cases.some((c) => c?.id === id)) {
-      return fail(`actions references load case ${id}, which does not exist.`);
-    }
-  }
-  const actionOf = (c: Doc): { action: AsceAction; source: string } => {
-    const id = c.id as number;
-    if (declared.has(id))
-      return { action: declared.get(id)!, source: "declared" };
-    const saved = c.action as AsceAction | undefined;
-    if (saved && ASCE_ACTIONS.includes(saved))
-      return { action: saved, source: "saved on the case" };
-    return {
-      action: ASCE_FROM_GUESS[guessActionType(String(c.name ?? ""))],
-      source: "guessed from the name",
-    };
-  };
-  const classified = cases.map((c) => ({
-    id: c.id as number,
-    name: String(c.name ?? `LC ${c.id}`),
-    ...actionOf(c),
-  }));
   if (!classified.some((c) => c.action === "Dead")) {
     return fail("No load case is Dead (D): give one the action D in actions.");
   }
@@ -1117,8 +1164,16 @@ export function generateLoadCombinationsAsce7(
     : [...existing, ...generated];
   analysis.load_cases = cases.map((c) => ({
     ...c,
-    action: classified.find((x) => x.id === c.id)?.action ?? c.action ?? null,
+    action: classified.find((x) => x.id === c.id)?.action ?? null,
   }));
+  const warnings: string[] = [];
+  const leftOut = classified.filter((c) => !c.action);
+  if (leftOut.length)
+    warnings.push(
+      `In no combination: load case ${leftOut.map((c) => `${c.id} "${c.name}"`).join(", ")}.`,
+    );
+  if (args.sds == null && classified.some((c) => c.action === "Seismic"))
+    warnings.push("sds was not given: E_v = 0.2·S_DS·D is 0 in every row.");
   return {
     ok: true,
     model: parsed.model,
@@ -1130,6 +1185,7 @@ export function generateLoadCombinationsAsce7(
         action: c.action,
         source: c.source,
       })),
+      ...(warnings.length ? { warning: warnings.join(" ") } : {}),
       combinations: generated.map((c) => ({
         id: c.id,
         name: c.name,

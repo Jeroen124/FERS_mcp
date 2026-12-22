@@ -17,7 +17,9 @@ import {
   dirToParent,
   dot,
   IDENTITY,
+  length,
   scale,
+  sub,
   unit,
   type Frame,
 } from "./placement";
@@ -88,6 +90,12 @@ const SYMMETRIC: ReadonlySet<ProfileKind> = new Set([
 
 // IfcMember types an architect's model is full of: stairs and curtain walls.
 const NOT_FRAME = new Set(["STRINGER", "MULLION"]);
+
+// A second solid this parallel to the bar, alongside it over this share of its
+// length, is half of a built-up profile (a double angle, a battened column), not a
+// welded-on plate or stiffener.
+const BUILT_UP_LENGTH = 0.5;
+const BUILT_UP_PARALLEL = 0.99;
 
 const NOT_LINEAR = [
   "IFCSLAB",
@@ -673,6 +681,45 @@ function extract({ ifc, api }: IfcSource, model: number): IfcExtract {
     }
   };
 
+  // A sweep in the frame an element's solids share, before the element is placed.
+  const sweepOf = (solid: Solid) => {
+    const own = solid.line.Position
+      ? axisPlacement(refId(solid.line.Position))
+      : IDENTITY;
+    const g = compose(solid.frame, own ?? IDENTITY);
+    const along = direction(refId(solid.line.ExtrudedDirection)) ?? [0, 0, 1];
+    return {
+      area: refId(solid.line.SweptArea),
+      o: g.o,
+      x: g.x,
+      d: unit(dirToParent(g, along)),
+      depth: num(solid.line.Depth),
+    };
+  };
+  type Sweep = ReturnType<typeof sweepOf>;
+
+  // Another long bar beside this one, as the second angle of a double angle.
+  // A copy of the same sweep (a second Body rep) or a piece end to end is not.
+  const besideIt = (bar: Sweep, other: Sweep): boolean => {
+    if (Math.abs(dot(bar.d, other.d)) < BUILT_UP_PARALLEL) return false;
+    const tol = 1e-6 * bar.depth;
+    const copy =
+      other.area === bar.area &&
+      length(sub(other.o, bar.o)) < tol &&
+      dot(other.d, bar.d) > 0 &&
+      dot(other.x, bar.x) > BUILT_UP_PARALLEL &&
+      Math.abs(other.depth - bar.depth) < tol;
+    if (copy) return false;
+    const span = (w: Sweep) => {
+      const a = dot(w.o, bar.d);
+      const b = a + dot(w.d, bar.d) * w.depth;
+      return [Math.min(a, b), Math.max(a, b)] as const;
+    };
+    const [a0, a1] = span(bar);
+    const [b0, b1] = span(other);
+    return Math.min(a1, b1) - Math.max(a0, b0) >= BUILT_UP_LENGTH * bar.depth;
+  };
+
   const members: IfcLinearMember[] = [];
   const readMember = (id: number, ifcClass: IfcMemberClass) => {
     const el = line(id);
@@ -695,7 +742,7 @@ function extract({ ifc, api }: IfcSource, model: number): IfcExtract {
       ? named
       : reps.filter(
           (r) =>
-            !/^(Axis|Box|FootPrint|Profile|Annotation|CoG|Reference)$/.test(
+            !/^(Axis|Box|FootPrint|Profile|Annotation|CoG|Reference|Clearance|Lighting)$/.test(
               text(r.RepresentationIdentifier),
             ),
         );
@@ -711,6 +758,10 @@ function extract({ ifc, api }: IfcSource, model: number): IfcExtract {
     // More than one solid is a bar with welded-on parts: the longest is the bar.
     const solid = solids.reduce((a, b) =>
       num(b.line.Depth) > num(a.line.Depth) ? b : a,
+    );
+    const bar = sweepOf(solid);
+    const builtUp = solids.some(
+      (other) => other !== solid && besideIt(bar, sweepOf(other)),
     );
 
     const placed = placementFrame(refId(el.ObjectPlacement));
@@ -747,6 +798,7 @@ function extract({ ifc, api }: IfcSource, model: number): IfcExtract {
       depthDir: unit(dirToParent(f, [profile.yAxis[0], profile.yAxis[1], 0])),
       profileKey: profile.key,
       materialName: inherited(id, materialOf),
+      ...(builtUp ? { builtUp: true } : {}),
     });
   };
 

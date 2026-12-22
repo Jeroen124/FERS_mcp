@@ -30284,6 +30284,7 @@
    "i_y": 1.211e-05,
    "i_z": 0.00057599,
    "j": 5.7e-07,
+   "k_des": 0.025654,
    "mass": 82.0,
    "metric_designation": "W 610 x 182 x 82",
    "non_astm_weight": false,

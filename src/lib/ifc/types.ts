@@ -60,6 +60,11 @@ export interface IfcLinearMember {
   profileKey: string;
   materialName: string | null;
   /**
+   * Drawn as two or more long parallel solids, such as a double angle: only the
+   * longest is read, so the section is one part of the real one.
+   */
+  builtUp?: boolean;
+  /**
    * STEP: where each end is welded to another member (its guid) and the joint
    * on that member's axis. A joint off this member's own axis is reached
    * through a rigid offset in a welded frame.
@@ -216,6 +221,10 @@ export interface ImportReport {
   /** Bars shorter than `minLength`. */
   tooShort: number;
   duplicates: number;
+  /** Bars brought in with one part of a built-up profile as their section. */
+  builtUp: number;
+  /** Their names in the file (the GlobalId where a bar has no name), each once. */
+  builtUpNames: string[];
   /** Bars left out because their profile is unmatched or excluded. */
   withoutSection: number;
   /** Member ends moved to meet a joint, and the largest move [m]. */

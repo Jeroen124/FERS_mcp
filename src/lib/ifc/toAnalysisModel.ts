@@ -492,6 +492,17 @@ export function toAnalysisModel(
     }
   }
 
+  // Only bars that are still in the model: a dropped one needs no fixing.
+  const inModel = new Set(pieces.map((p) => p.bar));
+  const builtUpNames = [
+    ...new Set(
+      kept
+        .filter((x, i) => x.m.builtUp && inModel.has(i))
+        .map((x) => x.m.name || x.m.guid),
+    ),
+  ];
+  const builtUp = kept.filter((x, i) => x.m.builtUp && inModel.has(i)).length;
+
   // ── rows ──
   const nodeId = new Map<number, number>();
   const nodes: Doc[] = [];
@@ -757,6 +768,8 @@ export function toAnalysisModel(
     skipped: extract.skipped,
     tooShort,
     duplicates,
+    builtUp,
+    builtUpNames,
     withoutSection,
     // Welded, an end keeps its place through its offset: only what the
     // offsets do not cover moved.
