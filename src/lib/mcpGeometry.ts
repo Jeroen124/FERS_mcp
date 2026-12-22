@@ -74,6 +74,7 @@ import {
   metresPerModelLength,
   sectionToModelUnits,
 } from "~/lib/section/modelUnits";
+import { roundBar, sectionSize } from "~/lib/section/sectionSize";
 import {
   rectangleSides,
   reinforcementOfLayout,
@@ -368,8 +369,10 @@ function ec3Block(
 function buildSection(
   spec: Doc,
   id: number,
-  materialId: number,
+  mat: Doc,
+  doc?: Doc,
 ): { ok: true; build: SectionBuild } | Failed {
+  const materialId = mat.id as number;
   const bad = Object.keys(spec).filter((k) => !SECTION_KEYS.has(k));
   if (bad.length) {
     return {
@@ -488,6 +491,10 @@ function buildSection(
   // its buckling curves); it does not wipe the curves it leaves out.
   if (ec3.ec3)
     section.ec3 = { ...((section.ec3 as Doc | undefined) ?? {}), ...ec3.ec3 };
+
+  const si = numbersNotSi(section, mat, doc);
+  if (si.error) return { ok: false, error: si.error };
+  if (si.note) notes.push(si.note);
 
   const withBars = spec.reinforcement != null && spec.reinforcement !== "";
   if (withBars) {
@@ -866,50 +873,61 @@ function resolveMaterial(
   };
 }
 
+const digits = (v: number) => Number(v.toPrecision(3));
+
 /**
- * A section's numbers are SI whatever the model's units. Read off an inch or
- * foot model instead, they convert to a section far too stiff or too strong,
- * which solves and passes its checks. The box it fits in tells the two apart,
- * all but an area in ft² and a j in ft⁴.
+ * How large a section is that gives no box, for the unit no limit can tell. No
+ * radius of gyration is over half the side. "Together": a composite beam may
+ * give the steel's area beside the whole I.
  */
-function numbersNotSi(section: Doc, doc: Doc): string | null {
-  if (metresPerModelLength(doc) === 1) return null;
-  const { name, area, h, b, i_y, i_z } = section;
-  const give = `Give every number in m², m³, m⁴ and m⁶, area and j too, whatever the model's unit (${doc.settings.unit_settings.lengthUnit}): they are converted for you.`;
-  if (h == null || b == null)
-    return `section "${name}": give h_mm and b_mm too, the box it fits in, which shows whether its numbers are SI. ${give}`;
-  // No radius of gyration is over half the side; 20 % to spare.
-  const inertia = 0.3 * area;
-  // Ten times I / (side / 2): a cracked I may stand beside gross moduli.
-  const w_y = (20 * i_y) / b;
-  const w_z = (20 * i_z) / h;
-  const shear = 1.25 * area;
-  const most: Record<string, number> = {
-    area: 10 * h * b, // a transformed section counts its steel n times
-    i_y: inertia * b ** 2,
-    i_z: inertia * h ** 2,
-    j: inertia * (h ** 2 + b ** 2),
-    i_w: area * (h * b) ** 2,
-    wel_y: w_y,
-    wpl_y: w_y,
-    wel_y_eff: w_y,
-    wel_z: w_z,
-    wpl_z: w_z,
-    wel_z_eff: w_z,
-    a_sy: shear,
-    a_sz: shear,
-    a_eff: shear,
-    a_v_y: shear,
-    a_v_z: shear,
-    z_j: Math.max(h, b),
+function readAs({ area, i_y, i_z, h, b }: Doc): { read_as?: string } {
+  if (h && b) return {};
+  const side = (i: number) => digits(2 * Math.sqrt(i / area));
+  return {
+    read_as: `area ${digits(area)} m², i_y ${digits(i_y)} and i_z ${digits(i_z)} m⁴, together those of a section at least ${side(i_z)} m deep and ${side(i_y)} m wide`,
   };
-  const given: Doc = { ...section.ec3, ...section };
-  const digits = (v: number) => Number(v.toPrecision(3));
-  const over = Object.keys(most)
-    .filter((k) => Math.abs(given[k]) > most[k]!)
-    .map((k) => `${k} ${digits(given[k])} (at most ${digits(most[k]!)})`);
-  if (!over.length) return null;
-  return `section "${name}": too large for ${digits(h * 1000)} × ${digits(b * 1000)} mm: ${over.join(", ")}. ${give} i_z goes with h_mm, i_y with b_mm.`;
+}
+
+/** What is wrong with numbers that are not SI (`error`) or may not be (`note`). */
+function numbersNotSi(
+  section: Doc,
+  mat: Doc,
+  doc?: Doc,
+): { error?: string; note?: string } {
+  const units = doc?.settings?.unit_settings;
+  const label = `section "${section.name}"`;
+  const give = `Give every number in m², m³, m⁴ and m⁶, area and j too, whatever the model's unit (${units?.lengthUnit ?? "m"}): they are converted for you.`;
+  const size = sectionSize(section, mat, units);
+  if (!size.boxed && metresPerModelLength(doc) !== 1)
+    return {
+      error: `${label}: give h_mm and b_mm too, the box it fits in, which shows whether its numbers are SI. ${give}`,
+    };
+  if (size.over.length) {
+    const over = size.over
+      .map((n) => `${n.field} ${digits(n.value)} (at most ${digits(n.most)})`)
+      .join(", ");
+    const axes = "i_z goes with h_mm, i_y with b_mm.";
+    const stiff = size.over.some((n) => /^(area|i_[yz])$/.test(n.field))
+      ? " A stiff dummy passes with 1 for area, i_y, i_z and j."
+      : "";
+    if (!size.boxed)
+      return {
+        error: `${label}: too large: ${over}. ${give} If it really is over ${size.unboxed}, give the box it fits in too: h_mm and b_mm. ${axes}${stiff}`,
+      };
+    const box = `${digits(section.h * 1000)} × ${digits(section.b * 1000)} mm`;
+    return {
+      error: `${label}: too large for ${box}: ${over}. ${size.swapped ? "The other way round they fit:" : give} ${axes}`,
+    };
+  }
+  if (size.underRoundBar)
+    return {
+      note: `Section "${section.name}": i_y + i_z is ${digits(section.i_y + section.i_z)} m⁴, less than a solid round bar of ${digits(section.area)} m² has (${digits(roundBar(section.area))} m⁴), and no shape has less. Fine if one of the three is a stand-in or reduced, as in a truss bar or a plane frame; if not, the area is in another unit than i_y and i_z. ${give}`,
+    };
+  if (!size.boxed && size.largeOver)
+    return {
+      note: `Section "${section.name}": area ${digits(section.area)} m² is over ${size.largeOver}, which a section of its material seldom is. Fine if meant, but it may be a number in cm² or in². ${give} With h_mm and b_mm, the box it fits in, the numbers are checked.`,
+    };
+  return {};
 }
 
 /** Which units a model that is not in SI got its numbers in. */
@@ -962,13 +980,11 @@ export function createSection(args: CreateSectionArgs): MutationResult {
   }
   delete spec.material; // already resolved to an id
 
-  const built = buildSection(spec, id, mat.id);
+  const materials = listOf(modelBlock, "materials");
+  const used = materials.find((m) => m.id === mat.id) as Doc;
+  const built = buildSection(spec, id, used, doc);
   if (!built.ok) return fail(built.error, built.misses);
   const { shape, notes } = built.build;
-  const notSi = numbersNotSi(built.build.section, doc);
-  if (notSi) return fail(notSi);
-  const materials = listOf(modelBlock, "materials");
-  const used = materials.find((m) => m.id === mat.id);
   const pressureUnit = doc.settings?.unit_settings?.pressureUnit;
   const oddSteel = steelModulusProblem(used, pressureUnit);
   if (oddSteel) notes.push(oddSteel);
@@ -1056,6 +1072,7 @@ export function createSection(args: CreateSectionArgs): MutationResult {
         ...(section.wpl_z != null ? { wpl_z: section.wpl_z } : {}),
         ...(section.i_w != null ? { i_w: section.i_w } : {}),
       },
+      ...readAs(section),
       ...(units ? { units_note: units } : {}),
       applied_to_members: applied.length ? applied : null,
       ...(notes.length ? { notes } : {}),
@@ -1691,7 +1708,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
         );
       }
       const spec = { ...(raw as Doc) };
-      let materialId = 1;
+      let materialOf = materials[0]!;
       if (spec.material != null && spec.material !== "") {
         const own = resolveMaterialArg(
           spec.material,
@@ -1703,10 +1720,13 @@ export function buildModel(args: BuildModelArgs): MutationResult {
             own.misses,
           );
         }
-        if (own.value) materialId = materialIdOf(materials, own.value).id;
+        if (own.value) {
+          const { id } = materialIdOf(materials, own.value);
+          materialOf = materials.find((m) => m.id === id)!;
+        }
       }
       delete spec.material;
-      const built = buildSection(spec, sections.length + 1, materialId);
+      const built = buildSection(spec, sections.length + 1, materialOf);
       if (!built.ok) return fail(built.error, built.misses);
       const key = norm(String(built.build.section.name));
       if (byName.has(key))
@@ -1846,6 +1866,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
   // supports — but it is the only thing standing between a planar truss and a
   // 16 km out-of-plane displacement reported as converged.
   if (plane === "XY") {
+    const heldSprings: string[] = [];
     for (let i = 1; i <= coords.length; i++) {
       const dofs =
         perNode.get(i) ??
@@ -1857,11 +1878,17 @@ export function buildModel(args: BuildModelArgs): MutationResult {
           RY: FREE(),
           RZ: FREE(),
         } as Dof6);
-      dofs.Z = FIXED();
-      dofs.RX = FIXED();
-      dofs.RY = FIXED();
+      for (const d of ["Z", "RX", "RY"] as const) {
+        if (dofs[d].condition_type === "Spring")
+          heldSprings.push(`${d} at node ${i} (${dofs[d].stiffness})`);
+        dofs[d] = FIXED();
+      }
       perNode.set(i, dofs);
     }
+    if (heldSprings.length)
+      notes.push(
+        `Spring not used: ${heldSprings.join(", ")}. A model in the XY plane is held in Z, RX and RY at every node.`,
+      );
   }
 
   // Global under-restraint check: a translation direction restrained NOWHERE is
@@ -2483,6 +2510,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
         id: s.id,
         name: s.name,
         ...(materials.length > 1 ? { material: s.material } : {}),
+        ...readAs(s),
       })),
       member_sets: member_sets.map((s) => ({
         id: s.id,

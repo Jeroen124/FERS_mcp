@@ -19,7 +19,7 @@ import type { UpAxis } from "./types";
 
 export type { UpAxis };
 
-/** File Y up → model Z up: a quarter turn about X. */
+/** File Y up → extract Z up: a quarter turn about X. */
 const Y_UP: Frame = { o: [0, 0, 0], x: [1, 0, 0], y: [0, 0, 1], z: [0, -1, 0] };
 
 export interface ReadStepOptions {

@@ -138,6 +138,22 @@ export function sectionToModelUnits<T extends Partial<Section>>(
   return out;
 }
 
+/** The numbers of a section as the model stores it, in SI. */
+export function sectionToSI<T extends Partial<Section>>(
+  stored: T,
+  data: WithUnits,
+): T {
+  const m = metresPerModelLength(data);
+  const factor = (power: number) => m ** power;
+  const out = scaled(
+    stored,
+    SECTION_POWER as Partial<Record<keyof T, number>>,
+    factor,
+  );
+  if (stored.ec3) out.ec3 = scaled(stored.ec3, EC3_POWER, factor);
+  return out;
+}
+
 /** The bars of a slab (m, Pa) as the model stores them. */
 export function plateReinforcementToModelUnits(
   si: PlateReinforcement,

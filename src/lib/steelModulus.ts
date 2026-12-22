@@ -11,11 +11,11 @@ const GPA_PER_UNIT: Record<string, number> = {
 };
 
 /** "Betonstahl", "S355J2", "SS400", "St 52-3", "Fe360", "B500B", "1.4301", "A992". */
-const STEEL_NAME =
+export const STEEL_NAME =
   /steel|staal|stahl|stål|\bstal\b|acier|acero|acciaio|acél|aço|\b(S[SMN]?|Q|Fe) ?\d{3}|\bB?St ?\d{2}|\bB ?[45]\d{2}|\b1\.[04]\d{3}\b|\bA ?(36|53|5\d\d|606|653|709|792|913|992|10\d\d)\b/i;
 /** Also "Stahlbeton", "C25/30 with S500", "Kerto S 300x45", "Steel, rigid". */
-const NOT_STEEL_NAME =
-  /beton(?!st)|béton|concret|hormig|calcestruzzo|\bC\d{2,3}\/\d{2,3}|timber|wood|kerto|lvl|rigid|stiff|dummy/i;
+export const NOT_STEEL_NAME =
+  /beton(?!st)|béton|concret|hormig|calcestruzzo|\bC\d{2,3}\/\d{2,3}|timber|wood|kerto|lvl|rigid|stiff(?!en)|dummy/i;
 
 const digits = (v: number) => Number(v.toPrecision(4));
 
@@ -28,7 +28,10 @@ interface MaterialLike {
   concrete?: unknown;
 }
 
-function modulusInGPa(m: MaterialLike, pressureUnit: unknown): number | null {
+export function modulusInGPa(
+  m: MaterialLike,
+  pressureUnit: unknown,
+): number | null {
   const unit = String(pressureUnit ?? "Pa");
   const e = m.e_mod;
   if (!MODEL_UNITS.some((u) => u === unit || u.toLowerCase() === unit))

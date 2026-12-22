@@ -27,6 +27,12 @@ import { schemaProperties } from "~/lib/unityCheckAuthoring";
 import { frameProblem } from "~/lib/releaseAxes";
 import { aliasesForAllowedValues } from "~/lib/engineEnumAliases";
 import { steelModulusProblem } from "~/lib/steelModulus";
+import { metresPerModelLength, sectionToSI } from "~/lib/section/modelUnits";
+import {
+  plateThickness,
+  roundBar,
+  sectionSize,
+} from "~/lib/section/sectionSize";
 
 export type Severity = "error" | "warning";
 
@@ -664,6 +670,73 @@ function warnSteelModulus(doc: Doc, problems: ValidationProblem[]) {
   });
 }
 
+/**
+ * One warning for all of them: a model written in the wrong unit has many. Not
+ * of a strong axis in i_y: models of other programs have it there, and turn
+ * their members to suit.
+ */
+function warnSectionSize(doc: Doc, problems: ValidationProblem[]) {
+  const { sections, materials } = doc?.model ?? {};
+  if (!Array.isArray(sections) || !Array.isArray(materials)) return;
+  const units = doc.settings?.unit_settings;
+  const metres = metresPerModelLength(doc);
+  const found = sections.flatMap((s: Doc, i) => {
+    if (!s || typeof s !== "object") return [];
+    const mat = materials.find((m: Doc) => m?.id === s.material);
+    const size = sectionSize(sectionToSI(s, doc), mat, units);
+    const digits = (v: number) => Number(v.toPrecision(4));
+    const numbers = (size.swapped ? [] : size.over)
+      .map(({ field, value, most }) => {
+        const own = s[field] ?? s.ec3?.[field];
+        return `${field} ${digits(own)} (at most ${digits((most * own) / value)})`;
+      })
+      .join(", ");
+    if (!numbers && !size.largeOver && !size.underRoundBar) return [];
+    const odd = numbers
+      ? size.boxed
+        ? `too large for h ${s.h} and b ${s.b}, i_z with h and i_y with b: ${numbers}`
+        : `too large for a section without both h and b (over ${size.unboxed}): ${numbers}`
+      : size.underRoundBar
+        ? `i_y + i_z ${digits(s.i_y + s.i_z)} is less than a solid round bar of area ${digits(s.area)} has (${digits(roundBar(s.area))})`
+        : `area ${digits(s.area)}, seldom over ${digits(size.largeOver! / metres ** 2)} for its material`;
+    return [{ i, text: `"${s.name}": ${odd}` }];
+  });
+  if (!found.length) return;
+  const more = found.length > 3 ? `; and ${found.length - 3} more` : "";
+  problems.push({
+    path: `model.sections[${found[0]!.i}]`,
+    message: `Section ${found
+      .slice(0, 3)
+      .map((f) => f.text)
+      .join(
+        "; ",
+      )}${more}. A section's numbers, h and b too, are read in this model's lengthUnit (${units?.lengthUnit ?? "m"}). If only they are in another unit, the members are far too stiff: correct them. If the whole model is, correct settings.unit_settings. Leave it if the section is that large, a stiff dummy, or has a stand-in or reduced value.`,
+    severity: "warning",
+  });
+}
+
+function warnPlateThickness(doc: Doc, problems: ValidationProblem[]) {
+  const model: Doc = doc?.model ?? {};
+  const units = doc.settings?.unit_settings;
+  const list = (v: unknown) => (Array.isArray(v) ? (v as Doc[]) : []);
+  const found = ["plate_surfaces", "plate_elements"].flatMap((key) =>
+    list(model[key]).flatMap((p, i) => {
+      const mat = list(model.materials).find((m) => m?.id === p?.material);
+      const usual = plateThickness(mat, units)[0] / metresPerModelLength(doc);
+      return p?.thickness > usual
+        ? [{ path: `model.${key}[${i}].thickness`, at: p.thickness, usual }]
+        : [];
+    }),
+  );
+  const [first, ...more] = found;
+  if (!first) return;
+  problems.push({
+    path: first.path,
+    message: `thickness ${first.at} is over ${Number(first.usual.toPrecision(3))}, which a plate of its material seldom is${more.length ? `, and so in ${more.length} more` : ""}. It is read in this model's lengthUnit (${units?.lengthUnit ?? "m"}). If only the thickness is in another unit, the plate is far too stiff: correct it. If the whole model is, correct settings.unit_settings. Leave it if the plate is that thick.`,
+    severity: "warning",
+  });
+}
+
 // ─── Entry point ─────────────────────────────────────────────────────────────
 
 export function validateModelDeep(jsonData: string): ValidationReport {
@@ -735,6 +808,8 @@ export function validateModelDeep(jsonData: string): ValidationReport {
   validateSelfWeight(doc as Doc, problems);
   warnUnknownAnalysisKeys(doc as Doc, problems);
   warnSteelModulus(doc as Doc, problems);
+  warnSectionSize(doc as Doc, problems);
+  warnPlateThickness(doc as Doc, problems);
 
   const errors = problems.filter((p) => p.severity === "error");
   const warnings = problems.filter((p) => p.severity === "warning");
