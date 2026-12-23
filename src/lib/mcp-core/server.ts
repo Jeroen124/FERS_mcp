@@ -240,7 +240,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.160.2";
+export const SERVER_VERSION = "2.161.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.

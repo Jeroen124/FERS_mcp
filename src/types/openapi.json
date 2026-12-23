@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.160"
+    "version": "0.2.161"
   },
   "paths": {},
   "components": {
@@ -1485,7 +1485,7 @@
       },
       "Ec3SteelSpec": {
         "type": "object",
-        "description": "Built-in EN 1993-1-1 steel member check (§6.2 cross-section + §6.3 buckling).\n\nThe cross-section class is the section's `ec3.section_class`, else it is worked\nout from the section's `profile` for the forces of each combination (Table 5.2),\nwith the effective section of class 4 (EN 1993-1-5). A section with neither is\nassumed to be class 1, or 3 without plastic moduli, and the result says so.\n\nWithout a buckling length on its member set a member buckles over its own\nlength, or that of the set, between restraints, also where one end is free.\nIn a first-order solve a column that holds the frame against sway buckles\nover more, and the result says so.",
+        "description": "Built-in EN 1993-1-1 steel member check (§6.2 cross-section + §6.3 buckling).\n\nThe cross-section class is the section's `ec3.section_class`, else it is worked\nout from the section's `profile` for the forces of each combination (Table 5.2),\nwith the effective section of class 4 (EN 1993-1-5). A section with neither is\nassumed to be class 1, or 3 without plastic moduli, and the result says so.\n\nA slender web of an I or wall of a rectangular tube is also checked for shear\nbuckling (EN 1993-1-5 §5) and for the bending beside it (§7.1), whatever\n`include_buckling` says, from the `profile` and with no stiffeners between the\nsupports. Without a `profile` it is not, and the result says so.\n\nWithout a buckling length on its member set a member buckles over its own\nlength, or that of the set, between restraints, also where one end is free.\nIn a first-order solve a column that holds the frame against sway buckles\nover more, and the result says so.",
         "properties": {
           "c1": {
             "type": [
@@ -2777,7 +2777,7 @@
       },
       "MassFormulation": {
         "type": "string",
-        "description": "Mass-matrix formulation for modal (natural-frequency) analysis.\n\n- **Consistent** (default): full Przemieniecki element mass matrix that\n  couples translations and rotations. More accurate, matches the consistent\n  stiffness matrix, and is positive-definite on translational + rotational\n  DOFs.\n- **Lumped**: diagonal mass matrix (HRZ-style half-mass at each node for the\n  translational DOFs only). Simpler and cheaper; rotational/warping DOFs\n  carry no inertia, so the mass matrix is only positive-semidefinite. The\n  subspace-iteration eigensolver handles the massless DOFs.\n\nPython:\nclass MassFormulation(Enum):\n    CONSISTENT = \"CONSISTENT\"\n    LUMPED = \"LUMPED\"",
+        "description": "Mass-matrix formulation for modal (natural-frequency) analysis.\n\n- **Consistent** (default): full Przemieniecki element mass matrix that\n  couples translations and rotations. More accurate, and matches the\n  consistent stiffness matrix, its end releases included: a node gets no\n  rotary mass about an axis the member's end is hinged about, and none from a\n  truss, tie or strut. Elsewhere it is positive-definite on translational +\n  rotational DOFs.\n- **Lumped**: half the member's mass on each node's translations and half its\n  polar inertia on the twist, reduced by the end releases in the same way.\n  Simpler and cheaper; bending rotations and warping carry no inertia, so the\n  mass matrix is only positive-semidefinite. The subspace-iteration\n  eigensolver handles the massless DOFs.\n\nPython:\nclass MassFormulation(Enum):\n    CONSISTENT = \"CONSISTENT\"\n    LUMPED = \"LUMPED\"",
         "enum": [
           "CONSISTENT",
           "LUMPED"
@@ -6732,7 +6732,7 @@
       },
       "SectionProfile": {
         "type": "object",
-        "description": "The plate dimensions of a steel profile, which the code checks classify its\nparts from (EN 1993-1-1 Table 5.2, AISC 360 Table B4.1). The overall sizes are\nthe section's `h` and `b`: `h` the depth along an I's web or the outside\ndiameter of a round, `b` the flange width; of a rectangular hollow the two\noutside sizes, in either order. In the model's length unit.",
+        "description": "The plate dimensions of a steel profile, which the code checks classify its\nparts from (EN 1993-1-1 Table 5.2, AISC 360 Table B4.1) and tell from whether\nits web buckles in shear (EN 1993-1-5 §5). The overall sizes are the section's\n`h` and `b`: `h` the depth along an I's web or the outside diameter of a round,\n`b` the flange width; of a rectangular hollow the two outside sizes, in either\norder. In the model's length unit.",
         "required": [
           "kind"
         ],
@@ -6909,7 +6909,7 @@
           },
           "spectrum_x": {
             "$ref": "#/components/schemas/ResponseSpectrum",
-            "description": "Design spectrum for the X excitation direction."
+            "description": "Design spectrum for the X excitation direction, and for Y and Z where they\nhave none of their own."
           },
           "spectrum_y": {
             "oneOf": [

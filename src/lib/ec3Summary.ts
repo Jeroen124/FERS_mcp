@@ -39,6 +39,8 @@ export interface Ec3Assumptions {
   interaction?: string;
   /** The engine's words: the class, what sets it, or that it is only assumed. */
   section_class?: string;
+  /** The engine's words: what a slender web counts on, or why it is not checked. */
+  shear_buckling?: string;
   ltb?:
     | string
     | {
@@ -148,6 +150,8 @@ export type Ec3AdviceCode =
   | "failLtbUnrestrained"
   | "failBending"
   | "failShear"
+  | "failShearBuckling"
+  | "failShearAndBending"
   | "failFlexuralBuckling"
   | "failTorsionalFlexural"
   | "failBucklingInteraction"
@@ -176,10 +180,11 @@ const NO_RULE = new Set(["Governing", "No verdict"]);
 /** The parts of a result's message on the class, with the effective values of class 4. */
 const CLASS_NOTE =
   /^(Class \d|No part of the section is in compression|[AW]_eff)/;
-const sectionClassOf = (message: string | undefined) =>
+const WEB_NOTE = /^Shear buckling of the web/;
+const partsOf = (message: string | undefined, note: RegExp) =>
   (message ?? "")
     .split("; ")
-    .filter((part) => CLASS_NOTE.test(part))
+    .filter((part) => note.test(part))
     .join("; ");
 
 interface TraceStep {
@@ -211,7 +216,8 @@ interface Ec3Entry {
 
 // The solver's trace labels the governing rule with one of (ec3.rs):
 // "Axial (6.2.3/4)", "Bending y/z (6.2.5)", "Shear z/y (6.2.6)",
-// "Combined N+M (6.2.1)", "Flexural buckling (6.3.1)", "Torsional-flexural
+// "Combined N+M (6.2.1)", "Shear buckling y/z (EN 1993-1-5 5.2)", "Combined
+// N+M+Vy/Vz (EN 1993-1-5 7.1)", "Flexural buckling (6.3.1)", "Torsional-flexural
 // buckling (6.3.1.4)", "LTB (6.3.2)", "Buckling interaction (6.3.3)". Match
 // by substring so a wording tweak degrades to generic advice instead of
 // breaking.
@@ -244,6 +250,12 @@ function buildAdvice(
         text: `Bending governs (UC ${util}). The design moment exceeds the section's bending resistance — increase the bending resistance or reduce the load or span.`,
       };
     }
+    if (g.includes("Shear buckling")) {
+      return {
+        code: "failShearBuckling",
+        text: `Shear buckling of the web governs (UC ${util}). The web is slender and buckles in shear before it yields; the check counts no stiffeners between the supports — make the web less slender or reduce the load.`,
+      };
+    }
     if (g.includes("Shear")) {
       return {
         code: "failShear",
@@ -266,6 +278,12 @@ function buildAdvice(
       return {
         code: "failBucklingInteraction",
         text: `Combined axial + bending buckling governs (UC ${util}). Reduce the axial load or moment, shorten the buckling length, or increase the section.`,
+      };
+    }
+    if (g.includes("Combined N+M+V")) {
+      return {
+        code: "failShearAndBending",
+        text: `Bending beside the shear in a slender web governs (UC ${util}). The shear takes so much of the web that little is left for the moment — reduce the loads or increase the section.`,
       };
     }
     if (g.includes("Combined N+M")) {
@@ -373,7 +391,7 @@ interface SolvedDocument {
 function assumptionsOf(
   result: unknown,
   ctx: Ec3CheckContext,
-  sectionClass: string,
+  message: string | undefined,
   ltbRow?: TraceStep,
 ): Ec3Assumptions | undefined {
   const doc = result as SolvedDocument;
@@ -381,6 +399,8 @@ function assumptionsOf(
   const spec = (checks.find((c) => c.id === "ec3") ?? checks[0])?.spec
     ?.Ec3Steel;
   if (!spec) return undefined;
+  const sectionClass = partsOf(message, CLASS_NOTE);
+  const web = partsOf(message, WEB_NOTE);
   const factor =
     doc.analysis?.load_combinations?.[0]?.load_case_factors?.[0]?.factor;
   // The engine's own §6.3.2 values (0.2.144): nothing here works the curve
@@ -396,6 +416,7 @@ function assumptionsOf(
     gamma_m1: spec.gamma_m1,
     interaction: spec.interaction_method,
     ...(sectionClass ? { section_class: sectionClass } : {}),
+    ...(web ? { shear_buckling: web } : {}),
     ltb:
       spec.include_ltb === false
         ? "not checked: compression flange taken as restrained"
@@ -593,7 +614,7 @@ export function summarizeEc3Result(
   const assumptions = assumptionsOf(
     result,
     ctx,
-    sectionClassOf(gov?.message),
+    gov?.message,
     gov?.trace?.find((s) => s.label === "LTB (6.3.2)"),
   );
   if (assumptions) summary.assumptions = assumptions;
