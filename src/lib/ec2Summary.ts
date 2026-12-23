@@ -195,11 +195,18 @@ export interface ConcreteNote {
   entities: EntityRef[];
 }
 
+/** How the engine begins the note on a buckling length it takes on trust. */
+const LENGTH_ON_TRUST = "No buckling length is given about ";
+
+/** And the one on a steel section it could not classify. */
+const CLASS_ASSUMED = /^Class \d assumed, not checked: /;
+
 /**
- * What the concrete results with a verdict leave open or take on trust, each
- * sentence once with the results it holds for: a column can read OK on a
- * buckling length its reader has to confirm. A result without a verdict says
- * why in its own row; a steel result's message holds its factors, not these.
+ * What results with a verdict leave open or take on trust, each sentence once
+ * with the results it holds for: a column can read OK on a buckling length its
+ * reader has to confirm. A result without a verdict says why in its own row.
+ * The message of a steel or timber result holds the factors of its rows too:
+ * of that only the buckling length and an assumed section class are such.
  */
 export function concreteNotes(checks: unknown): ConcreteNote[] {
   const found = new Map<string, EntityRef[]>();
@@ -211,15 +218,23 @@ export function concreteNotes(checks: unknown): ConcreteNote[] {
       message?: string | null;
       required_reinforcement?: unknown;
     }[]) {
-      if (!e.required_reinforcement || !e.message || e.status === "NotChecked")
-        continue;
+      if (!e.message || e.status === "NotChecked") continue;
       // The engine joins its sentences with "; ".
-      e.message.split(".; ").forEach((text, i, all) => {
-        const note = i < all.length - 1 ? `${text}.` : text;
+      const said = e.required_reinforcement
+        ? e.message
+            .split(".; ")
+            .map((text, i, all) => (i < all.length - 1 ? `${text}.` : text))
+        : e.message
+            .split("; ")
+            .filter(
+              (text) =>
+                text.startsWith(LENGTH_ON_TRUST) || CLASS_ASSUMED.test(text),
+            );
+      for (const note of said) {
         const at = found.get(note);
         if (at) at.push(e.entity);
         else found.set(note, [e.entity]);
-      });
+      }
     }
   }
   return [...found].map(([note, entities]) => ({ note, entities }));
@@ -265,8 +280,9 @@ const METRES: Record<string, number> = {
 };
 
 /**
- * What an agent reads of a concrete check beside its verdict; {} for a check
- * of another code. `lengthUnit` is the model's (`unit_settings.lengthUnit`).
+ * What an agent reads of a concrete check beside its verdict; of a check of
+ * another code only the buckling lengths and section classes it took on trust,
+ * or {}. `lengthUnit` is the model's (`unit_settings.lengthUnit`).
  */
 export function concreteDigest(
   check: unknown,

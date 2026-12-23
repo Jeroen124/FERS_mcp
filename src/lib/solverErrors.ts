@@ -82,6 +82,34 @@ const VALIDATION_REWRITES: Array<{
 ];
 
 /**
+ * What engine 0.2.158 refuses of a seismic analysis: most of it in a model that
+ * names no `directions`, as an imported file may. The named groups are the
+ * values in the text.
+ */
+const SEISMIC_REFUSALS: Array<{ test: RegExp; key: string }> = [
+  {
+    test: /directions is left out, and nothing bears out which axes are horizontal/,
+    key: "solverError.seismicWhichWayUp",
+  },
+  {
+    test: /directions is left out, and .*lies along no global axis/,
+    key: "solverError.seismicGravityAslant",
+  },
+  {
+    test: /directions is left out, and nothing in the model can move along \[(?<axes>[XYZ, ]+)\]/,
+    key: "solverError.seismicNothingMoves",
+  },
+  {
+    test: /directions is left out, and Z has another spectrum than (?<other>[XY])/,
+    key: "solverError.seismicSpectrumZ",
+  },
+  {
+    test: /seismic mass source of load case (?<loadCase>\d+) has psi = (?<factor>-[\d.]+)/,
+    key: "solverError.seismicNegativeFactor",
+  },
+];
+
+/**
  * `model.nodes`: the solved model's node count, named in an out-of-memory
  * message. Leave it out when the engine meshes plate surfaces, which adds
  * nodes the document does not hold.
@@ -212,6 +240,34 @@ export function classifySolverError(
         `equilibrium at this load — its stiffness keeps moving between iterations, so ` +
         `there is no state the structure can hold. A steep first segment followed by a ` +
         `near-flat plateau is the usual cause; check that diagram, or reduce the load.`,
+    };
+  }
+
+  // Engine 0.2.153 refuses a seismic analysis when none of the load in its mass
+  // sources acts along gravity: a model drawn with Z up that says nothing of it.
+  // `message` also reaches AI agents, who set the field in the model; the
+  // translated text names the editor's setting instead.
+  if (/no seismic mass source has a net load along/i.test(message)) {
+    return {
+      kind: "input",
+      fatalTrap: false,
+      messageKey: "solverError.seismicMassOffGravity",
+      message:
+        "No load of the seismic mass sources acts along the gravity direction, so none of it would count as mass. In a model drawn with Z up, set analysis.options.gravity_direction to [0, 0, -1] (in the editor: Calculation settings, Gravity direction, Z up). A load that is no weight does not belong in a mass source.",
+    };
+  }
+
+  // `message` stays the engine's: it names the fields of the model and what to
+  // give, for the AI agents it reaches.
+  for (const { test, key } of SEISMIC_REFUSALS) {
+    const found = test.exec(message);
+    if (!found) continue;
+    return {
+      kind: "input",
+      fatalTrap: false,
+      messageKey: key,
+      messageParams: { ...found.groups },
+      message,
     };
   }
 

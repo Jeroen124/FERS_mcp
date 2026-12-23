@@ -1,14 +1,15 @@
 /**
- * A library section's `profile`: the plate thicknesses the AISC 360 check
- * classifies a section from (Table B4.1). In metres, as the catalogue is.
+ * A library section's `profile`: the plate thicknesses the EN 1993-1-1 and the
+ * AISC 360 check classify a section from (Table 5.2, Table B4.1). In metres, as
+ * the catalogue is.
  *
  * W/HP and UB/UC rows carry t_f, t_w and r (AISC's r is k_des − t_f, so the
  * check's web h = d − 2·(t_f + r) is the Manual's d − 2·k_des; a row that has
  * k_des itself is British Steel's with a larger fillet); an AISC HSS
  * carries its design wall t_w and leaves the corner radius to the check's 3·t
  * (B4.1b(d)), as the Manual's b/t does. EN sections take theirs from the
- * dimension tables. Channels, angles and anything else get none: the check
- * does not cover them.
+ * dimension tables. Channels, angles and anything else get none: the AISC check
+ * does not cover them, and the EN check assumes class 1 and says so.
  */
 import type { SectionProfile } from "~/types";
 import { SECTION_DIMENSIONS } from "~/data/sectionDimensions";

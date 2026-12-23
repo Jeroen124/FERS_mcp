@@ -15,13 +15,14 @@
 //     with neither divisions nor a target size is therefore REJECTED here.
 //   * PlateSurface / PlateElement / PlateOpening have NO serde(deny_unknown_fields):
 //     writing "Theory" instead of "theory" solves cleanly and silently falls back
-//     to Auto (-55% deflection). PlateMeshSettings / PlateMeshDivisions /
+//     to Auto (-21% deflection). PlateMeshSettings / PlateMeshDivisions /
 //     PlateStiffnessModifiers DO deny unknown fields. Inconsistent, so every key
 //     this module writes is spelled from the generated OpenAPI, and the tests
 //     assert the emitted records against `schemaProperties(...)`.
-//   * PlateTheory "Auto" is resolved UNCONDITIONALLY to Mindlin, which shear-locks
-//     on thin plates (-86% / -55% / -8.1% centre deflection at 4×4 / 8×8 / 16×16
-//     on a span/thickness = 80 slab). Kirchhoff (DKT, rewritten in 0.2.44) gives
+//   * PlateTheory "Auto" is resolved UNCONDITIONALLY to Mindlin, which is stiff
+//     on thin plates (-81% / -21% / -2.0% centre deflection at 4×4 / 8×8 / 16×16
+//     on a span/thickness = 80 slab, engine 0.2.154; -87% / -58% / -8.9% before
+//     it). Kirchhoff (DKT, rewritten in 0.2.44) gives
 //     -5.5% / -1.4% / -0.3% on the same meshes. So `theory: "auto"` here means
 //     "the tool picks", not "the engine picks" — and it picks off the smaller
 //     in-plane DIMENSION of the boundary, never its shortest edge: the same
@@ -74,6 +75,7 @@ import { plateMaterialProblem } from "~/lib/materialFamily";
 import { plateThickness } from "~/lib/section/sectionSize";
 import type { Material } from "~/types";
 import {
+  getDensityScaleFactor,
   getForceScaleFactor,
   getPressureScaleFactor,
 } from "~/utils/unit-conversion-functions";
@@ -467,6 +469,7 @@ function resolveTheory(
   requested: string | undefined,
   minSpan: number,
   thickness: number,
+  concrete: boolean,
 ): { theory: string; reason: string; ratio: number } {
   const ratio = thickness > 0 ? minSpan / thickness : Infinity;
   if (requested && requested !== "auto") {
@@ -474,21 +477,28 @@ function resolveTheory(
       theory: requested,
       reason:
         requested === "Auto"
-          ? `explicitly requested "engine_auto" — the engine resolves PlateTheory::Auto to Mindlin, which shear-locks unless the mesh is fine (span/thickness = ${ratio.toFixed(1)})`
+          ? `explicitly requested "engine_auto" — the engine resolves PlateTheory::Auto to Mindlin, which is stiff on a coarse mesh (span/thickness = ${ratio.toFixed(1)})`
           : `explicitly requested (span/thickness = ${ratio.toFixed(1)})`,
+      ratio,
+    };
+  }
+  if (concrete) {
+    return {
+      theory: "Mindlin",
+      reason: `a concrete slab, whose EN 1992-1-1 check reads the shear force that only this element gives (span/thickness = ${ratio.toFixed(1)}) — use a fine mesh`,
       ratio,
     };
   }
   if (ratio >= THIN_PLATE_RATIO) {
     return {
       theory: "Kirchhoff",
-      reason: `span/thickness = ${ratio.toFixed(1)} >= ${THIN_PLATE_RATIO}, so the thin-plate DKT element is both more accurate and immune to shear locking`,
+      reason: `span/thickness = ${ratio.toFixed(1)} >= ${THIN_PLATE_RATIO}, so the thin-plate DKT element is the more accurate on the same mesh`,
       ratio,
     };
   }
   return {
     theory: "Mindlin",
-    reason: `span/thickness = ${ratio.toFixed(1)} < ${THIN_PLATE_RATIO}, so transverse shear is significant and the thick-plate element is required — use a fine mesh, it locks on coarse ones`,
+    reason: `span/thickness = ${ratio.toFixed(1)} < ${THIN_PLATE_RATIO}, so transverse shear is significant and the thick-plate element is required — use a fine mesh, it is stiff on coarse ones`,
     ratio,
   };
 }
@@ -660,6 +670,22 @@ function materialsOf(model: Doc): number[] {
     : [];
 }
 
+/**
+ * A material given without a preset was stored as concrete until fers-mcp
+ * 2.152.2: a metal's E or a timber's density says that it is none.
+ */
+function isConcrete(model: Doc, materialId: number): boolean {
+  const list = model.model?.materials;
+  const m: Doc | undefined = Array.isArray(list)
+    ? list.find((m: Doc) => Number(m?.id) === materialId)
+    : undefined;
+  const units = model.settings?.unit_settings;
+  const pa = Number(m?.e_mod) * getPressureScaleFactor(units?.pressureUnit);
+  const density =
+    Number(m?.density) * getDensityScaleFactor(units?.densityUnit);
+  return m?.family === "Concrete" && !(pa >= 60e9) && !(density < 1300);
+}
+
 /** Coordinates of an existing node ring, or an error naming the missing ids. */
 const PLATE_REINFORCEMENT_KEYS = new Set<string>([
   "cover_mm",
@@ -798,7 +824,7 @@ function ringFromNodeIds(
 // ═════════════════════════════════════════════════════════════════════════════
 
 export const ADD_PLATE_SURFACE_TOOL_DOC =
-  'Add a meshed plate/shell surface (slab, wall, deck, panel) to a FERS model, or with `material` and no model start a plates-only one (no beam needed). You give the corner points; the tool creates the boundary nodes, optionally the full edge-node grid with a support, and appends the PlateSurface to model.plate_surfaces. The SOLVER meshes it at solve time — never author plate_elements for a surface yourself. Load it with add_load kind:"plate_pressure" (surface_id), not with distributed_loads.\n\nMESHING DECIDES WHETHER YOUR MODEL IS CORRECT. The mesher only ever creates NODES and PLATE ELEMENTS: it never splits members and never adds supports, so a plate connects to the rest of the structure ONLY through nodes it shares by exact coordinate. (1) Leave the mesh unset and the surface becomes TWO TRIANGLES spanning the corners — it still solves and reactions still equal q x A; this tool rejects that instead. (2) A supported or member-connected EDGE only exists where a node sits at an exact mesh-grid coordinate: structured meshing has predictable positions so edge_support can pre-create them, unstructured/Delaunay does not, so edge_support with unstructured meshing is rejected. (3) If a beam runs along a plate edge, split that beam into segments ending on the grid, or the plate hangs off its two end nodes only (4.2x too flexible) with no warning.\n\nTHEORY — THE ENGINE DEFAULT IS WRONG FOR THIN PLATES. PlateTheory "Auto" is resolved to Mindlin in every analysis but buckling. Mindlin (DSG3) shear-locks: on a simply-supported square slab at span/thickness 80 the centre deflection was -55.2% / -8.1% off at 8x8 / 16x16, where Kirchhoff (DKT) gave -1.4% / -0.3%. So: span/thickness >= 20 -> "kirchhoff"; span/thickness < 10 -> "mindlin" plus a fine mesh (it adds the ~10% shear deflection Kirchhoff misses). theory:"auto" (the default) makes that choice from the SMALLER IN-PLANE DIMENSION of your boundary (not its shortest edge) and says which it picked and why.\n\nBOUNDARY POINTS: give the ring OPEN. A closing point that repeats the first is dropped for you (and said so in the notes); any other repeated point is refused, because coincident points collapse onto one node and leave boundary_node_ids with a duplicate id — that solves with no error and is 513% wrong on deflection.\n\nALSO TRUE OF EVERY PLATE: enable_self_weight weighs plates too (density x thickness x g): do NOT add that as a pressure as well. Plates carry geometric stiffness, so alpha_cr includes plate buckling, and each buckling mode gives the plates\' share in participation_by_plate_surface. Mindlin reads a thin plate\'s alpha_cr high on a coarse mesh (+13.8% at 16x16, span/thickness 100), so buckling solves "auto" plate elements at least 1.5x as wide as thick as Kirchhoff and says so (buckling_plates_kirchhoff); a preloaded modal analysis keeps them Mindlin and warns (preload_plates_mindlin). behavior "membrane" does not remove bending stiffness, it scales it by 1e-6, so an out-of-plane load, its own weight included, gives absurd deflections (warning membrane_sag). Boundary point ORDER sets the element normal and therefore the sign of mx/my/mxy. Keep total model nodes under 20,000: past that the engine runs out of its 4 GB of wasm32 memory, so both meshers are refused once the projected count crosses it (Delaunay makes ~1.7 nodes per target_size^2: target_size 0.035 on a 4 m x 4 m slab crosses it).';
+  'Add a meshed plate/shell surface (slab, wall, deck, panel) to a FERS model, or with `material` and no model start a plates-only one (no beam needed). You give the corner points; the tool creates the boundary nodes, optionally the full edge-node grid with a support, and appends the PlateSurface to model.plate_surfaces. The SOLVER meshes it at solve time — never author plate_elements for a surface yourself. Load it with add_load kind:"plate_pressure" (surface_id), not with distributed_loads.\n\nMESHING DECIDES WHETHER YOUR MODEL IS CORRECT. The mesher only ever creates NODES and PLATE ELEMENTS: it never splits members and never adds supports, so a plate connects to the rest of the structure ONLY through nodes it shares by exact coordinate. (1) Leave the mesh unset and the surface becomes TWO TRIANGLES spanning the corners — it still solves and reactions still equal q x A; this tool rejects that instead. (2) A supported or member-connected EDGE only exists where a node sits at an exact mesh-grid coordinate: structured meshing has predictable positions so edge_support can pre-create them, unstructured/Delaunay does not, so edge_support with unstructured meshing is rejected. (3) If a beam runs along a plate edge, split that beam into segments ending on the grid, or the plate hangs off its two end nodes only (4.2x too flexible) with no warning.\n\nTHEORY — THE ENGINE DEFAULT NEEDS A FINE MESH. PlateTheory "Auto" is resolved to Mindlin in every analysis but buckling. Mindlin (DSG3) is stiff: a simply-supported square slab at span/thickness 80 deflects 21% / 2% too little at 8x8 / 16x16, with Kirchhoff (DKT) 1.4% / 0.3%. So: span/thickness >= 20 -> "kirchhoff"; < 10 -> "mindlin" plus a fine mesh (it adds the ~10% shear deflection Kirchhoff misses); concrete -> "mindlin" (its check reads the shear). theory:"auto" (the default) makes that choice from the SMALLER IN-PLANE DIMENSION of your boundary (not its shortest edge) and says which it picked and why.\n\nBOUNDARY POINTS: give the ring OPEN. A closing point that repeats the first is dropped for you (and said so in the notes); any other repeated point is refused, because coincident points collapse onto one node and leave boundary_node_ids with a duplicate id — that solves with no error and is 513% wrong on deflection.\n\nALSO TRUE OF EVERY PLATE: enable_self_weight weighs plates too (density x thickness x g): do NOT add that as a pressure as well. Plates carry geometric stiffness, so alpha_cr includes plate buckling, and each buckling mode gives the plates\' share in participation_by_plate_surface. Mindlin reads a thin plate\'s alpha_cr high on a coarse mesh (+2.8% at 16x16, span/thickness 100), so buckling solves "auto" plate elements at least 1.5x as wide as thick as Kirchhoff and says so (buckling_plates_kirchhoff); a preloaded modal analysis keeps them Mindlin and warns (preload_plates_mindlin). behavior "membrane" does not remove bending stiffness, it scales it by 1e-6, so an out-of-plane load, its own weight included, gives absurd deflections (warning membrane_sag). Boundary point ORDER sets the element normal and therefore the sign of mx/my/mxy. Keep total model nodes under 20,000: past that the engine runs out of its 4 GB of wasm32 memory, so both meshers are refused once the projected count crosses it (Delaunay makes ~1.7 nodes per target_size^2: target_size 0.035 on a 4 m x 4 m slab crosses it).';
 
 export interface AddPlateSurfaceArgs {
   model: unknown;
@@ -1033,6 +1059,7 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
     th.value,
     characteristicSpan(ring, planar.normal),
     thickness,
+    isConcrete(model, materialId),
   );
 
   const bh = pickEnum(args.behavior, BEHAVIOR, "behavior");
@@ -1141,7 +1168,7 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
   // ── the PlateSurface record ──
   // Every key below is spelled from the generated OpenAPI. PlateSurface has no
   // deny_unknown_fields, so a typo here would be silently dropped and replaced by
-  // a default — "Theory" instead of "theory" solved cleanly at -55% deflection.
+  // a default — "Theory" instead of "theory" solved cleanly at -21% deflection.
   const surfaces = listOf(modelBlock(model), "plate_surfaces");
   const explicitId = coerceNumber(args.surface_id);
   const id =
@@ -1444,7 +1471,7 @@ export function addPlateOpening(args: AddPlateOpeningArgs): MutationResult {
 // ═════════════════════════════════════════════════════════════════════════════
 
 export const ADD_PLATE_GRID_ELEMENTS_TOOL_DOC =
-  'Author plate elements EXPLICITLY (model.plate_elements) as a regular quad grid over four corners, instead of letting the solver mesh a PlateSurface. Creates the nodes, optionally supports the perimeter, and writes one 4-node PlateElement per cell. It gives the same results as the equivalent structured surface mesh.\n\nUSE IT when you need stable, known plate element ids: mesh-generated ids start at max(explicit id)+1 and are known only after a solve (results.plate_mesh), so an element-targeted pressure on a generated id is a silent no-op. Unity checks read these and a meshed PlateSurface alike.\n\nCOST: verbosity. An N x N grid emits (N+1)^2 nodes and N^2 elements inline, so keep total model nodes under 20,000 (much larger models run the engine out of memory). Load the grid with ONE add_load kind:"surface" whose polygon covers it, rather than N^2 individual pressures. Same theory guidance as add_plate_surface: PlateTheory "Auto" resolves to Mindlin, which shear-locks (-55% at 8x8 on a span/thickness 80 slab), so prefer "kirchhoff" at span/thickness >= 20.';
+  'Author plate elements EXPLICITLY (model.plate_elements) as a regular quad grid over four corners, instead of letting the solver mesh a PlateSurface. Creates the nodes, optionally supports the perimeter, and writes one 4-node PlateElement per cell. It gives the same results as the equivalent structured surface mesh.\n\nUSE IT when you need stable, known plate element ids: mesh-generated ids start at max(explicit id)+1 and are known only after a solve (results.plate_mesh), so an element-targeted pressure on a generated id is a silent no-op. Unity checks read these and a meshed PlateSurface alike.\n\nCOST: verbosity. An N x N grid emits (N+1)^2 nodes and N^2 elements inline, so keep total model nodes under 20,000 (much larger models run the engine out of memory). Load the grid with ONE add_load kind:"surface" whose polygon covers it, rather than N^2 individual pressures. Same theory guidance as add_plate_surface: PlateTheory "Auto" resolves to Mindlin, stiff on coarse meshes (-21% at 8x8, span/thickness 80), so prefer "kirchhoff" at >= 20, not for concrete.';
 
 export interface AddPlateGridElementsArgs {
   model: unknown;
@@ -1525,6 +1552,7 @@ export function addPlateGridElements(
     th.value,
     characteristicSpan(ring, planar.normal),
     thickness,
+    isConcrete(model, materialId),
   );
 
   const bh = pickEnum(args.behavior, BEHAVIOR, "behavior");
@@ -1953,7 +1981,7 @@ export function summarizePlateResults(
         : {}),
       transverse_shear_present: shearPresent,
       element_formulation_hint: shearPresent
-        ? "qx/qy are non-zero, so these elements are Mindlin (thick-plate). On a thin plate check the mesh is fine enough — Mindlin shear-locks."
+        ? "qx/qy are non-zero, so these elements are Mindlin (thick-plate). On a thin plate check the mesh is fine enough: Mindlin is stiff on a coarse one."
         : "qx/qy are identically zero, which is how a Kirchhoff/DKT plate always reports; it is not a sign that the shear is small.",
       governing,
     });

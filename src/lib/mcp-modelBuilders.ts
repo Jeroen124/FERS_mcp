@@ -710,7 +710,7 @@ export function namedSection(
     principal_axis_angle: geom.principal_axis_angle ?? null,
     // Buckling curves: without them the solver takes b for every axis.
     ...(geom.ec3 ? { ec3: geom.ec3 } : {}),
-    // Plate thicknesses: the AISC 360 check classifies the section from them.
+    // Plate thicknesses: the EN 1993-1-1 and AISC 360 checks classify from them.
     ...(profile ? { profile } : {}),
   };
 }

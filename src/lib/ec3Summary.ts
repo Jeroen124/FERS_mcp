@@ -37,6 +37,8 @@ export interface Ec3Assumptions {
   gamma_m0?: number;
   gamma_m1?: number;
   interaction?: string;
+  /** The engine's words: the class, what sets it, or that it is only assumed. */
+  section_class?: string;
   ltb?:
     | string
     | {
@@ -167,6 +169,18 @@ export interface Ec3CheckContext {
 
 const r3 = (x: unknown): number | null =>
   typeof x === "number" ? Math.round(x * 1000) / 1000 : null;
+
+/** Trace rows that are no rule: the engine writes "No verdict", with 0, where it gives none. */
+const NO_RULE = new Set(["Governing", "No verdict"]);
+
+/** The parts of a result's message on the class, with the effective values of class 4. */
+const CLASS_NOTE =
+  /^(Class \d|No part of the section is in compression|[AW]_eff)/;
+const sectionClassOf = (message: string | undefined) =>
+  (message ?? "")
+    .split("; ")
+    .filter((part) => CLASS_NOTE.test(part))
+    .join("; ");
 
 interface TraceStep {
   label?: string;
@@ -359,6 +373,7 @@ interface SolvedDocument {
 function assumptionsOf(
   result: unknown,
   ctx: Ec3CheckContext,
+  sectionClass: string,
   ltbRow?: TraceStep,
 ): Ec3Assumptions | undefined {
   const doc = result as SolvedDocument;
@@ -380,6 +395,7 @@ function assumptionsOf(
     gamma_m0: spec.gamma_m0,
     gamma_m1: spec.gamma_m1,
     interaction: spec.interaction_method,
+    ...(sectionClass ? { section_class: sectionClass } : {}),
     ltb:
       spec.include_ltb === false
         ? "not checked: compression flange taken as restrained"
@@ -522,7 +538,7 @@ export function summarizeEc3Result(
   const checks: Record<string, number> = {};
   const checkDetails: Record<string, Ec3RuleWorking> = {};
   for (const s of gov?.trace ?? []) {
-    if (typeof s.value === "number" && s.label && s.label !== "Governing") {
+    if (typeof s.value === "number" && s.label && !NO_RULE.has(s.label)) {
       checks[s.label] = r3(s.value) as number;
       if (typeof s.demand === "number" || typeof s.capacity === "number") {
         checkDetails[s.label] = {
@@ -577,6 +593,7 @@ export function summarizeEc3Result(
   const assumptions = assumptionsOf(
     result,
     ctx,
+    sectionClassOf(gov?.message),
     gov?.trace?.find((s) => s.label === "LTB (6.3.2)"),
   );
   if (assumptions) summary.assumptions = assumptions;
