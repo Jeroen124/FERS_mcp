@@ -1,8 +1,8 @@
 {
   "name": "fers-mcp",
-  "version": "2.161.0",
+  "version": "2.161.1",
   "private": true,
-  "description": "FERS structural finite-element tools for MCP clients (Claude Desktop, Claude Code, Cursor, VS Code, Codex, ChatGPT desktop), solving on your own machine.",
+  "description": "MCP server for structural analysis, for AI agents and MCP clients: beams, frames, trusses and plates, with Eurocode and AISC 360 checks. Solves on your own machine.",
   "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://ferscloud.com/mcp",
   "repository": {

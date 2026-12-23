@@ -29,6 +29,20 @@ Claude Desktop, Cursor and most other clients:
 VS Code (`.vscode/mcp.json`) uses `servers` instead of `mcpServers`. Codex, ChatGPT desktop and the other options:
 [ferscloud.com/mcp](https://ferscloud.com/mcp#local).
 
+## Build your own agent
+
+Any MCP client can start the server, so an agent you write yourself can use it too. With the Python MCP SDK:
+
+```python
+server = StdioServerParameters(command="npx", args=["-y", "@ferscloud/fers-mcp"])
+```
+
+List the tools, give them to your language model and pass its calls on. Every solve answers with a `verdict`: when
+`usable` is false, your agent should report no number. A complete example is in
+[Build an agent](https://ferscloud.com/docs/build-an-agent).
+
+An agent that you offer to other people needs its own agreement: info@ferscloud.com.
+
 ## What it does
 
 - **Models:** 3D frames, trusses and beams, with end releases, hinges, rigid offsets and cables, and plates or
@@ -39,7 +53,7 @@ VS Code (`.vscode/mcp.json`) uses `servers` instead of `mcpServers`. Codex, Chat
 - **Loads:** load cases, EN 1990 or ASCE 7-22 combinations generated in one call, self weight, and EN 1993-1-1 sway and bow
   imperfections.
 - **Checks:** steel members to EN 1993-1-1 or AISC 360-22, timber members to EN 1995-1-1 and reinforced concrete to EN 1992-1-1, each rule with its demand, capacity
-  and working, and an HTML hand-calculation report. Concrete member checks to EN 1992-1-1 are being added.
+  and working, and an HTML hand-calculation report.
 - **Sections:** European (IPE, HEA, HEB, HEM, UPE, RHS, SHS, CHS, L), UK (UB, UC, PFC) and US (W, HP, HSS, Pipe)
   libraries, or a section of your own (`create_section`).
 - **Units:** the model's own, SI by default.
