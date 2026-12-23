@@ -1,0 +1,122 @@
+/**
+ * What names a member or a member set, apart from the loads: the checks, the
+ * result requests and the groups. When members make way for others, or go, the
+ * names have to follow.
+ */
+import type { EntitySelector, MemberSet } from "~/types";
+import type FERS from "~/types/extendedFERS";
+import {
+  getEntityGroups,
+  getMemberSets,
+  getUnityChecks,
+  withAnalysis,
+  withWorkspace,
+} from "./modelTree";
+
+/** The members (or sets) that a named one stands for from now on. */
+export type IdsOf = (id: number) => number[];
+
+const named = (ids: number[], idsOf: IdsOf) => [...new Set(ids.flatMap(idsOf))];
+
+type Selected = (selector: EntitySelector) => EntitySelector;
+
+const renamed =
+  (membersOf: IdsOf, setsOf: IdsOf): Selected =>
+  (selector) => {
+    if (selector.type === "Members")
+      return { ...selector, ids: named(selector.ids, membersOf) };
+    if (selector.type === "MemberSets")
+      return { ...selector, ids: named(selector.ids, setsOf) };
+    return selector;
+  };
+
+/** A request that is left without any name goes: the solver refuses one for nothing. */
+function inRequests(data: FERS, selected: Selected): FERS {
+  const requests = data.analysis.options?.result_requests;
+  if (!requests?.length) return data;
+  const all = (selectors: EntitySelector[]) =>
+    selectors
+      .map(selected)
+      .filter((s) => !Array.isArray(s.ids) || s.ids.length > 0);
+  return withAnalysis(data, {
+    options: {
+      ...data.analysis.options,
+      result_requests: requests.flatMap((r) => {
+        const members = r.members && all(r.members);
+        const nodes =
+          r.nodes?.type === "NodesOfMembers"
+            ? { ...r.nodes, members: all(r.nodes.members as EntitySelector[]) }
+            : null;
+        const emptied =
+          (r.members?.length && !members!.length) ||
+          (nodes && !nodes.members.length);
+        return emptied
+          ? []
+          : [{ ...r, ...(members && { members }), ...(nodes && { nodes }) }];
+      }),
+    },
+  });
+}
+
+function inChecks(data: FERS, selected: Selected): FERS {
+  const checks = getUnityChecks(data);
+  if (checks.length === 0) return data;
+  return withAnalysis(data, {
+    unity_checks: checks.map((c) => ({
+      ...c,
+      applies_to: selected(c.applies_to),
+    })),
+  });
+}
+
+/** The result requests with their names replaced. */
+export const renameInRequests = (
+  data: FERS,
+  membersOf: IdsOf,
+  setsOf: IdsOf,
+): FERS => inRequests(data, renamed(membersOf, setsOf));
+
+/** What named every set there was, a check of the whole model say, names new ones too. */
+export function nameNewSets(data: FERS, added: MemberSet[]): FERS {
+  if (added.length === 0) return data;
+  const others = getMemberSets(data).map((s) => s.id);
+  const selected: Selected = (selector) =>
+    selector.type === "MemberSets" &&
+    others.length > 0 &&
+    others.every((id) => selector.ids.includes(id))
+      ? { ...selector, ids: [...selector.ids, ...added.map((s) => s.id)] }
+      : selector;
+  return inChecks(inRequests(data, selected), selected);
+}
+
+/** The checks and the result requests with their names replaced. */
+export function renameSelected(
+  data: FERS,
+  membersOf: IdsOf,
+  setsOf: IdsOf,
+): FERS {
+  const selected = renamed(membersOf, setsOf);
+  return inChecks(inRequests(data, selected), selected);
+}
+
+/** The model with every named member and set replaced by those given. */
+export function renameMembers(
+  data: FERS,
+  membersOf: IdsOf,
+  setsOf: IdsOf,
+): FERS {
+  let next = renameSelected(data, membersOf, setsOf);
+  const groups = getEntityGroups(data);
+  if (groups.length > 0) {
+    next = withWorkspace(next, {
+      entity_groups: groups.map((g) => ({
+        ...g,
+        ...(g.member_ids && { member_ids: named(g.member_ids, membersOf) }),
+        ...(g.member_set_ids && {
+          member_set_ids: named(g.member_set_ids, setsOf),
+        }),
+      })),
+    });
+  }
+  return next;
+}

@@ -26,6 +26,7 @@ import openapiRaw from "~/types/openapi.json";
 import { schemaProperties } from "~/lib/unityCheckAuthoring";
 import { frameProblem } from "~/lib/releaseAxes";
 import { aliasesForAllowedValues } from "~/lib/engineEnumAliases";
+import { plateMaterialProblem } from "~/lib/materialFamily";
 import { steelModulusProblem } from "~/lib/steelModulus";
 import { metresPerModelLength, sectionToSI } from "~/lib/section/modelUnits";
 import {
@@ -33,6 +34,7 @@ import {
   roundBar,
   sectionSize,
 } from "~/lib/section/sectionSize";
+import type { Material } from "~/types";
 
 export type Severity = "error" | "warning";
 
@@ -715,6 +717,24 @@ function warnSectionSize(doc: Doc, problems: ValidationProblem[]) {
   });
 }
 
+function validatePlateMaterials(doc: Doc, problems: ValidationProblem[]) {
+  const { materials, plate_surfaces, plate_elements } = doc?.model ?? {};
+  if (!Array.isArray(materials)) return;
+  const plates = [plate_surfaces, plate_elements].flatMap((v) =>
+    Array.isArray(v) ? (v as Doc[]) : [],
+  );
+  const used = new Set(plates.map((p) => p?.material));
+  materials.forEach((m: Doc | null, i) => {
+    const message = m && used.has(m.id) && plateMaterialProblem(m as Material);
+    if (message)
+      problems.push({
+        path: `model.materials[${i}]`,
+        message,
+        severity: "error",
+      });
+  });
+}
+
 function warnPlateThickness(doc: Doc, problems: ValidationProblem[]) {
   const model: Doc = doc?.model ?? {};
   const units = doc.settings?.unit_settings;
@@ -807,6 +827,7 @@ export function validateModelDeep(jsonData: string): ValidationReport {
   validateScissorHinges(doc as Doc, problems);
   validateSelfWeight(doc as Doc, problems);
   warnUnknownAnalysisKeys(doc as Doc, problems);
+  validatePlateMaterials(doc as Doc, problems);
   warnSteelModulus(doc as Doc, problems);
   warnSectionSize(doc as Doc, problems);
   warnPlateThickness(doc as Doc, problems);

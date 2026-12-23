@@ -42,7 +42,7 @@ import {
   CABLE_SPAN_LOAD,
   type MutationResult,
 } from "~/lib/mcpMutations";
-import { collinear, distance, type Vec3 } from "~/lib/geometry";
+import { onOneLine } from "~/lib/geometry";
 import { parseReleaseAxes, withSchemaVersionAtLeast } from "~/lib/releaseAxes";
 import { assignScissorHinge, clearScissorHinge } from "~/lib/scissorHingeOps";
 import { springTexts, springUnit } from "~/lib/springUnits";
@@ -101,9 +101,7 @@ function membersOf(doc: Doc): Doc[] {
 /**
  * Whether a member set's members lie on one straight line, as one physical
  * beam does. Restraints are placed along that line; the engine ignores them on
- * any other set ("the member set is not collinear") and solves on. Its test,
- * mirrored here: no node more than 2 % of the chord off it (`restraint_info`
- * in ec3.rs), so rounded or imported coordinates pass.
+ * any other set ("the member set is not collinear") and solves on.
  */
 function setOnOneLine(
   memberIds: number[],
@@ -111,41 +109,18 @@ function setOnOneLine(
   doc: Doc,
 ): boolean {
   const nodeById = new Map(nodesOf(doc).map((n) => [Number(n.id), n]));
-  const at = (id: number): Vec3 | null => {
-    const n = nodeById.get(id);
-    return n ? { X: Number(n.X), Y: Number(n.Y), Z: Number(n.Z) } : null;
-  };
-  const degree = new Map<number, number>();
-  for (const id of memberIds) {
-    const m = memberById.get(id);
-    for (const end of m ? [m.start_node_id, m.end_node_id] : []) {
-      degree.set(Number(end), (degree.get(Number(end)) ?? 0) + 1);
-    }
-  }
-  const ids = [...degree.keys()].sort((x, y) => x - y);
-  const points = ids.map(at).filter((p): p is Vec3 => p != null);
-  if (points.length < 3) return true;
-  // The engine's chord (restraint_info, ec3.rs): from one loose end of the set
-  // to the other, or between the nodes furthest apart without two loose ends.
-  // A set that doubles back is no straight member, though it spans a line.
-  const ends = ids.filter((id) => degree.get(id) === 1);
-  let a: Vec3 | null = null;
-  let b: Vec3 | null = null;
-  if (ends.length === 2) {
-    a = at(ends[0]!);
-    b = at(ends[1]!);
-  } else {
-    let far = -1;
-    for (let i = 0; i < points.length; i++) {
-      for (let j = i + 1; j < points.length; j++) {
-        const d = distance(points[i]!, points[j]!);
-        if (d > far) [far, a, b] = [d, points[i]!, points[j]!];
-      }
-    }
-  }
-  if (!a || !b) return true;
-  const tol = 0.02 * distance(a, b);
-  return points.every((p) => collinear(a, b, p, tol));
+  return onOneLine(
+    memberIds.flatMap((id) => {
+      const m = memberById.get(id);
+      return m
+        ? [[Number(m.start_node_id), Number(m.end_node_id)] as const]
+        : [];
+    }),
+    (id) => {
+      const n = nodeById.get(id);
+      return n ? { X: Number(n.X), Y: Number(n.Y), Z: Number(n.Z) } : null;
+    },
+  );
 }
 
 /** "true"/"false" strings included, because MCP clients send both. */

@@ -9,6 +9,9 @@
  */
 import type FERS from "~/types/extendedFERS";
 import { type Member, type MemberSet, type Node, MemberType } from "~/types";
+import { onOneLine } from "./geometry";
+import { nameNewSets, renameInRequests, renameMembers } from "./memberNames";
+import { closeNodeGaps, mapNodeNumbers } from "./nodeNumbers";
 import {
   withModel,
   withAnalysis,
@@ -17,6 +20,8 @@ import {
   getMembers,
   getMemberSets,
   getEntityGroups,
+  getImperfectionCases,
+  memberIndex,
 } from "./modelTree";
 
 // ─── ID helpers ─────────────────────────────────────────────────────────────
@@ -36,13 +41,29 @@ export function maxMemberSetId(data: FERS): number {
   return sets.length ? Math.max(...sets.map((s) => s.id)) : 0;
 }
 
-/** Map of member id → owning member-set id (a member belongs to ≤ 1 set). */
-function setOfMember(data: FERS): Map<number, number> {
-  const map = new Map<number, number>();
-  getMemberSets(data).forEach((s) =>
-    (s.member_ids ?? []).forEach((mid) => map.set(mid, s.id)),
+/**
+ * The sets that are one straight beam in parts, and named: what a member
+ * becomes when it is split. The solver measures a buckling length along such a
+ * set only while it stays straight, and each part on its own after that, so a
+ * member that is drawn, pasted or copied goes in another set.
+ */
+export function beamsInParts(data: FERS): Set<number> {
+  const members = memberIndex(data);
+  const named = getMemberSets(data).filter(
+    (set) => set.classification && (set.member_ids?.length ?? 0) > 1,
   );
-  return map;
+  if (named.length === 0) return new Set();
+  const nodes = new Map(getNodes(data).map((n) => [n.id, n]));
+  const straight = named.filter((set) =>
+    onOneLine(
+      set.member_ids.flatMap((id) => {
+        const m = members.get(id);
+        return m ? [[m.start_node_id, m.end_node_id] as const] : [];
+      }),
+      (id) => nodes.get(id) ?? null,
+    ),
+  );
+  return new Set(straight.map((set) => set.id));
 }
 
 /** Collect the unique node IDs that belong to the given member IDs. */
@@ -108,10 +129,59 @@ export function moveMembers(
   });
 }
 
+/** Copies of the given members on the copied nodes, by the id they are of. */
+function memberCopies(
+  data: FERS,
+  idSet: Set<number>,
+  nodeIdRemap: Map<number, number>,
+): Map<number, Member> {
+  let nextMemberId = maxMemberId(data) + 1;
+  return new Map(
+    getMembers(data)
+      .filter((m) => idSet.has(m.id))
+      .map((m) => [
+        m.id,
+        {
+          ...m,
+          id: nextMemberId++,
+          start_node_id: nodeIdRemap.get(m.start_node_id) ?? m.start_node_id,
+          end_node_id: nodeIdRemap.get(m.end_node_id) ?? m.end_node_id,
+        },
+      ]),
+  );
+}
+
+/** What `set` says, for members on copies of its nodes. */
+export function setOfCopies(
+  set: MemberSet,
+  id: number,
+  memberIds: number[],
+  nodeIdRemap: Map<number, number>,
+): MemberSet {
+  return {
+    ...set,
+    id,
+    member_ids: memberIds,
+    // A copied hinged set applies its hinge at the copy's own nodes, and a
+    // restraint anywhere else the solver refuses.
+    ...(set.scissor_hinge_nodes && {
+      scissor_hinge_nodes: set.scissor_hinge_nodes.map(
+        (node) => nodeIdRemap.get(node) ?? node,
+      ),
+    }),
+    ...(set.buckling_restraints && {
+      buckling_restraints: set.buckling_restraints.flatMap((r) => {
+        const node_id = nodeIdRemap.get(r.node_id);
+        return node_id == null ? [] : [{ ...r, node_id }];
+      }),
+    }),
+  };
+}
+
 /**
  * Append member copies (with remapped node ids) to `model.members`, registering
- * each new member id into the same member set as its original. Shared by copy /
- * mirror / pattern operations.
+ * each into the member sets of its original; parts of one beam make a beam of
+ * their own (see beamsInParts). Shared by copy / mirror / pattern operations.
  */
 function appendMemberCopies(
   data: FERS,
@@ -119,40 +189,32 @@ function appendMemberCopies(
   newNodes: Node[],
   nodeIdRemap: Map<number, number>,
 ): FERS {
-  let nextMemberId = maxMemberId(data) + 1;
-  const ownerSet = setOfMember(data);
-  const newMembers: Member[] = [];
-  // old member id → set id it should be registered into
-  const newIdsBySet = new Map<number, number[]>();
+  const copies = memberCopies(data, idSet, nodeIdRemap);
+  const inParts = beamsInParts(data);
+  let nextSetId = maxMemberSetId(data) + 1;
+  const newSetOf = new Map<number, number>();
 
-  getMembers(data).forEach((m) => {
-    if (idSet.has(m.id)) {
-      const newId = nextMemberId++;
-      newMembers.push({
-        ...m,
-        id: newId,
-        start_node_id: nodeIdRemap.get(m.start_node_id) ?? m.start_node_id,
-        end_node_id: nodeIdRemap.get(m.end_node_id) ?? m.end_node_id,
-      });
-      const setId = ownerSet.get(m.id);
-      if (setId != null) {
-        const list = newIdsBySet.get(setId) ?? [];
-        list.push(newId);
-        newIdsBySet.set(setId, list);
-      }
-    }
-  });
-
-  return withModel(data, {
+  const next = withModel(data, {
     nodes: [...getNodes(data), ...newNodes],
-    members: [...getMembers(data), ...newMembers],
-    member_sets: getMemberSets(data).map((set) => {
-      const extra = newIdsBySet.get(set.id);
-      return extra
-        ? { ...set, member_ids: [...(set.member_ids ?? []), ...extra] }
-        : set;
+    members: [...getMembers(data), ...copies.values()],
+    member_sets: getMemberSets(data).flatMap((set) => {
+      const extra = (set.member_ids ?? []).flatMap(
+        (id) => copies.get(id)?.id ?? [],
+      );
+      if (extra.length === 0) return [set];
+      if (!inParts.has(set.id)) {
+        return [{ ...set, member_ids: [...set.member_ids, ...extra] }];
+      }
+      newSetOf.set(set.id, nextSetId);
+      return [set, setOfCopies(set, nextSetId++, extra, nodeIdRemap)];
     }),
   });
+  if (newSetOf.size === 0) return next;
+  return renameMembers(
+    next,
+    (id) => [id],
+    (id) => [id, ...(newSetOf.has(id) ? [newSetOf.get(id)!] : [])],
+  );
 }
 
 /**
@@ -210,14 +272,62 @@ export function mirrorMembers(
 }
 
 /**
+ * The set without the members in `removed`. A restraint goes when no member of
+ * the set is left at its node: the solver refuses one elsewhere.
+ */
+export function setWithout(
+  set: MemberSet,
+  removed: Set<number>,
+  members: Map<number, Member>,
+): MemberSet {
+  const member_ids = (set.member_ids ?? []).filter((id) => !removed.has(id));
+  if (
+    !set.buckling_restraints?.length ||
+    member_ids.length === set.member_ids?.length
+  ) {
+    return { ...set, member_ids };
+  }
+  const nodes = new Set(
+    member_ids.flatMap((id) => {
+      const m = members.get(id);
+      return m ? [m.start_node_id, m.end_node_id] : [];
+    }),
+  );
+  return {
+    ...set,
+    member_ids,
+    buckling_restraints: set.buckling_restraints.filter((r) =>
+      nodes.has(r.node_id),
+    ),
+  };
+}
+
+/**
  * Remove members and every reference to them, so nothing points at a member
  * that is gone: the loads on them go with them, sets and groups drop their
- * ids (a set left empty goes too), and a member that took its orientation
- * from one of them no longer names it.
+ * ids (a set left empty goes too, as do the `setIds` given), so do the result
+ * requests, a restraint goes when no member of its set is left at its node, and
+ * a member that took its orientation from one of them no longer names it.
  */
-function withoutMembers(data: FERS, removed: Set<number>): FERS {
-  if (removed.size === 0) return data;
+function withoutMembers(
+  data: FERS,
+  removed: Set<number>,
+  setIds: Set<number> = new Set(),
+): FERS {
+  if (removed.size === 0 && setIds.size === 0) return data;
   const onRemoved = (l: { member: number }) => removed.has(l.member);
+  const unless = (gone: Set<number>) => (id: number) =>
+    gone.has(id) ? [] : [id];
+  const member_sets = getMemberSets(data)
+    .filter((set) => !setIds.has(set.id))
+    .map((set) => setWithout(set, removed, memberIndex(data)))
+    .filter((set) => set.member_ids.length > 0);
+  const setsLeft = new Set(member_sets.map((s) => s.id));
+  const goneSets = new Set(
+    getMemberSets(data)
+      .map((s) => s.id)
+      .filter((id) => !setsLeft.has(id)),
+  );
   let next = withModel(data, {
     members: getMembers(data)
       .filter((m) => !removed.has(m.id))
@@ -226,13 +336,9 @@ function withoutMembers(data: FERS, removed: Set<number>): FERS {
           ? { ...m, reference_member: null }
           : m,
       ),
-    member_sets: getMemberSets(data)
-      .map((set) => ({
-        ...set,
-        member_ids: (set.member_ids ?? []).filter((mid) => !removed.has(mid)),
-      }))
-      .filter((set) => (set.member_ids ?? []).length > 0),
+    member_sets,
   });
+  next = renameInRequests(next, unless(removed), unless(goneSets));
   const cases = data.analysis?.load_cases;
   if (cases?.length) {
     next = withAnalysis(next, {
@@ -250,14 +356,42 @@ function withoutMembers(data: FERS, removed: Set<number>): FERS {
       })),
     });
   }
+  // An imperfection of a set that is gone goes with it: the solver refuses one
+  // that names a missing set.
+  const imperfections = getImperfectionCases(data);
+  if (goneSets.size > 0 && imperfections.length > 0) {
+    next = withAnalysis(next, {
+      imperfection_cases: imperfections.map((c) => ({
+        ...c,
+        translation_imperfections: (c.translation_imperfections ?? []).flatMap(
+          (t) => {
+            const memberset_ids = t.memberset_ids.filter(
+              (id) => !goneSets.has(id),
+            );
+            return memberset_ids.length > 0 ? [{ ...t, memberset_ids }] : [];
+          },
+        ),
+      })),
+    });
+  }
   const groups = getEntityGroups(data);
-  if (groups.some((g) => g.member_ids?.some((id) => removed.has(id)))) {
+  if (
+    groups.some(
+      (g) =>
+        g.member_ids?.some((id) => removed.has(id)) ||
+        g.member_set_ids?.some((id) => goneSets.has(id)),
+    )
+  ) {
     next = withWorkspace(next, {
-      entity_groups: groups.map((g) =>
-        g.member_ids
-          ? { ...g, member_ids: g.member_ids.filter((id) => !removed.has(id)) }
-          : g,
-      ),
+      entity_groups: groups.map((g) => ({
+        ...g,
+        ...(g.member_ids && {
+          member_ids: g.member_ids.filter((id) => !removed.has(id)),
+        }),
+        ...(g.member_set_ids && {
+          member_set_ids: g.member_set_ids.filter((id) => !goneSets.has(id)),
+        }),
+      })),
     });
   }
   return next;
@@ -291,7 +425,9 @@ export function moveMemberSets(
 
 /**
  * Append copies of the given member sets (new sets + new members), shared by
- * copy / mirror / pattern operations.
+ * copy / mirror / pattern operations. A beam in parts that lies in one of them
+ * is copied along, before it as it was: the solver goes by the first set that
+ * lists a member.
  */
 function appendMemberSetCopies(
   data: FERS,
@@ -299,44 +435,38 @@ function appendMemberSetCopies(
   newNodes: Node[],
   nodeIdRemap: Map<number, number>,
 ): FERS {
-  let nextMemberId = maxMemberId(data) + 1;
+  const copies = memberCopies(
+    data,
+    new Set(
+      getMemberSets(data)
+        .filter((s) => setIdSet.has(s.id))
+        .flatMap((s) => s.member_ids ?? []),
+    ),
+    nodeIdRemap,
+  );
+  const inParts = beamsInParts(data);
   let nextSetId = maxMemberSetId(data) + 1;
-  const byId = new Map(getMembers(data).map((m) => [m.id, m]));
-  const newMembers: Member[] = [];
-  const newSets: MemberSet[] = [];
-
-  getMemberSets(data)
-    .filter((s) => setIdSet.has(s.id))
-    .forEach((set) => {
-      const newMemberIds: number[] = [];
-      (set.member_ids ?? []).forEach((mid) => {
-        const m = byId.get(mid);
-        if (!m) return;
-        const newId = nextMemberId++;
-        newMembers.push({
-          ...m,
-          id: newId,
-          start_node_id: nodeIdRemap.get(m.start_node_id) ?? m.start_node_id,
-          end_node_id: nodeIdRemap.get(m.end_node_id) ?? m.end_node_id,
-        });
-        newMemberIds.push(newId);
-      });
-      // A copied hinged set applies its hinge at the copy's own nodes.
-      const hingeNodes = set.scissor_hinge_nodes?.map(
-        (id) => nodeIdRemap.get(id) ?? id,
-      );
-      newSets.push({
-        ...set,
-        id: nextSetId++,
-        member_ids: newMemberIds,
-        ...(hingeNodes ? { scissor_hinge_nodes: hingeNodes } : {}),
-      });
-    });
 
   return withModel(data, {
     nodes: [...getNodes(data), ...newNodes],
-    members: [...getMembers(data), ...newMembers],
-    member_sets: [...getMemberSets(data), ...newSets],
+    members: [...getMembers(data), ...copies.values()],
+    member_sets: [
+      ...getMemberSets(data),
+      ...getMemberSets(data)
+        .filter(
+          (s) =>
+            setIdSet.has(s.id) ||
+            (inParts.has(s.id) && s.member_ids.every((id) => copies.has(id))),
+        )
+        .map((s) =>
+          setOfCopies(
+            s,
+            nextSetId++,
+            (s.member_ids ?? []).flatMap((id) => copies.get(id)?.id ?? []),
+            nodeIdRemap,
+          ),
+        ),
+    ],
   });
 }
 
@@ -409,12 +539,7 @@ export function deleteMemberSets(data: FERS, setIds: number[]): FERS {
     if (idSet.has(s.id))
       (s.member_ids ?? []).forEach((mid) => removedMembers.add(mid));
   });
-  return withoutMembers(
-    withModel(data, {
-      member_sets: getMemberSets(data).filter((s) => !idSet.has(s.id)),
-    }),
-    removedMembers,
-  );
+  return withoutMembers(data, removedMembers, idSet);
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -573,29 +698,58 @@ export function addNode(
 }
 
 /**
- * Register new members into the first member set that carries no scissor
- * hinge, or a new set. A set with one is one continuous beam: a member drawn
- * or pasted beside it is not part of it.
+ * The model with new members in the first set that is no beam of its own, or in
+ * a new set. A set with a scissor hinge is one continuous beam, and so is one
+ * in parts: a member drawn or pasted beside it is not part of it.
+ *
+ * The members of `beams`, sets of new members too, go in that first set as
+ * well, so what leans or checks it takes them along. Their own set comes before
+ * it: the solver takes the buckling lengths from the first.
  */
 export function withMembersInPlainSet(
-  sets: MemberSet[],
+  data: FERS,
   memberIds: number[],
-  newSetId: number,
-): MemberSet[] {
-  const plain = sets.findIndex((set) => set.scissor_hinge == null);
-  if (plain < 0) return [...sets, { id: newSetId, member_ids: memberIds }];
-  return sets.map((set, i) =>
-    i === plain
-      ? { ...set, member_ids: [...(set.member_ids ?? []), ...memberIds] }
-      : set,
+  beams: MemberSet[] = [],
+): FERS {
+  if (memberIds.length === 0) return data;
+  const sets = getMemberSets(data);
+  const inParts = beamsInParts(data);
+  const plain = sets.find(
+    (set) => set.scissor_hinge == null && !inParts.has(set.id),
   );
+  const inBeams = new Set(beams.flatMap((set) => set.member_ids));
+  const loose = memberIds.filter((id) => !inBeams.has(id));
+  const added =
+    plain || loose.length === 0
+      ? beams
+      : [
+          ...beams,
+          {
+            id: Math.max(maxMemberSetId(data), ...beams.map((s) => s.id)) + 1,
+            member_ids: loose,
+          },
+        ];
+  return withModel(nameNewSets(data, added), {
+    member_sets: plain
+      ? sets.flatMap((set) =>
+          set === plain
+            ? [
+                ...added,
+                {
+                  ...set,
+                  member_ids: [...(set.member_ids ?? []), ...memberIds],
+                },
+              ]
+            : [set],
+        )
+      : [...sets, ...added],
+  });
 }
 
 /**
  * Add a member between two existing nodes (by id).
- * The member is appended to `model.members` and registered into the first
- * MemberSet without a scissor hinge (or a new one is created). Returns the
- * updated data and member id.
+ * The member is appended to `model.members` and registered into a member set
+ * (see withMembersInPlainSet). Returns the updated data and member id.
  */
 export function addMember(
   data: FERS,
@@ -618,49 +772,29 @@ export function addMember(
     member_type: MemberType.Normal,
   };
 
-  const newMemberSets = withMembersInPlainSet(
-    getMemberSets(data),
-    [memberId],
-    maxMemberSetId(data) + 1,
-  );
-
   return {
-    data: withModel(data, {
+    data: withModel(withMembersInPlainSet(data, [memberId]), {
       members: [...getMembers(data), newMember],
-      member_sets: newMemberSets,
     }),
     memberId,
   };
 }
 
 /**
- * Delete the given nodes.
- * Any member whose start or end node is in the set is also deleted (and removed
- * from its member set). Empty member sets are removed.
+ * Delete the given nodes and what stands on them: a member that starts or ends
+ * at one, and the loads, masses, restraints and plates there. The nodes after
+ * them move up, so the numbers stay without a gap.
  */
 export function deleteNodes(data: FERS, nodeIds: number[]): FERS {
-  const idSet = new Set(nodeIds);
-  const removedMembers = new Set(
-    getMembers(data)
-      .filter((m) => idSet.has(m.start_node_id) || idSet.has(m.end_node_id))
-      .map((m) => m.id),
-  );
-  return withoutMembers(
-    withModel(data, {
-      nodes: getNodes(data).filter((n) => !idSet.has(n.id)),
-      member_sets: getMemberSets(data).map((set) => ({
-        ...set,
-        // A deleted node no longer limits where the hinge applies; a list
-        // left empty is reported by validation rather than silently widened.
-        ...(set.scissor_hinge_nodes
-          ? {
-              scissor_hinge_nodes: set.scissor_hinge_nodes.filter(
-                (id) => !idSet.has(id),
-              ),
-            }
-          : {}),
-      })),
-    }),
-    removedMembers,
+  const gone = new Set(nodeIds);
+  const onThem = getMembers(data)
+    .filter((m) => gone.has(m.start_node_id) || gone.has(m.end_node_id))
+    .map((m) => m.id);
+  const left = withoutMembers(data, new Set(onThem));
+  return closeNodeGaps(
+    withModel(
+      mapNodeNumbers(left, (id) => (gone.has(id) ? null : id)),
+      { nodes: getNodes(data).filter((n) => !gone.has(n.id)) },
+    ),
   );
 }

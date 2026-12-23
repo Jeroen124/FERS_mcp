@@ -67,6 +67,62 @@ export function collinear(a: Vec3, b: Vec3, c: Vec3, tol: number): boolean {
   return area2 / base <= tol;
 }
 
+/** Members by their two node ids. */
+type Ends = (readonly [number, number])[];
+type NodeAt = (id: number) => Vec3 | null;
+
+/** The nodes where one of the members ends and no other: two for one beam. */
+export function looseEnds(members: Ends): number[] {
+  const degree = new Map<number, number>();
+  for (const id of members.flat()) degree.set(id, (degree.get(id) ?? 0) + 1);
+  return [...degree.keys()]
+    .filter((id) => degree.get(id) === 1)
+    .sort((x, y) => x - y);
+}
+
+const pointsOf = (members: Ends, at: NodeAt): Vec3[] =>
+  [...new Set(members.flat())]
+    .sort((x, y) => x - y)
+    .map(at)
+    .filter((p): p is Vec3 => p != null);
+
+/**
+ * The engine's chord of a set of members: from one loose end to the other, or
+ * between the nodes furthest apart without two loose ends.
+ */
+export function chordOf(
+  members: Ends,
+  at: NodeAt,
+): readonly [Vec3, Vec3] | null {
+  const points = pointsOf(members, at);
+  if (points.length < 2) return null;
+  const ends = looseEnds(members);
+  const loose = ends.length === 2 ? ends.map(at) : [];
+  // On a line the node furthest from any other is an end of it.
+  const furthestFrom = (from: Vec3) =>
+    points.reduce(
+      (far, p) => (distance(from, p) > distance(from, far) ? p : far),
+      from,
+    );
+  const a = loose[0] ?? furthestFrom(points[0]!);
+  return [a, loose[1] ?? furthestFrom(a)];
+}
+
+/**
+ * Whether members lie on one straight line, as the pieces of one physical beam
+ * do. The engine reads the set of a check by the same test (`restraint_info` in
+ * ec3.rs): no node more than 2 % of the chord off it, so rounded or imported
+ * coordinates pass.
+ */
+export function onOneLine(members: Ends, at: NodeAt): boolean {
+  const points = pointsOf(members, at);
+  const chord = chordOf(members, at);
+  if (!chord || points.length < 3) return true;
+  const [a, b] = chord;
+  const tol = 0.02 * distance(a, b);
+  return points.every((p) => collinear(a, b, p, tol));
+}
+
 export interface SegClosest {
   s: number; // param on segment 1 (p1→p2)
   t: number; // param on segment 2 (p3→p4)

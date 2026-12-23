@@ -11,6 +11,13 @@
 
 import { miss, MissError, type Miss } from "./mcp-core/miss";
 import { resolveMaterialValue } from "./beamParamAliases";
+import {
+  classInName,
+  ownKind,
+  strengthInName,
+  type OwnValues,
+  type Strength,
+} from "./ownMaterial";
 import { reinforcementOfLayout } from "./section/reinforcement";
 import { getSteelSection, type SteelSectionGeometry } from "./steelSections";
 import { libraryProfile } from "./section/profile";
@@ -56,8 +63,8 @@ interface MaterialProps {
   family: MaterialFamily;
   /** EN 338 / EN 14080 class: the strengths the EN 1995 check reads. */
   timber?: { strength_class: string };
-  /** EN 1992-1-1 Table 3.1 class: the strengths the EN 1992 check reads. */
-  concrete?: { strength_class: string };
+  /** EN 1992-1-1 Table 3.1 class, or f_ck: what the EN 1992 check reads. */
+  concrete?: { strength_class?: string; f_ck?: number };
 }
 
 const MATERIALS: Record<MaterialPreset, MaterialProps> = {
@@ -272,47 +279,64 @@ export function isMaterialPreset(x: string): x is MaterialPreset {
 export const MATERIAL_PRESETS: Readonly<Record<MaterialPreset, MaterialProps>> =
   MATERIALS;
 
-/** A preset with an E, G, density or yield stress of its own, in SI units. */
-export interface CustomMaterial {
-  preset: MaterialPreset;
-  name: string;
-  e_mod: number;
-  g_mod: number;
-  density: number;
-  yield_stress: number;
+/** A material of the caller's own values, in SI units. */
+export interface CustomMaterial extends MaterialProps {
+  /** The preset that filled in the rest, if one did. */
+  preset?: MaterialPreset;
 }
 
 export type MaterialChoice = MaterialPreset | CustomMaterial;
 
-export const presetOf = (choice: MaterialChoice): MaterialPreset =>
-  typeof choice === "string" ? choice : choice.preset;
+/** What the next material of a model starts from: this one's preset, or this one. */
+export const startOf = (choice: MaterialChoice): MaterialChoice =>
+  typeof choice === "string" ? choice : (choice.preset ?? choice);
+
+const propsOf = (choice: MaterialChoice): MaterialProps =>
+  typeof choice === "string"
+    ? (MATERIALS[choice] ?? MATERIALS.steel_S235)
+    : choice;
 
 export function material(id: number, choice: MaterialChoice) {
-  const own = typeof choice === "string" ? undefined : choice;
-  const m = MATERIALS[presetOf(choice)] ?? MATERIALS.steel_S235;
+  const m = propsOf(choice);
   return {
     id,
-    name: own?.name ?? m.name,
-    e_mod: own?.e_mod ?? m.e_mod,
-    g_mod: own?.g_mod ?? m.g_mod,
-    density: own?.density ?? m.density,
-    yield_stress: own?.yield_stress ?? m.yield_stress,
+    name: m.name,
+    e_mod: m.e_mod,
+    g_mod: m.g_mod,
+    density: m.density,
+    yield_stress: m.yield_stress,
     family: m.family,
     ...(m.timber ? { timber: m.timber } : {}),
     ...(m.concrete ? { concrete: m.concrete } : {}),
   };
 }
 
-/** What a builder's answer says of each material: the E to hold against the task's. */
+const OTHER_MATERIAL_NOTE =
+  'No design check reads it: by its name and values it is no steel, concrete, timber or aluminium. If it is one, name the preset it starts from: {"preset":"concrete_C30","e_mod_GPa":30}. A density or G you left out comes from the tool\'s default material.';
+
+/** What a builder's answer says of each material: its numbers to hold against the task's. */
 export function materialRows(materials: Array<Record<string, unknown>>) {
-  const gpa = (pa: unknown) => Number((Number(pa) / 1e9).toPrecision(6));
-  return materials.map((m) => ({
-    id: m.id,
-    name: m.name,
-    e_mod_GPa: gpa(m.e_mod),
-    g_mod_GPa: gpa(m.g_mod),
-    density: m.density,
-  }));
+  const digits = (v: number) => Number(v.toPrecision(6));
+  const gpa = (pa: unknown) => digits(Number(pa) / 1e9);
+  const mpa = (pa: unknown) => digits(Number(pa) / 1e6);
+  return materials.map((m) => {
+    const { timber, concrete } = m as Partial<MaterialProps>;
+    const strength_class = (concrete ?? timber)?.strength_class;
+    return {
+      id: m.id,
+      name: m.name,
+      family: m.family,
+      e_mod_GPa: gpa(m.e_mod),
+      g_mod_GPa: gpa(m.g_mod),
+      density: m.density,
+      ...(strength_class ? { strength_class } : {}),
+      ...(concrete?.f_ck ? { f_ck_MPa: mpa(concrete.f_ck) } : {}),
+      ...(m.family === "Steel"
+        ? { yield_stress_MPa: mpa(m.yield_stress) }
+        : {}),
+      ...(m.family === "Other" ? { note: OTHER_MATERIAL_NOTE } : {}),
+    };
+  });
 }
 
 const MATERIAL_KEYS = [
@@ -329,16 +353,111 @@ export type MaterialArg =
   | { ok: true; value?: MaterialChoice }
   | { ok: false; error: string; misses: Miss[] };
 
+/** What fills in the numbers a family of its own leaves out. */
+const FILLED_FROM = {
+  Steel: "steel_S235",
+  Aluminium: "aluminium_6061",
+  Concrete: "concrete_C30",
+  Timber: "timber_C24",
+} as const satisfies Partial<Record<MaterialFamily, MaterialPreset>>;
+
+/** The preset a grade or a class stands for: "S275", "Concrete C30/37". */
+function presetCalled(name = ""): MaterialPreset | undefined {
+  // The aliases skip what is no letter or digit: "C30混凝土", "c=45".
+  if (!/\d/.test(name) || /[^ -~]|=/.test(name)) return undefined;
+  const res = resolveMaterialValue(name, Object.keys(MATERIALS));
+  return res.ok ? (res.value as MaterialPreset) : undefined;
+}
+
+/** Where the check of a concrete or a timber reads its strength. */
+const blockAt = (family: MaterialFamily, { grade, mpa }: Strength) =>
+  family === "Concrete" && (grade || mpa)
+    ? { concrete: grade ? { strength_class: grade } : { f_ck: mpa! * 1e6 } }
+    : family === "Timber" && grade
+      ? { timber: { strength_class: grade } }
+      : {};
+
+/** The preset the caller names, at the grade its name gives if that is lower. */
+function presetAt(preset: MaterialPreset, name: string): MaterialChoice {
+  const p = MATERIALS[preset];
+  const said = strengthInName(name, p.family);
+  const fy = (said.mpa ?? Infinity) * 1e6;
+  return said.doubtful || fy >= p.yield_stress
+    ? preset
+    : { ...p, yield_stress: fy, ...blockAt(p.family, said) };
+}
+
+/** The blocks the checks read, at the caller's own strength: f_ck or f_m,k. */
+function strengthBlocks(p: MaterialProps, fy: number) {
+  const { family, timber, concrete } = p;
+  // Over 120 MPa it is that of the bars.
+  if (fy !== p.yield_stress && fy <= 120e6) {
+    const mpa = Number((fy / 1e6).toPrecision(6));
+    const grade = timber?.strength_class.replace(/\d+/, `${mpa}`);
+    return blockAt(family, { grade, mpa });
+  }
+  return { ...(timber ? { timber } : {}), ...(concrete ? { concrete } : {}) };
+}
+
+/**
+ * What an own material without a preset starts from: the preset its name gives,
+ * or the tool's own where it can be of that kind. Any other gets its family and
+ * the strength its name gives, if any; null where nothing tells its E. Until
+ * 2026-12-22 all started from the tool's preset, so own concrete, timber and
+ * "S235" passed a steel check as S355.
+ */
+function startFor(own: OwnValues, tool: MaterialChoice): MaterialChoice | null {
+  const model = propsOf(tool);
+  const kind = ownKind(own, model.family);
+  if (!kind) return null;
+  const { family, grade, mpa = Infinity } = kind;
+  const strength = mpa * 1e6;
+  const steel = family === "Steel";
+  const same = family === model.family;
+  const base =
+    same || family === "Other" ? model : MATERIALS[FILLED_FROM[family]];
+  const known = same || steel ? base.yield_stress : 0;
+  // What is not sure may lower the tool's own, and never raise it. Where the
+  // tool has none, the check takes a class from the name itself.
+  const taken = classInName(own.name, family);
+  // The "c40" of "Concrete XC4 c40" is its cover.
+  const cover = family === "Concrete" && /\bc\d/.test(own.name);
+  const sure =
+    !kind.doubtful || (!!taken && taken === grade && !kind.beside && !cover);
+  const read =
+    kind.exact || (known ? strength < known : sure && mpa < Infinity);
+
+  const named = [read ? grade : "", own.name]
+    .map(presetCalled)
+    .find((preset) => preset && MATERIALS[preset].family === family);
+  if (named) return named;
+  if (same && (!read || strength === known)) return tool;
+  // All steels, and all alloys, have nearly one E.
+  if (own.e === undefined && !(read && (steel || family === "Aluminium")))
+    return null;
+  if (steel && !read) return FILLED_FROM.Steel;
+  return {
+    name: own.name || "Own material",
+    e_mod: base.e_mod,
+    g_mod: base.g_mod,
+    density: base.density,
+    yield_stress: read ? strength : 0,
+    family,
+    ...blockAt(family, read ? kind : taken ? { grade: "unknown" } : {}),
+  };
+}
+
 /**
  * `material` as the builders take it: a preset name ("S355" too), or an object
- * (or its JSON) giving a preset its own E, G, density or yield stress; the
- * preset is `fallback` unless the object names one. E alone keeps the preset's
- * Poisson ratio, so G follows it. In the eval of 2026-12-13 agents could only
- * name a preset and rescaled 210 GPa results by hand, sometimes the wrong way.
+ * (or its JSON) giving a preset its own E, G, density or yield stress. An
+ * object without a `preset` starts from `fallback` if it can be of that kind
+ * (`startFor`). E alone keeps the Poisson ratio of what it starts from, so G
+ * follows it. In the eval of 2026-12-13 agents could only name a preset and
+ * rescaled 210 GPa results by hand, sometimes the wrong way.
  */
 export function resolveMaterialArg(
   value: unknown,
-  fallback: MaterialPreset,
+  fallback: MaterialChoice,
 ): MaterialArg {
   if (value == null || value === "") return { ok: true };
   const fail = (error: string): MaterialArg => ({
@@ -376,14 +495,15 @@ export function resolveMaterialArg(
     );
   }
 
-  let preset = fallback;
+  if (obj.name != null && typeof obj.name !== "string") {
+    return fail("material.name must be a string.");
+  }
+  const ownName = typeof obj.name === "string" ? obj.name.trim() : "";
+  let start: MaterialChoice | null = null;
   if (obj.preset != null && obj.preset !== "") {
     const res = resolveMaterialValue(obj.preset, Object.keys(MATERIALS));
     if (!res.ok) return { ...res, misses: [miss("material", obj.preset)] };
-    preset = res.value as MaterialPreset;
-  }
-  if (obj.name != null && typeof obj.name !== "string") {
-    return fail("material.name must be a string.");
+    start = presetAt(res.value as MaterialPreset, ownName);
   }
 
   // A number past the range is almost always the wrong unit: 206000 is MPa.
@@ -410,7 +530,22 @@ export function resolveMaterialArg(
     return fail("material: give g_mod_GPa or poisson_ratio, not both.");
   }
 
-  const p = MATERIALS[preset];
+  start ??= startFor(
+    {
+      name: ownName,
+      e: numbers.e_mod_GPa,
+      density: numbers.density,
+      fy: numbers.yield_stress_MPa,
+    },
+    fallback,
+  );
+  if (!start) {
+    return fail(
+      `material: by its name, density or yield stress it is not ${propsOf(fallback).name}, which would fill in its E here. Give e_mod_GPa too, or the preset it starts from: {"preset":"concrete_C30","density":2400}.`,
+    );
+  }
+  const p = propsOf(start);
+  const preset = typeof start === "string" ? start : undefined;
   const e = numbers.e_mod_GPa !== undefined ? numbers.e_mod_GPa * 1e9 : p.e_mod;
   const gFromE = p.g_mod * (e / p.e_mod);
   const g =
@@ -420,10 +555,16 @@ export function resolveMaterialArg(
         ? e / (2 * (1 + numbers.poisson_ratio))
         : gFromE;
   const density = numbers.density ?? p.density;
-  const fy =
-    numbers.yield_stress_MPa !== undefined
-      ? numbers.yield_stress_MPa * 1e6
-      : p.yield_stress;
+  const given = numbers.yield_stress_MPa;
+  // 37 beside C30/37 is its cube strength, and so is 40 beside "M40".
+  const cylinder =
+    p.family !== "Concrete" || given === undefined
+      ? undefined
+      : (strengthInName(ownName, "Concrete").cylinders?.get(given) ??
+        (given === Number(p.concrete?.strength_class?.split("/")[1])
+          ? p.yield_stress / 1e6
+          : undefined));
+  const fy = given === undefined ? p.yield_stress : (cylinder ?? given) * 1e6;
 
   const gpa = (pa: number) => `${Number((pa / 1e9).toPrecision(4))} GPa`;
   const changed = [
@@ -432,19 +573,18 @@ export function resolveMaterialArg(
     ...(density !== p.density ? [`${density} kg/m3`] : []),
     ...(fy !== p.yield_stress ? [`fy ${fy / 1e6} MPa`] : []),
   ];
-  if (!changed.length && obj.name == null) return { ok: true, value: preset };
+  if (!changed.length && !ownName) return { ok: true, value: start };
   return {
     ok: true,
     value: {
-      preset,
-      name:
-        typeof obj.name === "string" && obj.name.trim()
-          ? obj.name.trim()
-          : `${p.name} (${changed.join(", ")})`,
+      ...(preset ? { preset } : {}),
+      name: ownName || `${p.name} (${changed.join(", ")})`,
       e_mod: e,
       g_mod: g,
       density,
       yield_stress: fy,
+      family: p.family,
+      ...strengthBlocks(p, fy),
     },
   };
 }
@@ -455,7 +595,7 @@ export function resolveMaterialArg(
  */
 export function resolveFrameMaterialArg(
   value: unknown,
-  fallback: MaterialPreset,
+  fallback: MaterialChoice,
 ):
   | { ok: true; columns?: MaterialChoice; beams?: MaterialChoice }
   | { ok: false; error: string; misses: Miss[] } {

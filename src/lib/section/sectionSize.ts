@@ -34,10 +34,10 @@ const LIMITS = {
 } as const;
 
 /**
- * By its E first: a tool stores a material of the caller's own values under the
- * family of the preset it fills in from (steel, concrete for a plate, or the
- * model's first), with that one's density where none is given. A metal's E gives
- * the note; it takes a second fact to refuse. The widest without a material.
+ * By its E first: until 2026-12-22 a material of the caller's own values had the
+ * family of the tool's preset (steel, concrete for a plate, or the model's
+ * first), and that one's density where none was given. A metal's E gives the
+ * note; it takes a second fact to refuse. The widest without a material.
  */
 function limitsOf(mat: Doc | undefined, units?: Doc) {
   if (!mat) return LIMITS.other;
@@ -57,12 +57,13 @@ function limitsOf(mat: Doc | undefined, units?: Doc) {
   if (steel || aluminium) return notSteel ? LIMITS.maybeMetal : LIMITS.metal;
 
   if (gpa <= 25) {
-    const wood =
-      density >= 200 || mat.family === "Timber" || mat.timber != null;
+    const byItsG = isTimber({ ...mat, family: null } as Material);
+    // Light concrete weighs as little, but has not its G.
+    const light = density >= 200 && (byItsG || mat.family !== "Concrete");
+    const wood = light || mat.family === "Timber" || mat.timber != null;
     if (wood && !(density >= 1300)) return LIMITS.timber;
     // Cracked concrete may have a timber's E and G.
-    if (!told && isTimber({ ...mat, family: null } as Material))
-      return LIMITS.maybeTimber;
+    if (!told && byItsG) return LIMITS.maybeTimber;
   }
   // Under 0.3 GPa it is in another unit; over 220 it is a stiff dummy's.
   const metal =

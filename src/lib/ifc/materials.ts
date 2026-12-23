@@ -24,7 +24,7 @@ const steel = (fy: number, assumed = false): ResolvedMaterial => ({
   assumed,
 });
 
-const TABLE_3_1 = new Set([
+export const TABLE_3_1: ReadonlySet<string> = new Set([
   "C12/15",
   "C16/20",
   "C20/25",

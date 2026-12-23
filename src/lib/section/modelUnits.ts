@@ -174,19 +174,21 @@ export function plateReinforcementToModelUnits(
 }
 
 /**
- * A material preset (Pa, kg/m³) as the model stores it. The timber or concrete
- * block of a preset only names a strength class, which has no unit.
+ * A material (Pa, kg/m³) as the model stores it. Its timber or concrete block
+ * names a strength class, which has no unit, or gives f_ck.
  */
 export function materialToModelUnits<T extends Partial<Material>>(
   si: T,
   data: WithUnits,
 ): T {
   const densityUnit = data?.settings?.unit_settings?.densityUnit;
+  const stress = () => 1 / stressToSI(1, data);
   const stresses = scaled(
     si,
     MATERIAL_STRESS as Partial<Record<keyof T, number>>,
-    () => 1 / stressToSI(1, data),
+    stress,
   );
+  if (si.concrete) stresses.concrete = scaled(si.concrete, { f_ck: 1 }, stress);
   return scaled(
     stresses,
     { density: 1 } as Partial<Record<keyof T, number>>,

@@ -63,8 +63,8 @@ import {
   parseBars,
   parseLinks,
   materialRows,
-  presetOf as materialPresetOf,
   resolveMaterialArg,
+  startOf,
   type MaterialChoice,
   type MaterialPreset,
 } from "~/lib/mcp-modelBuilders";
@@ -788,23 +788,30 @@ export interface CreateSectionArgs {
   apply_to?: unknown;
 }
 
-/**
- * The id of a material with these properties, appended when the model has none.
- * `doc` gives the units to store it in; without one they are SI.
- */
+/** The id of a material, and the material itself (in SI) if it is new. */
+interface MaterialId {
+  id: number;
+  added?: ReturnType<typeof material>;
+}
+
+/** Append a material. `doc` gives the units to store it in; without one: SI. */
+function addMaterial(materials: Doc[], choice: MaterialChoice, doc?: Doc) {
+  const added = material(nextId(materials), choice);
+  materials.push(materialToModelUnits(added, doc));
+  return { id: added.id, added };
+}
+
+/** That of a material with these properties, appended when the model has none. */
 function materialIdOf(
   materials: Doc[],
   choice: MaterialChoice,
   doc?: Doc,
-): { id: number; added?: string } {
+): MaterialId {
   const props = ({ id: _id, name: _name, ...rest }: Doc) =>
     JSON.stringify(rest);
-  const want = materialToModelUnits(material(0, choice), doc);
-  const same = materials.find((m) => props(m) === props(want));
-  if (same) return { id: same.id as number };
-  const id = nextId(materials);
-  materials.push({ ...want, id });
-  return { id, added: want.name };
+  const want = props(materialToModelUnits(material(0, choice), doc));
+  const same = materials.find((m) => props(m) === want);
+  return same ? { id: same.id as number } : addMaterial(materials, choice, doc);
 }
 
 /**
@@ -816,14 +823,12 @@ function resolveMaterial(
   doc: Doc,
   wanted: unknown,
   kept?: unknown,
-): { ok: true; id: number; added?: string } | Failed {
+): ({ ok: true } & MaterialId) | Failed {
   const materials = listOf(doc.model as Doc, "materials");
-  const append = (key: MaterialPreset) => {
-    const id = nextId(materials);
-    const added = materialToModelUnits(material(id, key), doc);
-    materials.push(added);
-    return { ok: true as const, id, added: added.name };
-  };
+  const append = (key: MaterialPreset) => ({
+    ok: true as const,
+    ...addMaterial(materials, key, doc),
+  });
   if (
     (wanted !== null && typeof wanted === "object") ||
     (typeof wanted === "string" && wanted.trim().startsWith("{"))
@@ -1062,7 +1067,12 @@ export function createSection(args: CreateSectionArgs): MutationResult {
       replaced_existing: existingIdx >= 0,
       material_id: mat.id,
       material: used?.name,
-      ...(mat.added ? { material_added: mat.added } : {}),
+      ...(mat.added
+        ? {
+            material_added: mat.added.name,
+            materials: materialRows([mat.added]),
+          }
+        : {}),
       properties: {
         area: section.area,
         i_y: section.i_y,
@@ -1710,10 +1720,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
       const spec = { ...(raw as Doc) };
       let materialOf = materials[0]!;
       if (spec.material != null && spec.material !== "") {
-        const own = resolveMaterialArg(
-          spec.material,
-          materialPresetOf(modelMaterial),
-        );
+        const own = resolveMaterialArg(spec.material, startOf(modelMaterial));
         if (!own.ok) {
           return fail(
             `sections["${String(spec.name ?? "?")}"]: ${own.error}`,

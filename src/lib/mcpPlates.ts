@@ -70,7 +70,9 @@ import {
   metresPerModelLength,
   plateReinforcementToModelUnits,
 } from "~/lib/section/modelUnits";
+import { plateMaterialProblem } from "~/lib/materialFamily";
 import { plateThickness } from "~/lib/section/sectionSize";
+import type { Material } from "~/types";
 import {
   getForceScaleFactor,
   getPressureScaleFactor,
@@ -236,32 +238,33 @@ function characteristicSpan(pts: Vec3[], normal: Vec3): number {
 }
 
 /**
- * A thickness in mm or inches in a model in metres gives a plate far too stiff,
- * without a word. Not judged by the plate's size: a patch of a raft may be
- * thicker than it is long.
+ * What is odd about a plate's material and thickness. One in mm or inches in a
+ * model in metres gives a plate far too stiff, without a word. Not judged by the
+ * plate's size: a patch of a raft may be thicker than it is long.
  */
-function thicknessProblem(
+function plateProblems(
   thickness: number,
   materialId: number,
   model: Doc,
-): { error?: string; note?: string } {
-  const materials = model.model?.materials;
-  const [usual, most] = plateThickness(
-    Array.isArray(materials)
-      ? materials.find((m: Doc) => Number(m?.id) === materialId)
-      : undefined,
-    model.settings?.unit_settings,
-  );
+): { error?: string; notes: string[] } {
+  const materials: unknown = model.model?.materials;
+  const material = Array.isArray(materials)
+    ? (materials as Doc[]).find((m) => Number(m?.id) === materialId)
+    : undefined;
+  const refused = material && plateMaterialProblem(material as Material);
+  const notes = refused ? [refused] : [];
+  const [usual, most] = plateThickness(material, model.settings?.unit_settings);
   const perMetre = 1 / metresPerModelLength(model);
-  if (thickness <= usual * perMetre) return {};
+  if (thickness <= usual * perMetre) return { notes };
   const inModel = (metres: number) =>
     Number((metres * perMetre).toPrecision(3));
   const says = `thickness ${thickness} is read in the model's length unit (${forceAndLength(model).length}): a plate of 200 mm is ${inModel(0.2)} there, and one of this material is seldom over ${inModel(usual)}.`;
   return thickness > most * perMetre
     ? {
         error: `${says} None with this E and density is over ${inModel(most)}.`,
+        notes,
       }
-    : { note: `${says} Fine if meant.` };
+    : { notes: [...notes, `${says} Fine if meant.`] };
 }
 
 function pointInPolygon2D(pt: [number, number], poly: Array<[number, number]>) {
@@ -897,8 +900,8 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
   }
   const planar = checkPlanar(ring, boundaryLabel);
   if (!planar.ok) return fail(planar.error);
-  const thick = thicknessProblem(thickness, materialId, model);
-  if (thick.error) return fail(thick.error);
+  const odd = plateProblems(thickness, materialId, model);
+  if (odd.error) return fail(odd.error);
 
   // ── mesh method ──
   const mm = pickEnum(args.mesh_method, MESH_METHOD, "mesh_method");
@@ -931,8 +934,7 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
   const mesh: Doc = { method };
   let gridNodesAdded = 0;
   let estimatedMeshNodes: number;
-  const notes: string[] = [...ringNotes];
-  if (thick.note) notes.push(thick.note);
+  const notes: string[] = [...ringNotes, ...odd.notes];
 
   if (method === "Structured") {
     if (ring.length !== 4) {
@@ -1504,8 +1506,8 @@ export function addPlateGridElements(
       `material_id ${materialId} is not in model.materials (defined: ${materials.join(", ")}). The solver fails with "Plate N references unknown material X".`,
     );
   }
-  const thick = thicknessProblem(thickness, materialId, model);
-  if (thick.error) return fail(thick.error);
+  const odd = plateProblems(thickness, materialId, model);
+  if (odd.error) return fail(odd.error);
   const rebar = plateReinforcementBlock(args.reinforcement, thickness, model);
   if (!rebar.ok) return fail(rebar.error);
 
@@ -1616,7 +1618,7 @@ export function addPlateGridElements(
       load_it_with:
         'one add_load kind:"surface" whose polygon covers the grid (every plate element whose centroid is coplanar with and inside the polygon is loaded — verified bit-identical to per-element pressures), or add_load kind:"plate_pressure" with plate_element_id for a single cell.',
       note: "These elements live in model.plate_elements, so unlike those of a meshed PlateSurface their ids are known before the solve.",
-      ...(thick.note ? { notes: [thick.note] } : {}),
+      ...(odd.notes.length ? { notes: odd.notes } : {}),
     },
   };
 }
