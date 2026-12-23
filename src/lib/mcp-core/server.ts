@@ -240,7 +240,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.161.1";
+export const SERVER_VERSION = "2.162.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -3355,7 +3355,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       buckling_restraints: jsonString()
         .optional()
         .describe(
-          '[{"node_id":3,"restrains_local_y":true,"restrains_local_z":true,"restrains_torsion":true}]. Replaces the set\'s list; nodes must lie on the set\'s own members, and the set must be one straight member. [] clears them.',
+          '[{"node_id":3,"restrains_local_y":true,"restrains_local_z":true,"restrains_torsion":true}]. Replaces the set\'s list; nodes must lie on the set\'s own members. [] clears them.',
         ),
       chi: looseNumber().describe(
         "EN 1993-1-1 reduction factor override in (0,1], written onto every member of the set.",

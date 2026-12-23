@@ -42,7 +42,6 @@ import {
   CABLE_SPAN_LOAD,
   type MutationResult,
 } from "~/lib/mcpMutations";
-import { onOneLine } from "~/lib/geometry";
 import { parseReleaseAxes, withSchemaVersionAtLeast } from "~/lib/releaseAxes";
 import { assignScissorHinge, clearScissorHinge } from "~/lib/scissorHingeOps";
 import { springTexts, springUnit } from "~/lib/springUnits";
@@ -96,31 +95,6 @@ function nodesOf(doc: Doc): Doc[] {
 function membersOf(doc: Doc): Doc[] {
   const arr = modelOf(doc).members;
   return Array.isArray(arr) ? (arr as Doc[]) : [];
-}
-
-/**
- * Whether a member set's members lie on one straight line, as one physical
- * beam does. Restraints are placed along that line; the engine ignores them on
- * any other set ("the member set is not collinear") and solves on.
- */
-function setOnOneLine(
-  memberIds: number[],
-  memberById: Map<number, Doc>,
-  doc: Doc,
-): boolean {
-  const nodeById = new Map(nodesOf(doc).map((n) => [Number(n.id), n]));
-  return onOneLine(
-    memberIds.flatMap((id) => {
-      const m = memberById.get(id);
-      return m
-        ? [[Number(m.start_node_id), Number(m.end_node_id)] as const]
-        : [];
-    }),
-    (id) => {
-      const n = nodeById.get(id);
-      return n ? { X: Number(n.X), Y: Number(n.Y), Z: Number(n.Z) } : null;
-    },
-  );
 }
 
 /** "true"/"false" strings included, because MCP clients send both. */
@@ -1613,7 +1587,7 @@ export const SET_MEMBER_DESIGN_TOOL_DOC = `Set the design (code-check) data that
 
 THESE FIELDS CHANGE NOTHING IN THE STATICS. Displacements, reactions and member forces come back bit-identical; the values only feed the EN 1993-1-1 unity-check evaluator. If the model has no Ec3Steel unity check and a matching load combination you will see no effect at all anywhere in the results, so add one with add_unity_check first.
 
-A MemberSet is one physical beam: the ordered chain of collinear FE members that make it up. Design lengths resolve per axis with this precedence: explicit buckling_length_* > effective_length_factor_* > buckling_restraints spacing > member length. WATCH THE TWO BASELINES — an explicit length and a restraint spacing are measured along the WHOLE chain, but effective_length_factor_y/z multiplies the length of the INDIVIDUAL FE member. Verified on a 6 m column split into 4 x 1.5 m members: buckling_length = 6.0 reproduces the default exactly, buckling_length = 12.0 quarters N_cr, but effective_length_factor = 2.0 gives L_cr = 3.0 m (2 x 1.5 m), not 12 m.
+A MemberSet is one physical beam: the ordered chain of collinear FE members that make it up. Design lengths resolve per axis with this precedence: explicit buckling_length_* > effective_length_factor_* > buckling_restraints spacing > the chain's length. In a set that is not one line, each member's chain is the straight run through it. WATCH THE TWO BASELINES — an explicit length and a restraint spacing are measured along the WHOLE chain, but effective_length_factor_y/z multiplies the length of the INDIVIDUAL FE member. Verified on a 6 m column split into 4 x 1.5 m members: buckling_length = 6.0 reproduces the default exactly, buckling_length = 12.0 quarters N_cr, but effective_length_factor = 2.0 gives L_cr = 3.0 m (2 x 1.5 m), not 12 m.
 
 buckling_restraints are named by the member LOCAL axis they hold (restrains_local_y / restrains_local_z / restrains_torsion), not strong/weak — which one is strong depends on the section orientation and rotation_angle. A restraint's node_id must actually lie on one of the set's own members or the whole model fails validation.
 
@@ -1781,14 +1755,6 @@ export function setMemberDesign(args: SetMemberDesignArgs): MutationResult {
     const memberIds = Array.isArray(set.member_ids)
       ? (set.member_ids as unknown[]).map(Number)
       : [];
-    if (restraints?.length && !setOnOneLine(memberIds, memberById, doc)) {
-      const named = set.classification
-        ? ` ("${String(set.classification)}")`
-        : "";
-      return fail(
-        `buckling_restraints: member set ${set.id}${named} is not one straight member. Its ${memberIds.length} members do not lie on one line: build_model makes one set per classification, so a classification shared by several columns or beams makes one such set. The engine ignores restraints on it, so they would be lost. Give each straight beam or column its own classification (e.g. "column A1"), or set buckling_length_y/z and ltb_length instead, which work on any set.`,
-      );
-    }
     if (restraints !== undefined) {
       const onSet = new Set<number>();
       for (const id of memberIds) {

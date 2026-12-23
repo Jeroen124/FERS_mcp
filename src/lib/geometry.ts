@@ -114,9 +114,10 @@ export function chordOf(
 
 /**
  * Whether members lie on one straight line, as the pieces of one physical beam
- * do. The engine reads the set of a check by the same test (`restraint_info` in
- * ec3.rs): no node more than 2 % of the chord off it, so rounded or imported
- * coordinates pass.
+ * do: no node more than 2 % of the chord off it, so rounded or imported
+ * coordinates pass. The engine asks the same of a member set, and that its
+ * members follow one another there (`lines_of_set` in member_line.rs): a row of
+ * posts passes here and is no beam to it.
  */
 export function onOneLine(members: Ends, at: NodeAt): boolean {
   const points = pointsOf(members, at);
@@ -125,23 +126,6 @@ export function onOneLine(members: Ends, at: NodeAt): boolean {
   const [a, b] = chord;
   const tol = 0.02 * distance(a, b);
   return points.every((p) => collinear(a, b, p, tol));
-}
-
-/**
- * Whether members pass for one straight beam while some of them lie across it.
- * `onOneLine` goes by the nodes, and those of fifty posts in a row lie on one
- * line as well: the engine would let each buckle from one node to the next.
- */
-export function rowOnOneLine(members: Ends, at: NodeAt): boolean {
-  const chord = chordOf(members, at);
-  if (!chord || !onOneLine(members, at)) return false;
-  const along = sub(chord[1], chord[0]);
-  return members.some(([start, end]) => {
-    const [a, b] = [at(start), at(end)];
-    if (!a || !b) return false;
-    const own = sub(b, a);
-    return Math.abs(dot(own, along)) < 0.99 * lengthOf(own) * lengthOf(along);
-  });
 }
 
 export interface SegClosest {

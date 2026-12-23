@@ -9,7 +9,7 @@
  */
 import type FERS from "~/types/extendedFERS";
 import { type Member, type MemberSet, type Node, MemberType } from "~/types";
-import { onOneLine, rowOnOneLine } from "./geometry";
+import { onOneLine } from "./geometry";
 import { nameNewSets, renameInRequests, renameMembers } from "./memberNames";
 import { closeNodeGaps, mapNodeNumbers } from "./nodeNumbers";
 import {
@@ -43,9 +43,10 @@ export function maxMemberSetId(data: FERS): number {
 
 /**
  * The sets that are one straight beam in parts, and named: what a member
- * becomes when it is split. The solver measures a buckling length along such a
- * set only while it stays straight, and each part on its own after that, so a
- * member that is drawn, pasted or copied goes in another set.
+ * becomes when it is split. The solver measures along such a set only while it
+ * stays straight. After that it follows the straight run through each part,
+ * which the AISC 360 check takes for a guess, so a member that is drawn, pasted
+ * or copied goes in another set.
  */
 export function beamsInParts(data: FERS): Set<number> {
   const members = memberIndex(data);
@@ -184,8 +185,7 @@ export function setOfCopies(
 /**
  * Append member copies (with remapped node ids) to `model.members`, registering
  * each into the member sets of its original; parts of one beam make a beam of
- * their own (see beamsInParts), and so do copies that would make the set pass
- * for one (see rowOnOneLine). Shared by copy / mirror / pattern operations.
+ * their own (see beamsInParts). Shared by copy / mirror / pattern operations.
  */
 function appendMemberCopies(
   data: FERS,
@@ -195,30 +195,19 @@ function appendMemberCopies(
   inParts = beamsInParts(data),
 ): FERS {
   const copies = memberCopies(data, idSet, nodeIdRemap);
-  const nodes = [...getNodes(data), ...newNodes];
-  const members = [...getMembers(data), ...copies.values()];
-  const nodeAt = new Map(nodes.map((n) => [n.id, n]));
-  const endsOf = new Map(
-    members.map((m) => [m.id, [m.start_node_id, m.end_node_id] as const]),
-  );
   let nextSetId = maxMemberSetId(data) + 1;
   const newSetOf = new Map<number, number>();
 
   const next = withModel(data, {
-    nodes,
-    members,
+    nodes: [...getNodes(data), ...newNodes],
+    members: [...getMembers(data), ...copies.values()],
     member_sets: getMemberSets(data).flatMap((set) => {
       const extra = (set.member_ids ?? []).flatMap(
         (id) => copies.get(id)?.id ?? [],
       );
       if (extra.length === 0) return [set];
-      const all = [...set.member_ids, ...extra];
-      const isRow = rowOnOneLine(
-        all.flatMap((id) => (endsOf.has(id) ? [endsOf.get(id)!] : [])),
-        (id) => nodeAt.get(id) ?? null,
-      );
-      if (!inParts.has(set.id) && !isRow) {
-        return [{ ...set, member_ids: all }];
+      if (!inParts.has(set.id)) {
+        return [{ ...set, member_ids: [...set.member_ids, ...extra] }];
       }
       newSetOf.set(set.id, nextSetId);
       return [set, setOfCopies(set, nextSetId++, extra, nodeIdRemap)];
