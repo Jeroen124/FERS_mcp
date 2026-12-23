@@ -67,14 +67,50 @@ const BESIDE =
   /\s(?:on(?! grade| ground| site)|under(?:neath)?|over|above|below|beneath|beside|behind|without|op|onder|boven|naast|achter|zonder|auf|unter|über|neben|hinter|ohne|sur(?! place)|sous|sans|sobre|bajo|sin|su|sotto|senza|sob)\s/i;
 const SLAB =
   /slab|deck|floor|wall|raft|footing|topping|vloer|wand|platte|dalle|\bmur|losa|forjado|solett|laje/i;
+/**
+ * A storey, or the ground: "dem 1. OG", "2nd floor", "level B1", "soil". A bare
+ * "floor" or an "RC floor" may be a part with a class of its own.
+ */
+const STOREY = new RegExp(
+  "^(?:(?:the|de[mnrs]?|die|das|het|l[aeo]s?|el|il|al)\\s)?(?!(?:floor|piso)(?! ?\\d{1,2}(?!\\d)| t[ée]rreo))" +
+    "(?:\\d{1,2}(?:\\.|[ºª°]|st|nd|rd|th|e|er|[eè]me|ste|de)?\\s?|(?:first|second|third|(?:four|fif|six|seven|eigh|nin|ten)th)\\s)?(?:" +
+    [
+      "(?:(?:ground|top|parking|roof) )?(?:floor|level|storey)|basement|cellar|garage|ground|grade(?! ?\\d)|soil",
+      "[BDEKOTU]G|\\w*gescho(?:ss|ß)|ebene|keller|tiefgarage|erdreich|baugrund",
+      "begane ?grond|verdieping|kelder|zand",
+      "RDC|rez-de-chauss[ée]e|[ée]tage|sous-sol|terre-plein",
+      "PB|planta(?: baja)?|piso(?: t[ée]rreo)?|s[óo]tano|terreno|suelo|piano(?: terra)?",
+    ].join("|") +
+    // "level B1", but not the C of "C 25/30".
+    ")(?: ?(?:\\d{1,2}|[A-Z]\\d?)(?! ?[\\d/]))?(?![\\p{L}\\d])",
+  "iu",
+);
+const anyWord = (list: string) =>
+  new RegExp(`(?:^|[^\\p{L}\\d])(?:${list})(?![\\p{L}\\d])`, "giu");
+const OF_CONCRETE =
+  "(?:stahl|ort|spann)?beton|concrete|béton|hormig[oó]n|concreto|bet[aã]o|calcestruzzo|cemento|RC|BA|WU|reinforced|arm(?:ée?|ad[oa]|at[oa])|gewapende?|d[ei]|[ei][mn]|thick|dick|dik|(?:[dht] ?= ?)?\\d+(?:[.,]\\d)? ?[cm]m";
+const SLAB_NOUN =
+  "slabs?|raft|footings?|foundation|(?:(?:stahl|ort)?beton|geschoss|flach|keller)?decken?|(?:(?:stahl)?beton|boden|fundament)platte|fundamente?|(?:beton|verdiepings)?vloer|fundering(?:splaat)?|dalle|plancher|radier|losa|forjado|zapata|laje|sapata|solaio|soletta|platea";
+const A_SLAB = new RegExp(SLAB_NOUN, "i");
+/** The words of a plain slab: "200 mm RC slab", "Losa de hormigón armado". */
+const OF_A_SLAB = anyWord(
+  `${SLAB_NOUN}|${OF_CONCRETE}|flat|floor|ground|roof|suspended`,
+);
+/** Its class behind the storey. That of "sous-sol en béton C25/30" may be the storey's. */
+const ITS_CLASS =
+  /^(?:\W*[^\w\s](?:.*[^\p{L}\d])?|\s*(?:(?:grade|class|klasse)\s)?)(?:[LR]?C ?\d\d?|(?:H[AMP]?|[BMN])[ -]?\d\d)(?!\d)/iu;
+/** "HA-25, XC1, h = 20 cm" */
+const OF_ITS_CLASS = anyWord(
+  `${OF_CONCRETE}|grade|class|klasse|(?:H[AMP]?|[BCMN])[ -]?\\d\\d|X[ACDFMS]\\d?`,
+);
 /** "Stahlplatte", "Steel tank wall", but not "Steel deck slab" or "Steel mesh". */
 const STEEL_FIRST = new RegExp(
   `^(?:orthotrop\\w* )?(?:${STEEL})(?!.*(?:slab|floor|vloer)|[- ]?\\w*(?:inf|bew|arm|mesh|fib|comp|verb))`,
   "i",
 );
-/** "Stahlbeton" and steel fibres are no steel. */
+/** "Stahlbeton", steel-reinforced concrete and steel fibres are no steel. */
 const STEEL_IN =
-  /(?:stahl|staal|stål|steel)(?=[ -]?(?:b[eé]ton|faser|vezel|fib))/gi;
+  /(?:stahl|staal|stål|steel)(?=[ -]?(?:b[eé]ton|faser|vezel|fib|reinforced concrete))/gi;
 /** "Grid A36" */
 const GRID = /\b(?:grid(?:line)?|axis|achse|stramien)s? ?[A-Z]{0,2}[- ]?\d+/gi;
 /** Bars, and a concrete's design strengths, which its name may give. */
@@ -126,9 +162,21 @@ const LOW_STEEL: [RegExp, number][] = [
 /** Numbers that are no grade: sections, sizes, standards, an E or a year. */
 const NO_GRADE =
   /\b(?:I[NP][EN]?|H[A-Z]{0,2}|U[A-Z]{0,2}|[RSC]HS|PFC|MC|PL|[LWZ]) ?\d[\d.xX×*/-]*|\b(?:EN|DIN|ISO|NEN) ?\d[\d-]*|\b[SQ] ?\d[\d.xX×* /-]*\w?|\b[BCDFM] ?\d\d\b|\bE ?=? ?2[01]\d(?:[., ]?\d{3})?|\b20\d\d\b|\d[\d.]* ?(?:mm|kg|GPa|[xX×*])[\d.]*|\b[dt] ?=? ?\d+/g;
-/** "Hall 12", but not "Baustahl 37", "strength 240" nor "Werkstoff 1.0038". */
+/** "Hall 12", but not "Baustahl 37", "strength 240", "Existing 20#" nor "Werkstoff 1.0038". */
 const LABEL =
-  /\b([A-Za-z][a-zäöüß]{2,}) (?!1\.\d{4})\d+(?:[-.x×*]\d+)*\b(?! ?(?:MPa|N\/mm))/g;
+  /\b([A-Za-z][a-zäöüß]{2,}) (?!1\.\d{4})\d+(?:[-.x×*]\d+)*\b(?! ?(?:MPa|N\/mm|#))/g;
+/** The bars of what stands before them: "Concrete column, steel rebar". */
+const STEEL_OF_BARS = new RegExp(
+  `(?:${STEEL})(?= ?(?:re-?bar|reinforcement))`,
+  "gi",
+);
+/** More words for a family, which only keep `onlyGuessed` from asking. */
+const SAYS_SO: Partial<Record<MaterialFamily, RegExp>> = {
+  Steel: /\bstal|stähl|\bo[tțţ]el|\bocel|çelik|teräs|стал|钢|鋼|m[eé]t[aá]a?l/i,
+  Aluminium: /\balu/i,
+  Timber:
+    /houten|wood|lumber|laminated|lamell|glu-lam|\blemn|teak|cedar|beech|buche\b|lärche|chêne|\broble/i,
+};
 const OF_A_GRADE =
   /^(?:grade|class|type|acier|acero|acciaio|strength|yield|.*(?:steel|staal|stahl|grens|grenze|sterkte|festigkeit))$/i;
 
@@ -544,17 +592,97 @@ export function strengthInName(name: string, family: MaterialFamily): Strength {
   return mpa >= 16 ? { grade, mpa, doubtful: true, beside: true } : said;
 }
 
+/** Whether a text says nothing but what these read. */
+const saysOnly = (text: string, ...known: RegExp[]) =>
+  !/[\p{L}\d]/u.test(known.reduce((left, re) => left.replace(re, " "), text));
+
+/**
+ * "Decke, C25/30" for "Decke über EG, C25/30": a storey has no class of its own.
+ * Only in the name of a plain slab: beside any other word, as in "Unterzug Decke
+ * über EG, C25/30", the class may be of another part.
+ */
+function withoutStorey(name: string): string {
+  const [part = "", beside = "", ...more] = name.split(BESIDE);
+  const storey = STOREY.exec(beside)?.[0];
+  if (!storey || more.length) return name;
+  const rest = beside.slice(storey.length);
+  const plainSlab = A_SLAB.test(part) && saysOnly(part, OF_A_SLAB);
+  const itsClass =
+    ITS_CLASS.test(rest) && saysOnly(rest, REBAR, CLASS, OF_ITS_CLASS);
+  return plainSlab && itsClass ? part + rest : name;
+}
+
 const plain = (name: string) =>
-  name
-    // On a name of any length the patterns above would take time by its square.
-    .slice(0, 200)
-    .replace(/_/g, " ")
-    // The Cyrillic letters of "В25" and "М300".
-    .replace(/[ВМС](?= ?\d)/g, (c) => "BMC"["ВМС".indexOf(c)]!)
-    .replace(GRID, " ")
-    .trim();
+  withoutStorey(
+    name
+      // On a name of any length the patterns above would take time by its square.
+      .slice(0, 200)
+      .replace(/_/g, " ")
+      // The Cyrillic letters of "В25" and "М300".
+      .replace(/[ВМС](?= ?\d)/g, (c) => "BMC"["ВМС".indexOf(c)]!)
+      .replace(GRID, " ")
+      .trim(),
+  );
 const withoutBars = (name: string) =>
   name.replace(REBAR, " ").replace(/^[\s/+,;-]+|[\s/+,;-]+$/g, "");
+
+/** The families a name says of its own part, in its order. */
+function familiesSaid(name: string): MaterialFamily[] {
+  const full = plain(name);
+  // "S500" and "B500B" are bars, or a steel.
+  const own = ownPart(withoutBars(full) || full);
+  const said = familiesIn(own);
+  // "Betonstütze"
+  if (!said.length && /b[eé]ton/i.test(own)) return ["Concrete"];
+  // "HA-25, acero B500S": behind a concrete's strength the steel is its bars'.
+  if (
+    !said.length ||
+    (said[0]!.family === "Steel" && /\d/.test(own.slice(0, said[0]!.at)))
+  ) {
+    const { mpa, doubtful } = strengthIn(own, "Concrete");
+    if (is(mpa, 5, 120) && (!doubtful || full.search(REBAR) >= 0))
+      return ["Concrete"];
+  }
+  return said.map(({ family }) => family);
+}
+const ownPart = (name: string) =>
+  name
+    .replace(STEEL_IN, "")
+    .replace(STEEL_OF_BARS, (word, at) => (at ? "" : word))
+    .split(BESIDE)[0]!;
+
+/**
+ * Whether a name, alone or beside a yield stress, leaves open what fills in its
+ * E: "HA-25", "Raft" and "Teak" took the steel of a tool. It decides whether to
+ * ask, and never what a material is.
+ */
+export function onlyGuessed(
+  { name, e, density, fy }: OwnValues,
+  family: MaterialFamily,
+): boolean {
+  if (e !== undefined || density !== undefined) return false;
+  const said = familiesSaid(name);
+  const [first] = said;
+  if (fy !== undefined) {
+    // No steel has so little.
+    if (fy <= 120 && family === "Steel")
+      return first !== "Steel" || said.length > 1;
+    // A concrete's own, or that of its bars, but not of a filled steel tube.
+    return (
+      first === "Concrete" &&
+      !said.includes("Steel") &&
+      (fy <= 120 || is(fy, 400, 600))
+    );
+  }
+  if (!name) return false;
+  if (first) return first !== family;
+  const own = ownPart(plain(name));
+  if (SAYS_SO[family]?.test(own)) return false;
+  if (family === "Steel" && LOW_STEEL.some(([re]) => re.test(own)))
+    return false;
+  const { grade, mpa, doubtful } = strengthIn(own, family);
+  return !grade && (mpa === undefined || !!doubtful);
+}
 
 /**
  * What a material is that names no preset, or null where only its E would tell.

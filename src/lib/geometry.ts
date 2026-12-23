@@ -16,6 +16,10 @@ export function dot(a: Vec3, b: Vec3): number {
   return a.X * b.X + a.Y * b.Y + a.Z * b.Z;
 }
 
+export function scale(a: Vec3, by: number): Vec3 {
+  return { X: a.X * by, Y: a.Y * by, Z: a.Z * by };
+}
+
 export function lengthOf(a: Vec3): number {
   return Math.sqrt(dot(a, a));
 }
@@ -121,6 +125,23 @@ export function onOneLine(members: Ends, at: NodeAt): boolean {
   const [a, b] = chord;
   const tol = 0.02 * distance(a, b);
   return points.every((p) => collinear(a, b, p, tol));
+}
+
+/**
+ * Whether members pass for one straight beam while some of them lie across it.
+ * `onOneLine` goes by the nodes, and those of fifty posts in a row lie on one
+ * line as well: the engine would let each buckle from one node to the next.
+ */
+export function rowOnOneLine(members: Ends, at: NodeAt): boolean {
+  const chord = chordOf(members, at);
+  if (!chord || !onOneLine(members, at)) return false;
+  const along = sub(chord[1], chord[0]);
+  return members.some(([start, end]) => {
+    const [a, b] = [at(start), at(end)];
+    if (!a || !b) return false;
+    const own = sub(b, a);
+    return Math.abs(dot(own, along)) < 0.99 * lengthOf(own) * lengthOf(along);
+  });
 }
 
 export interface SegClosest {

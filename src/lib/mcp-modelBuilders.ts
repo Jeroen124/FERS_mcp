@@ -13,6 +13,7 @@ import { miss, MissError, type Miss } from "./mcp-core/miss";
 import { resolveMaterialValue } from "./beamParamAliases";
 import {
   classInName,
+  onlyGuessed,
   ownKind,
   strengthInName,
   type OwnValues,
@@ -431,6 +432,15 @@ function startFor(own: OwnValues, tool: MaterialChoice): MaterialChoice | null {
     .map(presetCalled)
     .find((preset) => preset && MATERIALS[preset].family === family);
   if (named) return named;
+  // A concrete tool takes a slab or a wall without a question, and a section
+  // may name the model's own material.
+  if (
+    same &&
+    family !== "Concrete" &&
+    own.name !== model.name &&
+    onlyGuessed(own, family)
+  )
+    return null;
   if (same && (!read || strength === known)) return tool;
   // All steels, and all alloys, have nearly one E.
   if (own.e === undefined && !(read && (steel || family === "Aluminium")))
@@ -541,7 +551,7 @@ export function resolveMaterialArg(
   );
   if (!start) {
     return fail(
-      `material: by its name, density or yield stress it is not ${propsOf(fallback).name}, which would fill in its E here. Give e_mod_GPa too, or the preset it starts from: {"preset":"concrete_C30","density":2400}.`,
+      `material: its name, density or yield stress does not say it is ${propsOf(fallback).name}, which would fill in its E here. Give e_mod_GPa too, or the preset it starts from: {"preset":"concrete_C30","density":2400}.`,
     );
   }
   const p = propsOf(start);

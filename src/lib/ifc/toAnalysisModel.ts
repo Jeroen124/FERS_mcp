@@ -688,6 +688,7 @@ export function toAnalysisModel(
           g_mod,
           density,
           yield_stress,
+          ultimate_stress,
           family,
           concrete,
         }) => ({
@@ -697,6 +698,7 @@ export function toAnalysisModel(
           g_mod,
           density,
           yield_stress,
+          ...(ultimate_stress ? { ultimate_stress } : {}),
           family,
           ...(concrete ? { concrete } : {}),
         }),

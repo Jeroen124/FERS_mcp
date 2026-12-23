@@ -9,7 +9,7 @@
  */
 import type FERS from "~/types/extendedFERS";
 import { type Member, type MemberSet, type Node, MemberType } from "~/types";
-import { onOneLine } from "./geometry";
+import { onOneLine, rowOnOneLine } from "./geometry";
 import { nameNewSets, renameInRequests, renameMembers } from "./memberNames";
 import { closeNodeGaps, mapNodeNumbers } from "./nodeNumbers";
 import {
@@ -67,7 +67,10 @@ export function beamsInParts(data: FERS): Set<number> {
 }
 
 /** Collect the unique node IDs that belong to the given member IDs. */
-function nodeIdsForMembers(data: FERS, memberIds: Set<number>): Set<number> {
+export function nodeIdsForMembers(
+  data: FERS,
+  memberIds: Set<number>,
+): Set<number> {
   const result = new Set<number>();
   getMembers(data).forEach((m) => {
     if (memberIds.has(m.id)) {
@@ -181,29 +184,41 @@ export function setOfCopies(
 /**
  * Append member copies (with remapped node ids) to `model.members`, registering
  * each into the member sets of its original; parts of one beam make a beam of
- * their own (see beamsInParts). Shared by copy / mirror / pattern operations.
+ * their own (see beamsInParts), and so do copies that would make the set pass
+ * for one (see rowOnOneLine). Shared by copy / mirror / pattern operations.
  */
 function appendMemberCopies(
   data: FERS,
   idSet: Set<number>,
   newNodes: Node[],
   nodeIdRemap: Map<number, number>,
+  inParts = beamsInParts(data),
 ): FERS {
   const copies = memberCopies(data, idSet, nodeIdRemap);
-  const inParts = beamsInParts(data);
+  const nodes = [...getNodes(data), ...newNodes];
+  const members = [...getMembers(data), ...copies.values()];
+  const nodeAt = new Map(nodes.map((n) => [n.id, n]));
+  const endsOf = new Map(
+    members.map((m) => [m.id, [m.start_node_id, m.end_node_id] as const]),
+  );
   let nextSetId = maxMemberSetId(data) + 1;
   const newSetOf = new Map<number, number>();
 
   const next = withModel(data, {
-    nodes: [...getNodes(data), ...newNodes],
-    members: [...getMembers(data), ...copies.values()],
+    nodes,
+    members,
     member_sets: getMemberSets(data).flatMap((set) => {
       const extra = (set.member_ids ?? []).flatMap(
         (id) => copies.get(id)?.id ?? [],
       );
       if (extra.length === 0) return [set];
-      if (!inParts.has(set.id)) {
-        return [{ ...set, member_ids: [...set.member_ids, ...extra] }];
+      const all = [...set.member_ids, ...extra];
+      const isRow = rowOnOneLine(
+        all.flatMap((id) => (endsOf.has(id) ? [endsOf.get(id)!] : [])),
+        (id) => nodeAt.get(id) ?? null,
+      );
+      if (!inParts.has(set.id) && !isRow) {
+        return [{ ...set, member_ids: all }];
       }
       newSetOf.set(set.id, nextSetId);
       return [set, setOfCopies(set, nextSetId++, extra, nodeIdRemap)];
@@ -228,6 +243,7 @@ export function copyMembers(
   dx: number,
   dy: number,
   dz: number,
+  inParts = beamsInParts(data),
 ): FERS {
   const idSet = new Set(memberIds);
   const affectedNodes = nodeIdsForMembers(data, idSet);
@@ -241,7 +257,7 @@ export function copyMembers(
       newNodes.push({ ...n, id: newId, X: n.X + dx, Y: n.Y + dy, Z: n.Z + dz });
     }
   });
-  return appendMemberCopies(data, idSet, newNodes, nodeIdRemap);
+  return appendMemberCopies(data, idSet, newNodes, nodeIdRemap, inParts);
 }
 
 /**
@@ -587,7 +603,6 @@ export function copyNodes(
         X: src.X + dx,
         Y: src.Y + dy,
         Z: src.Z + dz,
-        nodal_support: undefined,
       });
     }
   }
@@ -611,7 +626,6 @@ export function mirrorNodes(
         ...src,
         id: nextId++,
         ...reflectCoords(src.X, src.Y, src.Z, plane),
-        nodal_support: undefined,
       });
     }
   }
@@ -634,9 +648,12 @@ export function patternMembers(
   dy: number,
   dz: number,
 ): FERS {
+  // Of the model as it was: end to end, a member and its first copy pass for one
+  // beam in parts, and the next copies would go in other sets than the first.
+  const inParts = beamsInParts(data);
   let result = data;
   for (let i = 1; i <= count; i++) {
-    result = copyMembers(result, memberIds, dx * i, dy * i, dz * i);
+    result = copyMembers(result, memberIds, dx * i, dy * i, dz * i, inParts);
   }
   return result;
 }
