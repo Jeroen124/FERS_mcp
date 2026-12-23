@@ -14,6 +14,10 @@ import {
   McpServer,
   ResourceTemplate,
 } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  CallToolRequestSchema,
+  type CallToolRequest,
+} from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import { validateModelDeep } from "~/lib/modelValidation";
@@ -96,6 +100,11 @@ import {
 } from "~/lib/mcpMutations";
 import { MATERIAL_PRESETS } from "~/lib/mcp-modelBuilders";
 import { miss, MissError, type Miss } from "./miss";
+import {
+  unknownArguments,
+  type ListedArguments,
+  type UnknownArguments,
+} from "./unknownArguments";
 import {
   FEEDBACK_INSTRUCTION,
   FEEDBACK_ON_ERROR,
@@ -231,7 +240,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.160.1";
+export const SERVER_VERSION = "2.160.2";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -540,8 +549,8 @@ function resolveSolveShape(
 }
 
 // Aliases usable over MCP are only those declared in the zod shapes below
-// (z.object() strips undeclared keys before the handler), so MCP error
-// messages must advertise exactly these — not the wider REST alias tables.
+// (unknownArguments.ts refuses the rest), so MCP error messages must
+// advertise exactly these — not the wider REST alias tables.
 const MCP_SPAN_ALIASES = ["span", "length"];
 
 // ─── MCP content helpers ─────────────────────────────────────────────────────
@@ -926,6 +935,7 @@ const SMALL_FIELDS: Record<string, string[]> = {
     "section",
     "support",
     "material",
+    "code",
     "udl",
     "point_load",
     "point_position",
@@ -1039,6 +1049,15 @@ function instructionsFor(
 
 /** The Studio host's instructions, for the assistant's system text. */
 export const studioInstructions = (): string => instructionsFor("studio");
+
+const listedOn = new WeakMap<McpServer, ListedArguments>();
+/** Why `server` would refuse this call's arguments, for a host that asks first. */
+export const unknownArgumentsOn = (
+  server: McpServer,
+  tool: string,
+  args: Record<string, unknown>,
+): string | null =>
+  unknownArguments(tool, args, listedOn.get(server) ?? new Map())?.text ?? null;
 
 // ─── Build a server ──────────────────────────────────────────────────────────
 //
@@ -1188,6 +1207,33 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       };
     };
 
+  const listed = new Map<string, ReadonlyMap<string, string>>();
+  listedOn.set(server, listed);
+  const refusals = new Map<
+    string,
+    (args: unknown, unknown: UnknownArguments) => unknown
+  >();
+  // Checked on the request: the SDK drops what a tool does not list before the
+  // tool runs. A strict schema would refuse too, but with the validator's JSON,
+  // uncounted, and without the name that was meant.
+  const setRequestHandler = s.server.setRequestHandler.bind(s.server);
+  s.server.setRequestHandler = (
+    schema: unknown,
+    handle: (request: CallToolRequest, extra: unknown) => unknown,
+  ) =>
+    setRequestHandler(
+      schema,
+      schema !== CallToolRequestSchema
+        ? handle
+        : (request: CallToolRequest, extra: unknown) => {
+            const { name, arguments: args = {} } = request.params;
+            const unknown = unknownArguments(name, args, listed);
+            return unknown
+              ? refusals.get(name)!(args, unknown)
+              : handle(request, extra);
+          },
+    );
+
   /**
    * Register a tool with its TOOL_META title and annotations in one step, so
    * the table stays the single answer to "what does this tool do to state" and
@@ -1203,31 +1249,32 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     const handler = rest[rest.length - 1] as (...args: unknown[]) => unknown;
     handlers[name] = async (args) => handler(args);
     if (small && !SMALL_TOOLS.has(name)) return;
-    const counted =
-      deps.onToolCall || deps.onMiss
-        ? async (...args: unknown[]) => {
-            deps.onToolCall?.(name);
-            const answer = await handler(...args);
-            const misses =
-              answer && typeof answer === "object"
-                ? missesOf.get(answer)
-                : undefined;
-            if (misses && deps.onMiss) {
-              // Counting must never cost the caller the answer.
-              try {
-                deps.onMiss(name, misses);
-              } catch (err) {
-                deps.report(err);
+    const answering = (run: (...args: unknown[]) => unknown) => {
+      const counted =
+        deps.onToolCall || deps.onMiss
+          ? async (...args: unknown[]) => {
+              deps.onToolCall?.(name);
+              const answer = await run(...args);
+              const misses =
+                answer && typeof answer === "object"
+                  ? missesOf.get(answer)
+                  : undefined;
+              if (misses && deps.onMiss) {
+                // Counting must never cost the caller the answer.
+                try {
+                  deps.onMiss(name, misses);
+                } catch (err) {
+                  deps.report(err);
+                }
               }
+              return answer;
             }
-            return answer;
-          }
-        : handler;
-    const noted = small ? withRepeatNote(name, counted) : counted;
-    const cb =
-      deps.sendFeedback && name !== "send_feedback"
+          : run;
+      const noted = small ? withRepeatNote(name, counted) : counted;
+      return deps.sendFeedback && name !== "send_feedback"
         ? withFeedbackPointer(noted)
         : noted;
+    };
     const fullSchema = rest.length > 1 ? rest[0] : undefined;
     const keep = small ? SMALL_FIELDS[name] : undefined;
     const inputSchema =
@@ -1238,6 +1285,21 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
             ),
           )
         : fullSchema;
+    listed.set(
+      name,
+      new Map(
+        Object.entries((inputSchema ?? {}) as Record<string, z.ZodTypeAny>).map(
+          ([field, type]) => [field, type.description ?? ""],
+        ),
+      ),
+    );
+    refusals.set(
+      name,
+      answering((_args, unknown) => {
+        const { text, misses } = unknown as UnknownArguments;
+        return mkError(text, misses);
+      }),
+    );
     // "ui/resourceUri" is the spec's older flat key; ext-apps' own
     // registerAppTool still sends both.
     const ui =
@@ -1266,7 +1328,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         annotations: annotationsFor(meta),
         ...ui,
       },
-      cb,
+      answering(handler),
     );
   };
 
@@ -1873,9 +1935,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       solveNote +
       " Units: m, kN, kN/m.",
     {
-      span_m: looseNumber().describe(
-        "Beam span in metres (required — or use alias `span`/`length`)",
-      ),
+      span_m: looseNumber().describe("Beam span in metres. Required."),
       span: looseNumber().describe("Alias of span_m"),
       length: looseNumber().describe("Alias of span_m"),
       section: z
@@ -1970,7 +2030,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         return mkError(
           requiredParamError(
             "span_m",
-            MCP_SPAN_ALIASES,
+            small ? [] : MCP_SPAN_ALIASES,
             "beam span in metres, > 0",
           ),
         );
@@ -2050,6 +2110,11 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           );
         }
         return checkTimberBeam(args, span, material, support, restrained);
+      }
+      if (Number(args.dead_load)) {
+        return mkError(
+          "dead_load is read for a timber or concrete beam only. A steel beam takes one load: add it to udl, in kN/m.",
+        );
       }
       const steelCode = steelCheckCode(args.code, args.design_method, material);
       if (!steelCode.ok) {
@@ -2151,9 +2216,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     "create_beam",
     "Generate a solver-ready FERS model JSON for one beam. Use a named library section (IPE300, HEA200, 'RHS 100x50x5', 'UB 457x191x67', 'W10X22', …) or a solid rectangle. Returns a model_ref handle (with the node, member and load-case ids) to pass to solve_model and the authoring tools. Accepts common parameter aliases (span/length for span_m, load/udl/uniform_load for load_kn; point_load implies load_type 'point'). Units: metres, kN, kN/m. The model carries two load combinations: 1 'SLS characteristic (auto)' at factor 1.0 and 2 'ULS (auto)' at 1.5, so ULS unity checks evaluate factored loads. Shear deformation is included, so a deflection comes out a little above 5wL⁴/384EI (include_shear_deformation: false turns it off). Free.",
     {
-      span_m: looseNumber().describe(
-        "Beam span in metres (required — or use alias `span`/`length`)",
-      ),
+      span_m: looseNumber().describe("Beam span in metres. Required."),
       span: looseNumber().describe("Alias for span_m (beam span in metres)"),
       length: looseNumber().describe("Alias for span_m (beam span in metres)"),
       support: z

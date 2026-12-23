@@ -9,8 +9,9 @@
 // `idempotency_key` survives).
 //
 // Over MCP only aliases declared in the tool's Zod shape reach the handler
-// (z.object() strips undeclared keys) — declare the curated set there and keep
-// this table as the single place that resolves them. REST bodies are not
+// (mcp-core/unknownArguments.ts refuses the rest, naming the parameter this
+// table gives) — declare the curated set there and keep this table as the
+// single place that resolves them. REST bodies are not
 // stripped, so REST callers get the full table. Error messages that list
 // aliases must list only the aliases usable on that transport (see
 // requiredParamError).
@@ -179,9 +180,8 @@ export function normalizeCreateBeamParams(
 /**
  * "span_m is required (beam span in metres, > 0). Also accepted: span, …"
  * Pass only the aliases that actually work on the caller's transport: the
- * full table entry for REST, the zod-declared subset for MCP (undeclared
- * keys are stripped before the handler, so advertising them would send the
- * client into a futile retry).
+ * full table entry for REST, the zod-declared subset for MCP (which refuses
+ * the others, so advertising them would send the client into a futile retry).
  */
 export function requiredParamError(
   canonical: string,
