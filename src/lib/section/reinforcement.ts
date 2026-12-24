@@ -239,21 +239,36 @@ export function barArea(r: SectionReinforcement | null | undefined): number {
 
 /**
  * "4ø20 + 2ø12, ø8–200": bars by diameter, largest first, then the links.
- * `length` writes a length of the model in the reader's unit, without the unit.
+ * `length` writes a length of the model in the reader's unit, without the unit;
+ * `size` names a diameter that has a bar size, "4 #8 + 2 #5, #3@8".
  */
 export function reinforcementSummary(
   r: SectionReinforcement | null | undefined,
   length: (modelLength: number) => string,
+  size?: (modelDiameter: number) => string | null,
 ): string {
   const counts = new Map<number, number>();
   for (const b of r?.bars ?? [])
     counts.set(b.diameter, (counts.get(b.diameter) ?? 0) + 1);
   const bars = [...counts.entries()]
     .sort((a, b) => b[0] - a[0])
-    .map(([d, n]) => `${n}ø${length(d)}`)
+    .map(([d, n]) => {
+      const name = size?.(d);
+      return name ? `${n} ${name}` : `${n}ø${length(d)}`;
+    })
     .join(" + ");
-  const links = r?.links
-    ? `ø${length(r.links.diameter)}–${length(r.links.spacing)}`
-    : "";
+  const links = r?.links ? barsAtSpacing(r.links, length, size) : "";
   return [bars, links].filter(Boolean).join(", ");
+}
+
+/** "ø8–200", or "#3@8" where the diameter is a bar size. */
+export function barsAtSpacing(
+  { diameter, spacing }: { diameter: number; spacing: number },
+  length: (modelLength: number) => string,
+  size?: (modelDiameter: number) => string | null,
+): string {
+  const name = size?.(diameter);
+  return name
+    ? `${name}@${length(spacing)}`
+    : `ø${length(diameter)}–${length(spacing)}`;
 }

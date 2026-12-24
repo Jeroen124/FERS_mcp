@@ -15,20 +15,21 @@ import {
   withAnalysis,
   withModel,
 } from "./modelTree";
+import { inRow, rowIdOf } from "./loadRowIds";
 import { connectedNodeIds } from "./modelSanity";
 
 /** What a node is called from now on; null when it is gone. */
 export type NumberOf = (id: number) => number | null;
 
 /** Rows that each hang on one node: they follow it, and go when it goes. */
-function onNodes<T, K extends keyof T>(
+function onNodes<T extends object, K extends keyof T>(
   rows: T[],
   key: K,
   numberOf: NumberOf,
 ): T[] {
   return rows.flatMap((row) => {
     const id = numberOf(row[key] as number);
-    return id === null ? [] : [{ ...row, [key]: id }];
+    return id === null ? [] : [inRow({ ...row, [key]: id }, rowIdOf(row))];
   });
 }
 

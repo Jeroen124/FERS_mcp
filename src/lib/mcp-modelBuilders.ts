@@ -20,6 +20,7 @@ import {
   type Strength,
 } from "./ownMaterial";
 import { reinforcementOfLayout } from "./section/reinforcement";
+import { usBarInches } from "./section/usBars";
 import { getSteelSection, type SteelSectionGeometry } from "./steelSections";
 import { libraryProfile } from "./section/profile";
 import type {
@@ -48,6 +49,11 @@ export type MaterialPreset =
   | "concrete_C40"
   | "concrete_C45"
   | "concrete_C50"
+  | "concrete_3000psi"
+  | "concrete_4000psi"
+  | "concrete_5000psi"
+  | "concrete_6000psi"
+  | "concrete_8000psi"
   | "timber_C16"
   | "timber_C24"
   | "glulam_GL24h"
@@ -64,9 +70,25 @@ interface MaterialProps {
   family: MaterialFamily;
   /** EN 338 / EN 14080 class: the strengths the EN 1995 check reads. */
   timber?: { strength_class: string };
-  /** EN 1992-1-1 Table 3.1 class, or f_ck: what the EN 1992 check reads. */
-  concrete?: { strength_class?: string; f_ck?: number };
+  /** For the EN 1992 check its Table 3.1 class or f_ck, for the ACI 318 one its f'c. */
+  concrete?: { strength_class?: string; f_ck?: number; fc_prime?: number };
 }
+
+const PSI = 6894.757293168361;
+
+/** Normal-weight concrete by f'c: E_c = 57,000·√f'c (ACI 318-19 §19.2.2.1), G = E_c/2.4, 150 lb/ft³ with its bars. */
+const psiConcrete = (psi: number): MaterialProps => {
+  const e_mod = 57_000 * Math.sqrt(psi) * PSI;
+  return {
+    name: `Concrete ${psi} psi`,
+    e_mod,
+    g_mod: e_mod / 2.4,
+    density: 150 * 16.018463373960138,
+    yield_stress: psi * PSI,
+    family: "Concrete",
+    concrete: { fc_prime: psi * PSI },
+  };
+};
 
 const MATERIALS: Record<MaterialPreset, MaterialProps> = {
   steel_S235: {
@@ -144,7 +166,7 @@ const MATERIALS: Record<MaterialPreset, MaterialProps> = {
     e_mod: 1.99948e11,
     g_mod: 7.722128e10,
     density: 7849.05,
-    yield_stress: 3.171588e8,
+    yield_stress: 3.447379e8,
     ultimate_stress: 4.27475e8,
     family: "Steel",
   },
@@ -231,6 +253,11 @@ const MATERIALS: Record<MaterialPreset, MaterialProps> = {
     family: "Concrete",
     concrete: { strength_class: "C50/60" },
   },
+  concrete_3000psi: psiConcrete(3000),
+  concrete_4000psi: psiConcrete(4000),
+  concrete_5000psi: psiConcrete(5000),
+  concrete_6000psi: psiConcrete(6000),
+  concrete_8000psi: psiConcrete(8000),
   // EN 338 / EN 14080 mean stiffness and density. yield_stress is f_m,k, the
   // characteristic bending strength: no built-in check reads it, and the steel
   // check reports a timber member NotChecked.
@@ -297,6 +324,27 @@ const propsOf = (choice: MaterialChoice): MaterialProps =>
     ? (MATERIALS[choice] ?? MATERIALS.steel_S235)
     : choice;
 
+/** f'c in psi of a US concrete named by it: "4000 psi", "f'c = 4.5 ksi", "concrete_5000psi". */
+export function fcPsiOf(text: string): number | null {
+  const m =
+    /^(?:concrete)?[\s_,:-]*(?:f\s*['’′]?\s*c['’′]?)?[\s_=:]*(\d{1,2}(?:[.,]\d{1,2})?|\d{4,5}|\d{1,2},\d{3})[\s_-]*(psi|ksi)(?:\s+concrete)?$/i.exec(
+      text.trim(),
+    );
+  if (!m) return null;
+  const ksi = m[2]!.toLowerCase() === "ksi";
+  const psi = ksi
+    ? Math.round(Number(m[1]!.replace(",", ".")) * 1000)
+    : Number(m[1]!.replace(",", ""));
+  return psi >= 2000 && psi <= 20000 ? psi : null;
+}
+
+/** The preset of an f'c, or 4,000 psi's with the values of another strength. */
+export function psiConcreteChoice(psi: number): MaterialChoice {
+  const key = `concrete_${psi}psi`;
+  if (key in MATERIALS) return key as MaterialPreset;
+  return { preset: "concrete_4000psi", ...psiConcrete(psi) };
+}
+
 export function material(id: number, choice: MaterialChoice) {
   const m = propsOf(choice);
   return {
@@ -332,6 +380,7 @@ export function materialRows(materials: Array<Record<string, unknown>>) {
       density: m.density,
       ...(strength_class ? { strength_class } : {}),
       ...(concrete?.f_ck ? { f_ck_MPa: mpa(concrete.f_ck) } : {}),
+      ...(concrete?.fc_prime ? { fc_prime_MPa: mpa(concrete.fc_prime) } : {}),
       ...(m.family === "Steel"
         ? { yield_stress_MPa: mpa(m.yield_stress) }
         : {}),
@@ -371,9 +420,16 @@ function presetCalled(name = ""): MaterialPreset | undefined {
 }
 
 /** Where the check of a concrete or a timber reads its strength. */
-const blockAt = (family: MaterialFamily, { grade, mpa }: Strength) =>
+const blockAt = (
+  { family, concrete }: Pick<MaterialProps, "family" | "concrete">,
+  { grade, mpa }: Strength,
+) =>
   family === "Concrete" && (grade || mpa)
-    ? { concrete: grade ? { strength_class: grade } : { f_ck: mpa! * 1e6 } }
+    ? {
+        concrete: grade
+          ? { strength_class: grade }
+          : { [concrete?.fc_prime ? "fc_prime" : "f_ck"]: mpa! * 1e6 },
+      }
     : family === "Timber" && grade
       ? { timber: { strength_class: grade } }
       : {};
@@ -385,17 +441,17 @@ function presetAt(preset: MaterialPreset, name: string): MaterialChoice {
   const fy = (said.mpa ?? Infinity) * 1e6;
   return said.doubtful || fy >= p.yield_stress
     ? preset
-    : { ...p, yield_stress: fy, ...blockAt(p.family, said) };
+    : { ...p, yield_stress: fy, ...blockAt(p, said) };
 }
 
-/** The blocks the checks read, at the caller's own strength: f_ck or f_m,k. */
+/** The blocks the checks read, at the caller's own strength: f_ck, f'c or f_m,k. */
 function strengthBlocks(p: MaterialProps, fy: number) {
-  const { family, timber, concrete } = p;
+  const { timber, concrete } = p;
   // Over 120 MPa it is that of the bars.
   if (fy !== p.yield_stress && fy <= 120e6) {
     const mpa = Number((fy / 1e6).toPrecision(6));
     const grade = timber?.strength_class.replace(/\d+/, `${mpa}`);
-    return blockAt(family, { grade, mpa });
+    return blockAt(p, { grade, mpa });
   }
   return { ...(timber ? { timber } : {}), ...(concrete ? { concrete } : {}) };
 }
@@ -453,7 +509,7 @@ function startFor(own: OwnValues, tool: MaterialChoice): MaterialChoice | null {
     density: base.density,
     yield_stress: read ? strength : 0,
     family,
-    ...blockAt(family, read ? kind : taken ? { grade: "unknown" } : {}),
+    ...blockAt({ family }, read ? kind : taken ? { grade: "unknown" } : {}),
   };
 }
 
@@ -479,6 +535,8 @@ export function resolveMaterialArg(
   if (typeof value === "string") {
     const text = value.trim();
     if (!text.startsWith("{")) {
+      const psi = fcPsiOf(text);
+      if (psi != null) return { ok: true, value: psiConcreteChoice(psi) };
       const res = resolveMaterialValue(text, Object.keys(MATERIALS));
       if (res.ok) return { ok: true, value: res.value as MaterialPreset };
       return {
@@ -1881,6 +1939,7 @@ function defaultPsi2(d: LoadDuration): number {
  * along X, a permanent case G (dead_load) and a variable case Q (udl,
  * point_load) with its ψ2, ULS (6.10) and the SLS characteristic combination.
  * `duration` is timber's: without it the cases carry no load-duration class.
+ * `asce7`: D and L with their actions, 1.2D + 1.6L, 1.4D and D + L instead.
  */
 function gqBeam(p: {
   span_m: number;
@@ -1892,6 +1951,7 @@ function gqBeam(p: {
   ulsFactor?: number;
   psi2: number;
   duration: LoadDuration | null;
+  asce7?: boolean;
 }) {
   const hasQ = p.udl != null || p.point_load != null;
   const hasG = p.dead_load != null && p.dead_load !== 0;
@@ -1901,7 +1961,7 @@ function gqBeam(p: {
     );
   }
   const L = p.span_m;
-  const uls = p.ulsFactor ?? CHECK_BEAM_ULS_FACTOR;
+  const uls = p.ulsFactor ?? (p.asce7 ? 1.6 : CHECK_BEAM_ULS_FACTOR);
   const nodes = [
     { id: 1, X: 0, Y: 0, Z: 0, nodal_support: 1 },
     {
@@ -1949,14 +2009,15 @@ function gqBeam(p: {
   const load_cases: Record<string, unknown>[] = [];
   if (hasG) {
     load_cases.push({
-      ...emptyCase(1, "G"),
+      ...emptyCase(1, p.asce7 ? "D" : "G"),
       distributed_loads: [udl(1, p.dead_load!)],
+      ...(p.asce7 ? { action: "Dead" } : {}),
       ...(p.duration ? { load_duration: "Permanent" } : {}),
       psi_2: 1,
     });
   }
   if (hasQ) {
-    const q = emptyCase(2, "Q");
+    const q = emptyCase(2, p.asce7 ? "L" : "Q");
     if (p.udl != null) q.distributed_loads = [udl(2, p.udl)];
     if (p.point_load != null) {
       const pos = p.point_position ?? (p.support === "cantilever" ? 1 : 0.5);
@@ -1973,11 +2034,13 @@ function gqBeam(p: {
     }
     load_cases.push({
       ...q,
+      ...(p.asce7 ? { action: "Live" } : {}),
       ...(p.duration ? { load_duration: p.duration } : {}),
       psi_2: p.psi2,
     });
   }
 
+  const asceSituation = { ULS: "ASCE 7-22 §2.3", SLS: "Service" };
   const combo = (
     id: number,
     name: string,
@@ -1990,12 +2053,32 @@ function gqBeam(p: {
       load_case_id,
       factor,
     })),
-    situation: ls === "ULS" ? "Persistent" : "Characteristic",
+    situation: p.asce7
+      ? asceSituation[ls]
+      : ls === "ULS"
+        ? "Persistent"
+        : "Characteristic",
     check: ls,
     limit_state: ls,
   });
   const G = (gamma: number): [number, number][] => (hasG ? [[1, gamma]] : []);
   const Q = (gamma: number): [number, number][] => (hasQ ? [[2, gamma]] : []);
+  if (p.asce7) {
+    const load_combinations = [
+      hasQ
+        ? combo(1, hasG ? `1.2D + ${uls}L` : `${uls}L`, "ULS", [
+            ...G(1.2),
+            ...Q(uls),
+          ])
+        : combo(1, "1.4D", "ULS", G(1.4)),
+      ...(hasG && hasQ ? [combo(2, "1.4D", "ULS", G(1.4))] : []),
+      combo(3, hasG && hasQ ? "D + L" : hasG ? "D" : "L", "SLS", [
+        ...G(1),
+        ...Q(1),
+      ]),
+    ];
+    return { nodes, nodal_supports, load_cases, load_combinations };
+  }
   const load_combinations = [
     combo(1, hasG && hasQ ? `ULS 1.35G + ${uls}Q` : "ULS", "ULS", [
       ...G(1.35),
@@ -2097,18 +2180,54 @@ export interface BarCount {
   dia_mm: number;
 }
 
-/** "4ø20", "4H20", "4 x 20 mm": a number of bars and their diameter in mm. */
+const usBarMm = (size: string): number | null => {
+  const inches = usBarInches(Number(size));
+  return inches == null ? null : Number((inches * 25.4).toPrecision(12));
+};
+
+/** "4 No. 8" is four #8 bars in the US and four 8 mm bars in the UK. */
+const isAmbiguousBar = (text: string) => {
+  const no = /\bno\.?\s*(\d+)\b(?!\s*mm)/i.exec(text);
+  return no != null && usBarInches(Number(no[1])) != null;
+};
+
+/** "4ø20", "4H20", "4 x 20 mm", or US sizes "4 #8": a number of bars and their diameter in mm. */
 export function parseBars(text: string): BarCount | null {
+  if (text.includes("#")) {
+    const us = /^\D*(\d+)\D*#\s*(\d+)\s*(?:bars?)?\s*$/i.exec(text);
+    const dia_mm = us && usBarMm(us[2]!);
+    return us && dia_mm && Number(us[1]) > 0
+      ? { count: Number(us[1]), dia_mm }
+      : null;
+  }
+  if (isAmbiguousBar(text)) return null;
   const m = /^\D*(\d+)\D+(\d+(?:\.\d+)?)\s*(?:mm)?\s*$/i.exec(text);
   if (!m) return null;
   const [count, dia_mm] = [Number(m[1]), Number(m[2])];
   return count > 0 && dia_mm > 0 ? { count, dia_mm } : null;
 }
 
-/** "ø8-200", "H8@200", "8/200 mm": link diameter and spacing in mm. */
+/** "ø8-200", "H8@200", "8/200 mm", or US "#3@8" with the spacing in inches: diameter and spacing in mm. */
 export function parseLinks(
   text: string,
 ): { dia_mm: number; spacing_mm: number } | null {
+  if (text.includes("#")) {
+    const us =
+      /^\D*#\s*(\d+)\D+(\d+(?:\.\d+)?)\s*(in\.?|inch(?:es)?|["″”]|mm)?\s*(?:o\.?\s*c\.?)?\s*$/i.exec(
+        text,
+      );
+    const dia_mm = us && usBarMm(us[1]!);
+    const spacing = Number(us?.[2]);
+    // "#3@200" says no unit, and 200 in is no spacing.
+    if (!us || !dia_mm || !(spacing > 0) || (!us[3] && spacing > 60))
+      return null;
+    const inches = us[3]?.toLowerCase() !== "mm";
+    const spacing_mm = inches
+      ? Number((spacing * 25.4).toPrecision(12))
+      : spacing;
+    return { dia_mm, spacing_mm };
+  }
+  if (isAmbiguousBar(text)) return null;
   const m = /^\D*(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)\s*(?:mm)?\s*$/i.exec(text);
   if (!m) return null;
   const [dia_mm, spacing_mm] = [Number(m[1]), Number(m[2])];
@@ -2116,13 +2235,86 @@ export function parseLinks(
 }
 
 export const CHECK_CONCRETE_COVER_MM = 30;
+/** 1.5 in: ACI 318-19 Table 20.5.1.3.1, beams not exposed to weather. */
+export const CHECK_ACI_COVER_MM = 38.1;
+
+export type ConcreteSize = {
+  b_mm: number;
+  h_mm: number;
+  /** "300x500" or "12x20 in", as the section is named. */
+  label: string;
+};
+
+/** "300x500" in mm or "12x20 in": width x depth, in the order given. */
+export function concreteSize(
+  section: string,
+): ({ ok: true } & ConcreteSize) | { ok: false; error: string } {
+  const unit = String.raw`(inch(?:es)?|in|["″”]|mm|cm|m)?\.?`;
+  const m = new RegExp(
+    String.raw`(\d+(?:\.\d+)?)\s*${unit}\s*[x×*]\s*(\d+(?:\.\d+)?)\s*${unit}(?:\s|$|,|\))`,
+    "i",
+  ).exec(section);
+  const [b, h] = [Number(m?.[1]), Number(m?.[3])];
+  if (!m || !(b > 0 && h > 0)) {
+    return {
+      ok: false,
+      error: `For concrete, give section as width x depth, "300x500" in mm or "12x20 in"; got "${section}".`,
+    };
+  }
+  const unitName = (m[4] ?? m[2])?.toLowerCase();
+  if (!unitName && Math.max(b, h) < 100) {
+    return {
+      ok: false,
+      error: `section "${section}" is too small for mm: say the unit, as in "12x20 in" or "30x50 cm".`,
+    };
+  }
+  const metric = { mm: 1, cm: 10, m: 1000 }[unitName ?? "mm"];
+  const mm = (v: number) => Number((v * (metric ?? 25.4)).toPrecision(12));
+  return {
+    ok: true,
+    b_mm: mm(b),
+    h_mm: mm(h),
+    label: metric ? `${mm(b)}x${mm(h)}` : `${b}x${h} in`,
+  };
+}
+
+/**
+ * The code a concrete check_beam is asked for: `code` when given, else ACI
+ * 318-19 for a concrete named by its f'c and EN 1992-1-1 for a class.
+ */
+export function concreteCheckCode(
+  code: unknown,
+  byFc: boolean,
+): { ok: true; aci: boolean } | { ok: false; error: string } {
+  const text = String(code ?? "")
+    .replace(/[\s_-]/g, "")
+    .toUpperCase();
+  if (text && !/^(EC2|EN1992(11)?|ACI(318(19)?)?)$/.test(text)) {
+    return {
+      ok: false,
+      error: `code "${String(code)}": for concrete, give 'EC2' (EN 1992-1-1) or 'ACI 318-19'.`,
+    };
+  }
+  const aci = text ? text.startsWith("ACI") : byFc;
+  if (!aci && byFc) {
+    return {
+      ok: false,
+      error: `EN 1992-1-1 reads a strength class: give material as "C30/37" for it, or code 'ACI 318-19' for a concrete by its f'c.`,
+    };
+  }
+  return { ok: true, aci };
+}
 
 export interface CheckConcreteBeamParams {
   span_m: number;
   b_mm: number;
   h_mm: number;
   support?: CheckBeamSupport;
-  material: MaterialPreset;
+  material: MaterialChoice;
+  /** EC2 unless true. */
+  aci?: boolean;
+  /** The section's name: `${b_mm}x${h_mm}` when left out. */
+  label?: string;
   /** kN/m, variable. */
   udl?: number;
   point_load?: number;
@@ -2140,11 +2332,11 @@ export interface CheckConcreteBeamParams {
 }
 
 /**
- * check_beam for reinforced concrete: a solid rectangle in an EN 1992-1-1
- * class with its bars and links, the cases and combinations of `gqBeam`, and
- * two EN 1992-1-1 checks: one over ULS (bending, shear, detailing), one over
- * SLS (stresses, crack width, deflection). Without bars the checks answer with
- * the reinforcement the loads ask for.
+ * check_beam for reinforced concrete: a solid rectangle with its bars and
+ * links, the cases and combinations of `gqBeam`, and two checks to EN 1992-1-1
+ * or ACI 318-19: one over ULS (bending, shear, detailing), one over SLS
+ * (stresses, cracks, deflection). Without bars the checks answer with the
+ * reinforcement the loads ask for.
  */
 export function buildCheckConcreteBeam(
   p: CheckConcreteBeamParams,
@@ -2159,7 +2351,9 @@ export function buildCheckConcreteBeam(
   let reinforcement: SectionReinforcement | undefined;
   if (p.bottom || p.top || p.links) {
     const r = reinforcementOfLayout(h, b, {
-      cover: (p.cover_mm ?? CHECK_CONCRETE_COVER_MM) / 1000,
+      cover:
+        (p.cover_mm ?? (p.aci ? CHECK_ACI_COVER_MM : CHECK_CONCRETE_COVER_MM)) /
+        1000,
       bottom: face(p.bottom),
       top: face(p.top),
       links: p.links
@@ -2173,14 +2367,14 @@ export function buildCheckConcreteBeam(
     });
     if ("error" in r) {
       throw new Error(
-        `The cover, the links and the bars leave no ${r.error === "noWidth" ? "width" : "depth"} in a ${p.b_mm}x${p.h_mm} mm section.`,
+        `The cover, the links and the bars leave no ${r.error === "noWidth" ? "width" : "depth"} in a ${p.label?.endsWith(" in") ? p.label : `${p.b_mm}x${p.h_mm} mm`} section.`,
       );
     }
     reinforcement = r;
   }
   const section = {
     ...rectangleSection(1, 1, h, b),
-    name: `${p.b_mm}x${p.h_mm}`,
+    name: p.label ?? `${p.b_mm}x${p.h_mm}`,
     ...(reinforcement ? { reinforcement } : {}),
   };
   const { nodes, nodal_supports, load_cases, load_combinations } = gqBeam({
@@ -2188,19 +2382,24 @@ export function buildCheckConcreteBeam(
     support,
     psi2: p.psi2 ?? 0.3,
     duration: null,
+    asce7: p.aci,
   });
 
   const check = (id: string, ls: "ULS" | "SLS") => ({
     id,
-    name: `EN 1992-1-1 ${ls}`,
+    name: `${p.aci ? "ACI 318-19" : "EN 1992-1-1"} ${ls}`,
     applies_to: { type: "AllMembers" },
-    spec: { Ec2Concrete: { member_role: "Beam" } },
+    spec: p.aci
+      ? { Aci318Concrete: { member_role: "Beam" } }
+      : { Ec2Concrete: { member_role: "Beam" } },
     limit_state: ls,
   });
 
   return {
     schema_version: 1,
-    settings: settings(`EC2 check — ${section.name} ${L} m (${support})`),
+    settings: settings(
+      `${p.aci ? "ACI 318" : "EC2"} check — ${section.name} ${L} m (${support})`,
+    ),
     model: {
       nodes,
       members: [memberRecord(1, 1, 2, 1)],
@@ -2225,7 +2424,9 @@ export function buildCheckConcreteBeam(
       load_cases,
       load_combinations,
       imperfection_cases: [],
-      unity_checks: [check("ec2", "ULS"), check("ec2_sls", "SLS")],
+      unity_checks: p.aci
+        ? [check("aci318", "ULS"), check("aci318_sls", "SLS")]
+        : [check("ec2", "ULS"), check("ec2_sls", "SLS")],
     },
   };
 }

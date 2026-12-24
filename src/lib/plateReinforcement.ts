@@ -4,6 +4,7 @@
  * caller's (the model's) throughout.
  */
 
+import { barsAtSpacing } from "./section/reinforcement";
 import type {
   PlateBarLayer,
   PlateLayer,
@@ -95,16 +96,18 @@ export function reinforcementFromCover(
 /**
  * "−z ø16–150 / ø12–200 · +z ø12–150 / —": per face the bars along x, then
  * along y. `length` formats a model length in the unit the bars are read in,
- * `span` words the axis a one-way slab spans along. "" without layers.
+ * `span` words the axis a one-way slab spans along, `size` names a diameter
+ * that has a bar size ("#5@12"). "" without layers.
  */
 export function plateReinforcementSummary(
   r: PlateReinforcement | null | undefined,
   length: (modelLength: number) => string,
   span?: (axis: "x" | "y") => string,
+  size?: (modelDiameter: number) => string | null,
 ): string {
   if (!r || !hasLayers(r)) return "";
   const layer = (l: PlateBarLayer | null | undefined) =>
-    l ? `ø${length(l.diameter)}–${length(l.spacing)}` : "—";
+    l ? barsAtSpacing(l, length, size) : "—";
   const faces: string[] = [];
   for (const [name, x, y] of [
     ["−z", r.z_negative_x, r.z_negative_y],

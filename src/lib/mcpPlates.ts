@@ -737,7 +737,7 @@ function plateReinforcementBlock(
     if (!read) {
       return {
         ok: false,
-        error: `reinforcement.${key} is a bar diameter and a spacing in mm, e.g. "ø12-150"; got ${JSON.stringify(v)}.`,
+        error: `reinforcement.${key} is a bar diameter and a spacing in mm, e.g. "ø12-150", or a US bar and inches "#5@12"; got ${JSON.stringify(v)}.`,
       };
     }
     const face = key.startsWith("z_negative") ? "z_negative" : "z_positive";

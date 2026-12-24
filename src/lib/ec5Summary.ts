@@ -61,6 +61,8 @@ export interface GqLoads {
   gamma_q?: number;
   /** The factor of the ULS combination of G alone, where there is one. */
   gamma_g_alone?: number;
+  /** "D" and "L" in an ASCE 7 answer; "G" and "Q" when left out. */
+  names?: { g: string; q: string };
 }
 
 /** What a rectangle check_beam (gqBeam in mcp-modelBuilders) loaded and factored. */
@@ -107,7 +109,7 @@ export const hasQ = (loads: GqLoads) =>
   loads.q != null || loads.q_point != null;
 
 interface Term {
-  name: "G" | "Q";
+  name: string;
   factor: number;
   /** Written instead of the factor on the left, e.g. "ψ2". */
   symbol?: string;
@@ -133,16 +135,17 @@ export function loadSum(
   f: { g?: number; q?: number; qSymbol?: string },
 ): string {
   const line: Term[] = [];
+  const name = loads.names ?? { g: "G", q: "Q" };
   if (loads.g != null && f.g != null)
-    line.push({ name: "G", factor: f.g, value: loads.g });
+    line.push({ name: name.g, factor: f.g, value: loads.g });
   if (loads.q != null && f.q != null)
-    line.push({ name: "Q", factor: f.q, symbol: f.qSymbol, value: loads.q });
+    line.push({ name: name.q, factor: f.q, symbol: f.qSymbol, value: loads.q });
   const parts = line.length ? [termSum(line, "kN/m")] : [];
   if (loads.q_point && f.q != null) {
     const p = loads.q_point;
     parts.push(
       termSum(
-        [{ name: "Q", factor: f.q, symbol: f.qSymbol, value: p.kN }],
+        [{ name: name.q, factor: f.q, symbol: f.qSymbol, value: p.kN }],
         `kN at x/L ${n4(p.at)}`,
       ),
     );
@@ -151,17 +154,20 @@ export function loadSum(
 }
 
 /** How check_beam formed its ULS design load, as the answer states it. */
-export function ulsLines(loads: GqLoads): {
+export function ulsLines(
+  loads: GqLoads,
+  rule = "EN 1990 6.10",
+): {
   uls: string;
   uls_permanent_only?: string;
 } {
   const g = loads.g != null ? (loads.gamma_g ?? 1.35) : undefined;
   return {
-    uls: `${loadSum(loads, { g, q: loads.gamma_q })} (EN 1990 6.10)`,
+    uls: `${loadSum(loads, { g, q: loads.gamma_q })} (${rule})`,
     ...(loads.gamma_g_alone != null && loads.g != null
       ? {
           uls_permanent_only: loadSum(
-            { g: loads.g },
+            { g: loads.g, names: loads.names },
             { g: loads.gamma_g_alone },
           ),
         }
@@ -222,11 +228,13 @@ export function readCheckPair(result: unknown, ids: [string, string]) {
     const gov = e.governing;
     if (!DECIDED(e.status)) decided = false;
     if (gov?.message) notes.push(gov.message);
+    const named = gov?.trace?.find((s) => s.label === "Governing")?.formula;
     for (const s of gov?.trace ?? []) {
       if (!s.label || s.label === "Governing" || typeof s.value !== "number")
         continue;
-      // A rule row is a ratio of its demand; the rest are factors and values.
-      if (typeof s.demand === "number") {
+      // A rule row is a ratio of its demand, or governs with none (a strain
+      // limit); the rest are factors and values.
+      if (typeof s.demand === "number" || s.label === named) {
         checks[s.label] = r3(s.value) as number;
         details[s.label] = {
           demand: sig4(s.demand),
@@ -243,7 +251,6 @@ export function readCheckPair(result: unknown, ids: [string, string]) {
     }
     const util = e.max_utilization ?? gov?.utilization;
     if (typeof util === "number" && (!worst || util > worst.util)) {
-      const named = gov?.trace?.find((s) => s.label === "Governing")?.formula;
       worst = { util, rule: named || undefined, status: e.status };
     }
   }

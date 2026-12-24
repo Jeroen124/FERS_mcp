@@ -7,11 +7,101 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.162"
+    "version": "0.2.164"
   },
   "paths": {},
   "components": {
     "schemas": {
+      "Aci318ConcreteSpec": {
+        "type": "object",
+        "description": "Built-in ACI 318-19 check of reinforced concrete members: axial force and\nflexure about one or both axes by strain compatibility (§22.2–22.4) with φ\nfrom the net tensile strain (§21.2.2), shear (§22.5), the moment magnifier\nof a slender column in a nonsway frame (§6.6.4) and the limits on bars,\nstirrups and ties (§9.3.3, §9.6, §9.7.6, §10.6, §25.7), against the strength\ncombinations; crack control by bar spacing (§24.3.2) and the deflection of\n§24.2 against the serviceability combinations. Solid rectangles with the\nsection's bars and links; anything else reads NotChecked with the reason.\nEvery result states the reinforcement its forces ask for, and a section\nwithout bars that alone.\n\nOn plates it checks slabs with the layers of `reinforcement` against the\nstrength combinations: per element flexure on the four design moments of\nWood and Armer (§22.3), one-way shear (§22.5) and the least bars and their\nspacing (§7.6, §7.7, §8.6, §8.7, §24.4); per column or point support under\nthe slab two-way shear with the moment the column passes (§22.6, §8.4.4.2),\nthe bars over it (§8.4.2.2.3, §8.6.1.2) and one-way shear across the slab\nbeside it (§8.5.3.1.1). Neither shear reinforcement nor a slab's deflection\nis checked.",
+        "properties": {
+          "axis_distance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Distance from a face to the bar centres that the required reinforcement\nof a face without bars is worked out with, in the model's length unit.\nOmitted: 2.5 in for a member, 1.375 in for a slab.",
+            "exclusiveMinimum": 0
+          },
+          "beta_dns": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "β_dns of (6.6.4.4.4): the share of the factored axial force that is\nsustained. Omitted: 0.6.",
+            "maximum": 1,
+            "minimum": 0
+          },
+          "braced": {
+            "type": "boolean",
+            "description": "Whether the frame is braced against sidesway (§6.2.5, §6.6.4.3): a\nmember in compression in a first-order solve then gets the nonsway\nmagnifier δ. Unbraced and with k·l_u/r over 22, a first-order solve\ngives it no verdict, since the sway magnifier needs the storey: a\nsecond-order solve holds the sway itself.",
+            "default": false
+          },
+          "deflection_limit": {
+            "type": "number",
+            "format": "double",
+            "description": "Span divisor n of the limit ℓ/n on the deflection that occurs after\nnonstructural elements are attached (Table 24.2.2): λ_Δ times the\nimmediate deflection under the sustained loads, and the immediate\ndeflection under the live loads. 240 where those elements are not\nlikely to be damaged by large deflections, 480 where they are.",
+            "default": 240.0,
+            "exclusiveMinimum": 0
+          },
+          "include_slenderness": {
+            "type": "boolean",
+            "description": "Magnify the moments of a slender column (§6.6.4): along its buckling\nlength in a first-order solve, between its own two nodes in a\nsecond-order one (§6.7.1.2). δ, the least moment M_2,min and their\nterms stand in rows of the trace.",
+            "default": true
+          },
+          "live_deflection_limit": {
+            "type": "number",
+            "format": "double",
+            "description": "Span divisor of the limit on the immediate deflection under the live\nloads (Table 24.2.2): 360 for floors, 180 for flat roofs.",
+            "default": 360.0,
+            "exclusiveMinimum": 0
+          },
+          "member_role": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemberRole",
+                "description": "Omitted: a column in a combination whose compression exceeds\n0.10·f'c·A_g, or that compresses a member standing nearer to upright\nthan to level (read from `gravity_direction` where the model has\nself-weight); else a beam."
+              }
+            ]
+          },
+          "punching_support_width": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Side of the square area a point support carries a slab on, in the\nmodel's length unit: a support has no size of its own, where a column\nhas its section's. Its sides run along the plate's local x and y. Also\nread for a concrete column that is no solid rectangle, along the\nmember's local y and z: √(π/4)·D for a round one of diameter D\n(§22.6.4.1.2). For a column of steel or timber the side of its base or\ncap plate, the shorter one: the slab then counts as loaded up to midway\nbetween the column and the plate's edge (§13.2.7). Omitted: the shear\nat any of them reads NotChecked. Leave it out where the springs under a\nslab are soil and no column asks it: given, they may be piles.",
+            "exclusiveMinimum": 0
+          },
+          "sustained_months": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "How long the sustained loads act, in months, for ξ of Table 24.2.4.1.3.\nOmitted: five years or more (ξ = 2.0).",
+            "minimum": 0
+          },
+          "transverse": {
+            "$ref": "#/components/schemas/AciTransverse"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AciTransverse": {
+        "type": "string",
+        "description": "ACI 318 §21.2.2 and §22.4.2.1: the transverse reinforcement of a member in\ncompression sets φ of a compression-controlled section and P_n,max.",
+        "enum": [
+          "Tied",
+          "Spiral"
+        ]
+      },
       "ActionType": {
         "type": "string",
         "description": "The kind of action a load case holds. EN 1990 reads `Dead` as G, `Live` and\n`RoofLive` as Q, `Snow` as S and `Wind` as W; ASCE 7 as D, L, L_r, S, R, W, E.",
@@ -1043,6 +1133,18 @@
               }
             },
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "Aci318Concrete"
+            ],
+            "properties": {
+              "Aci318Concrete": {
+                "$ref": "#/components/schemas/Aci318ConcreteSpec"
+              }
+            },
+            "additionalProperties": false
           }
         ],
         "description": "The evaluator kind. Open union — new codes add variants; the\nresult/report/colour layer is identical for every variant."
@@ -1087,6 +1189,25 @@
             ],
             "format": "double",
             "description": "Mean tensile strength f_ctm.",
+            "exclusiveMinimum": 0
+          },
+          "fc_prime": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Specified compressive strength f'c of the ACI 318 check. Omitted: f_ck,\nwhich the check says.",
+            "exclusiveMinimum": 0
+          },
+          "lightweight_factor": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "λ of ACI 318 §19.2.4 for lightweight concrete. Omitted: 1.0, normal weight.",
+            "maximum": 1,
             "exclusiveMinimum": 0
           },
           "strength_class": {
@@ -1237,7 +1358,7 @@
       },
       "Ec2ConcreteSpec": {
         "type": "object",
-        "description": "Built-in EN 1992-1-1:2004 + A1:2014 check of reinforced concrete members\nwith a solid rectangular section and the bars of `Section.reinforcement`:\n§6.1 bending with axial force, §6.2 shear, §5.8 slender columns and the §9\nreinforcement limits under ULS (and ALS) combinations; §7.2 stresses, §7.3.4\ncrack width and §7.4.3 deflection under SLS ones. Every result states the\nreinforcement it found necessary; a section without bars reads NotChecked\nwith it, or fails where none within the limits of §9 is enough. Values the\nNational Annex chooses default to the recommended ones.\n\nOn plates it checks slabs with the layers of `reinforcement`: per element\n§6.1 on the four design moments of Wood and Armer, §6.2.2 shear without\nlinks and the §9.3.1 limits, and under SLS §7.2 and §7.3.4; per column or\npoint support under the slab §6.4 punching without shear reinforcement. A\nmoment is read at the element's centre: beside a wall or a fixed edge the\nresult says when the one at the support asks for more. A slab's deflection\nis not checked: the analysis gives the elastic one.",
+        "description": "Built-in EN 1992-1-1:2004 + A1:2014 check of reinforced concrete members\nwith a solid rectangular section and the bars of `Section.reinforcement`:\n§6.1 bending with axial force, §6.2 shear, §5.8 slender columns and the §9\nreinforcement limits under ULS (and ALS) combinations; §7.2 stresses, §7.3.4\ncrack width and §7.4.3 deflection under SLS ones. Every result states the\nreinforcement it found necessary; a section without bars reads NotChecked\nwith it, or fails where none within the limits of §9 is enough. Values the\nNational Annex chooses default to the recommended ones.\n\nOn plates it checks slabs with the layers of `reinforcement`: per element\n§6.1 on the four design moments of Wood and Armer, §6.2.2 shear without\nlinks and the §9.3.1 limits, and under SLS §7.2 and §7.3.4; per column or\npoint support under the slab §6.4 punching without shear reinforcement. A\nmoment is read at the element's centre and, where the element lies along a\nwall, a beam or held nodes, at that support too: at its face (§5.3.2.2(3))\nwhere the model gives its breadth, else at its axis. A slab's deflection is\nnot checked: the analysis gives the elastic one.",
         "properties": {
           "age_at_loading": {
             "type": "number",
@@ -1354,7 +1475,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Side of the square area a point support carries a slab on, in the\nmodel's length unit: a support has no size of its own, where a column\nhas its section's. Also read for a column whose section is not a solid\nrectangle. Omitted: the punching at either reads NotChecked.",
+            "description": "Side of the square area a point support carries a slab on, in the\nmodel's length unit: a support has no size of its own, where a column\nhas its section's. Its sides run along the plate's local x and y. Also\nread for a column whose section is not a solid rectangle, along the\nmember's local y and z. Omitted: the punching at either reads\nNotChecked.",
             "exclusiveMinimum": 0
           },
           "relative_humidity": {
@@ -1886,7 +2007,7 @@
           },
           {
             "type": "object",
-            "description": "A column or point support under a slab (punching, EN 1992-1-1 §6.4).",
+            "description": "A column or point support under a slab (punching: EN 1992-1-1 §6.4,\nACI 318-19 §22.6).",
             "required": [
               "node_id",
               "type"
@@ -2133,7 +2254,7 @@
               },
               {
                 "$ref": "#/components/schemas/RequiredReinforcement",
-                "description": "On an EN 1992-1-1 check only."
+                "description": "On an EN 1992-1-1 or ACI 318-19 check only."
               }
             ]
           },
@@ -2565,7 +2686,7 @@
               "null"
             ],
             "format": "double",
-            "description": "EN 1990 quasi-permanent factor ψ2 of this case's action: the share that\ncreeps in the timber check, and the quasi-permanent load of the concrete\ncheck's crack width and deflection. Omitted: 1.0.",
+            "description": "EN 1990 quasi-permanent factor ψ2 of this case's action: the share that\ncreeps in the timber check, and the quasi-permanent load of the concrete\ncheck's crack width and deflection. ACI 318 reads it as the sustained\nshare of the load (§24.2.4). Omitted: 1.0.",
             "maximum": 1,
             "minimum": 0
           },
@@ -3611,7 +3732,7 @@
       },
       "MemberRole": {
         "type": "string",
-        "description": "How the EN 1992-1-1 check details a member: §9.2 for a beam, §9.5 for a column.",
+        "description": "Which rules a concrete check details a member by: §9.2 of EN 1992-1-1 or\nchapter 9 of ACI 318-19 for a beam, §9.5 or chapter 10 for a column.",
         "enum": [
           "Beam",
           "Column"
@@ -4996,7 +5117,7 @@
       },
       "PlateReinforcement": {
         "type": "object",
-        "description": "The reinforcement of a concrete plate, which the EN 1992-1-1 check reads.\nThe analysis does not: it runs on the plain plate. A layer is named by the\nface it lies at and the local axis its bars run along; the −z face is the\nunderside of a slab whose normal points up.",
+        "description": "The reinforcement of a concrete plate, which the EN 1992-1-1 and ACI 318-19\nchecks read. The analysis does not: it runs on the plain plate. A layer is\nnamed by the face it lies at and the local axis its bars run along; the −z\nface is the underside of a slab whose normal points up.",
         "properties": {
           "f_yk": {
             "type": [
@@ -5004,7 +5125,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Characteristic yield strength f_yk, in the model's stress unit.\nOmitted: 500 MPa (B500).",
+            "description": "Characteristic yield strength f_yk (f_y of ACI 318), in the model's\nstress unit. Omitted: 500 MPa (B500), and under ACI 318 60,000 psi\n(Grade 60).",
             "exclusiveMinimum": 0
           },
           "one_way_span": {
@@ -5014,7 +5135,7 @@
               },
               {
                 "$ref": "#/components/schemas/PlateSpan",
-                "description": "The local axis a slab that spans one way spans along. The bars along\nthe other axis are then its secondary reinforcement (EN 1992-1-1\n§9.3.1.1(2)): a fifth of the principal bars at least, and the wider\nspacing. Omitted: the bars of both directions are principal ones."
+                "description": "The local axis a slab that spans one way spans along. The bars along\nthe other axis are then its secondary reinforcement: a fifth of the\nprincipal bars at least, and the wider spacing (EN 1992-1-1\n§9.3.1.1(2)), or shrinkage and temperature bars (ACI 318 §24.4), and\nACI 318 asks none where the slab's twist alone stretches a face.\nOmitted: the bars of both directions are principal ones."
               }
             ]
           },
@@ -5752,7 +5873,7 @@
       },
       "RequiredReinforcement": {
         "type": "object",
-        "description": "The reinforcement an EN 1992-1-1 check found necessary: per location and\nper link direction the largest any checked combination, and any member of a\nset, asks for. The trace rows are the governing combination's alone.",
+        "description": "The reinforcement an EN 1992-1-1 or ACI 318-19 check found necessary: per\nlocation and per link direction the largest any checked combination, and any\nmember of a set, asks for. The trace rows are the governing combination's\nalone.",
         "properties": {
           "layers": {
             "type": "array",
@@ -5768,7 +5889,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Links for the shear force V_y: A_sw / s, in the model's length unit\n(an area per length)."
+            "description": "Links for the shear force V_y: A_sw / s (A_v / s), in the model's length unit\n(an area per length)."
           },
           "links_z": {
             "type": [
@@ -6805,7 +6926,7 @@
       },
       "SectionReinforcement": {
         "type": "object",
-        "description": "The reinforcement of a concrete section, which the EN 1992-1-1 check reads.\nThe analysis does not: it runs on the gross concrete section. The bars and\nlinks run the full length of every member with the section: the check\nknows no curtailment (§9.2.1.3).",
+        "description": "The reinforcement of a concrete section, which the EN 1992-1-1 and ACI 318-19\nchecks read. The analysis does not: it runs on the gross concrete section.\nThe bars and links run the full length of every member with the section: the\nchecks know no curtailment.",
         "properties": {
           "bars": {
             "type": "array",
@@ -6820,7 +6941,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Characteristic yield strength f_yk of bars and links, in the model's\nstress unit. Omitted: 500 MPa (B500).",
+            "description": "Characteristic yield strength f_yk of bars and links (f_y of ACI 318), in\nthe model's stress unit. Omitted: 500 MPa (B500), and under ACI 318 60,000\npsi (Grade 60).",
             "exclusiveMinimum": 0
           },
           "links": {

@@ -43,8 +43,8 @@ export function plateMaterialProblem(
 }
 
 /**
- * The engine's `Material::is_concrete_like`: whether its EN 1992 check reads
- * this material. Concrete's E/G is steel's, so only the family or a `concrete`
+ * The engine's `Material::is_concrete_like`: whether its concrete checks
+ * read this material. Concrete's E/G is steel's, so only the family or a `concrete`
  * block tells them apart.
  */
 export function isConcrete(m: Pick<Material, "family" | "concrete">) {

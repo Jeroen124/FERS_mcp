@@ -60,6 +60,7 @@ export interface Ec2Summary {
   /** What the loads ask for, whatever bars were given: the larger of every checked combination. */
   required_reinforcement?: Ec2Required;
   assumptions: {
+    section: string;
     psi_2: number;
     uls_factor: number;
     uls: string;
@@ -81,6 +82,13 @@ const r3 = (x: number | undefined): number | null =>
 const mmOf = (metresPerLength: number) => (v: number) =>
   String(Number((v * metresPerLength * 1000).toPrecision(4)));
 
+/** "300x500" or "12x20 in", said as width and depth: a wide beam is not a deep one. */
+export function widthByDepth(section: string): string {
+  const [size, unit] = section.split(" ");
+  const [b, h] = (size ?? "").split("x");
+  return `${b} wide x ${h} deep, ${unit ?? "mm"}`;
+}
+
 const FACE: Record<string, keyof Ec2Required> = {
   YNegative: "bottom_mm2",
   YPositive: "top_mm2",
@@ -90,7 +98,7 @@ const FACE: Record<string, keyof Ec2Required> = {
 };
 
 /** The larger per face over the results given, from SI (m², m²/m) to mm², mm²/m. */
-function requiredOf(
+export function requiredOf(
   all: (RequiredReinforcement | null | undefined)[],
 ): Ec2Required | undefined {
   const out: Ec2Required = {};
@@ -136,6 +144,7 @@ export function summarizeEc2Result(
     ...(Object.keys(values).length ? { values } : {}),
     ...(required ? { required_reinforcement: required } : {}),
     assumptions: {
+      section: widthByDepth(ctx.section),
       psi_2: ctx.psi_2,
       uls_factor: ctx.uls_factor,
       ...ulsLines(ctx.loads),
@@ -195,11 +204,50 @@ export interface ConcreteNote {
   entities: EntityRef[];
 }
 
+/** A number, or a list of them as in "nodes 5, 6 and 7". */
+const NUMBERS = /…|\d+(?:\.\d+)?(?:(?:, | and )\d+(?:\.\d+)?)*/g;
+
+/**
+ * Sentences of different results that differ in their numbers alone, as one with
+ * "…" for those: a slab has one such per column. Two of one result are two facts.
+ */
+function mergeByNumbers(found: Map<string, EntityRef[]>): ConcreteNote[] {
+  const merged = new Map<string, { note: string; at: Set<EntityRef> }[]>();
+  const all: { note: string; at: Set<EntityRef> }[] = [];
+  for (const [note, entities] of found) {
+    const key = note.replace(NUMBERS, "#");
+    const alike = merged.get(key) ?? [];
+    const same = alike.find(({ at }) => !entities.some((e) => at.has(e)));
+    if (same) {
+      const others = note.match(NUMBERS) ?? [];
+      let i = 0;
+      same.note = same.note.replace(NUMBERS, (n) =>
+        n === others[i++] ? n : "…",
+      );
+      entities.forEach((e) => same.at.add(e));
+    } else {
+      const one = { note, at: new Set(entities) };
+      all.push(one);
+      merged.set(key, [...alike, one]);
+    }
+  }
+  return all.map(({ note, at }) => ({ note, entities: [...at] }));
+}
+
 /** How the engine begins the note on a buckling length it takes on trust. */
 const LENGTH_ON_TRUST = "No buckling length is given about ";
 
 /** And the one on a steel section it could not classify. */
 const CLASS_ASSUMED = /^Class \d assumed, not checked: /;
+
+/**
+ * A slab's sentence without the nodes of its support: each element along a wall
+ * names its own, which made a line of every one of them. Its row keeps them.
+ */
+const withoutNodes = (text: string) =>
+  text
+    .replace(/ to the one at nodes \d+ and \d+/, " to the next")
+    .replace(/ at nodes \d+ and \d+/g, "");
 
 /**
  * What results with a verdict leave open or take on trust, each sentence once
@@ -230,24 +278,25 @@ export function concreteNotes(checks: unknown): ConcreteNote[] {
               (text) =>
                 text.startsWith(LENGTH_ON_TRUST) || CLASS_ASSUMED.test(text),
             );
-      for (const note of said) {
+      for (const note of said.map(withoutNodes)) {
         const at = found.get(note);
         if (at) at.push(e.entity);
         else found.set(note, [e.entity]);
       }
     }
   }
-  return [...found].map(([note, entities]) => ({ note, entities }));
+  return mergeByNumbers(found);
 }
 
 export interface ConcreteDigest {
   /**
    * The most steel any one result of the check asks for. mm² at a face of a
    * member's section (y_negative is the −y face) or over the whole section;
-   * mm²/m for links and for a slab's layers (face, then bar direction).
+   * mm²/m for links and for a slab's layers (face, then bar direction). in² and
+   * in²/ft for a model in feet or inches.
    */
   required_reinforcement?: Record<string, number>;
-  /** EN 1992-1-1 §6.4 at each column or point support under a slab, worst first. */
+  /** EN 1992-1-1 §6.4 or ACI 318-19 §22.6 at each column or point support under a slab, worst first. */
   punching?: {
     node_id: number;
     status: string | null;
@@ -264,11 +313,11 @@ const NOTES_MAX = 12;
 const NOTE_MAX_MEMBERS = 20;
 
 const SECTION_KEY: Record<string, string> = {
-  YNegative: "y_negative_mm2",
-  YPositive: "y_positive_mm2",
-  ZNegative: "z_negative_mm2",
-  ZPositive: "z_positive_mm2",
-  Total: "total_mm2",
+  YNegative: "y_negative",
+  YPositive: "y_positive",
+  ZNegative: "z_negative",
+  ZPositive: "z_positive",
+  Total: "total",
 };
 
 const METRES: Record<string, number> = {
@@ -298,12 +347,18 @@ export function concreteDigest(
     required_reinforcement?: RequiredReinforcement | null;
   }[];
   if (!Array.isArray(entities)) return {};
-  const area = (metresPerLength * 1000) ** 2;
-  const perLength = area / metresPerLength;
+  const us = lengthUnit === "ft" || lengthUnit === "in";
+  const [areaName, linksName] = us
+    ? ["in2", "in2_per_ft"]
+    : ["mm2", "mm2_per_m"];
+  const area = (metresPerLength / (us ? 0.0254 : 0.001)) ** 2;
+  const perLength = (area / metresPerLength) * (us ? 0.3048 : 1);
   const steel: Record<string, number> = {};
   const keep = (key: string, v: unknown, factor: number) => {
     if (typeof v !== "number" || !Number.isFinite(v)) return;
-    const shown = Math.round(v * factor);
+    const shown = us
+      ? Math.round(v * factor * 1000) / 1000
+      : Math.round(v * factor);
     if (shown > (steel[key] ?? -1)) steel[key] = shown;
   };
   const nodes: NonNullable<ConcreteDigest["punching"]> = [];
@@ -311,12 +366,12 @@ export function concreteDigest(
     const r = e.required_reinforcement;
     for (const s of r?.longitudinal ?? []) {
       const key = SECTION_KEY[s.location];
-      if (key) keep(key, s.area, area);
+      if (key) keep(`${key}_${areaName}`, s.area, area);
     }
-    keep("links_y_mm2_per_m", r?.links_y, perLength);
-    keep("links_z_mm2_per_m", r?.links_z, perLength);
+    keep(`links_y_${linksName}`, r?.links_y, perLength);
+    keep(`links_z_${linksName}`, r?.links_z, perLength);
     for (const [key, v] of Object.entries(requiredLayers(r)))
-      keep(`${key}_mm2_per_m`, v, perLength);
+      keep(`${key}_${linksName}`, v, perLength);
     const nodeId = e.entity?.node_id;
     if (typeof nodeId !== "number") continue;
     const decided = e.status !== "NotChecked";
@@ -356,12 +411,13 @@ export function concreteDigest(
  * "−y 861 mm², links 263 mm²/m": a result's required steel for a table cell.
  * A plate reads "−z 646 / 585 · +z 323 / — mm²/m": per face the layer along
  * x, then the one along y. `metresPerLength` is the model's length unit; `us`
- * writes in² and in²/ft.
+ * writes in² and in²/ft. `links`: the word for them, "stirrups" to ACI 318.
  */
 export function requiredSteelText(
   r: RequiredReinforcement | null | undefined,
   metresPerLength: number,
   us = false,
+  links = "links",
 ): string {
   if (!r) return "";
   const toArea = us
@@ -373,7 +429,7 @@ export function requiredSteelText(
     : (metresPerLength * 1000) ** 2 / metresPerLength;
   const area = (v: number) =>
     us ? (v * toArea).toFixed(2) : String(Math.round(v * toArea));
-  const links = (v: number) =>
+  const perLength = (v: number) =>
     us ? (v * toLinks).toFixed(3) : String(Math.round(v * toLinks));
   const [a, l] = us ? ["in²", "in²/ft"] : ["mm²", "mm²/m"];
   const name: Record<string, string> = {
@@ -387,12 +443,12 @@ export function requiredSteelText(
     (s) => `${name[s.location] ?? s.location} ${area(s.area)} ${a}`,
   );
   if (typeof r.links_y === "number")
-    parts.push(`links y ${links(r.links_y)} ${l}`);
+    parts.push(`${links} y ${perLength(r.links_y)} ${l}`);
   if (typeof r.links_z === "number")
-    parts.push(`links z ${links(r.links_z)} ${l}`);
+    parts.push(`${links} z ${perLength(r.links_z)} ${l}`);
   const layers = requiredLayers(r);
   const layer = (key: PlateLayerKey) =>
-    layers[key] == null ? "—" : links(layers[key]);
+    layers[key] == null ? "—" : perLength(layers[key]);
   const faces = (
     [
       ["−z", "z_negative_x", "z_negative_y"],

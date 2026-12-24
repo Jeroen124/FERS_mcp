@@ -50,6 +50,7 @@ import {
 import {
   analysisOptions,
   defaultCombinations,
+  fcPsiOf,
   isMaterialPreset,
   material,
   memberRecord,
@@ -62,6 +63,7 @@ import {
   CHECK_CONCRETE_COVER_MM,
   parseBars,
   parseLinks,
+  psiConcreteChoice,
   materialRows,
   resolveMaterialArg,
   startOf,
@@ -210,7 +212,7 @@ function reinforcementBlock(
         }
       : {
           ok: false as const,
-          error: `reinforcement.${key} is a number of bars and a diameter in mm, e.g. "4ø20"; got ${JSON.stringify(v)}.`,
+          error: `reinforcement.${key} is a number of bars and a diameter in mm, e.g. "4ø20", or US bars "4 #8"; got ${JSON.stringify(v)}.`,
         };
   };
   const bottom = face("bottom");
@@ -225,7 +227,7 @@ function reinforcementBlock(
     if (!read) {
       return {
         ok: false,
-        error: `reinforcement.links is a diameter and a spacing in mm, e.g. "ø8-200"; got ${JSON.stringify(src.links)}.`,
+        error: `reinforcement.links is a diameter and a spacing in mm, e.g. "ø8-200", or a US bar and inches "#3@8"; got ${JSON.stringify(src.links)}.`,
       };
     }
     const legs = num(src.link_legs) ?? 2;
@@ -504,7 +506,7 @@ function buildSection(
     if (shape !== "rect" || !sides) {
       return {
         ok: false,
-        error: `section "${label}": reinforcement goes on shape "rect" (h_mm, b_mm): the EN 1992-1-1 check covers solid rectangles.`,
+        error: `section "${label}": reinforcement goes on shape "rect" (h_mm, b_mm): the EN 1992-1-1 and ACI 318-19 checks cover solid rectangles.`,
       };
     }
     const bars = reinforcementBlock(spec.reinforcement, sides.dy, sides.dz);
@@ -854,6 +856,10 @@ function resolveMaterial(
     (m) => typeof m.name === "string" && norm(m.name) === norm(want),
   );
   if (byName) return { ok: true, id: byName.id as number };
+
+  const psi = fcPsiOf(want);
+  if (psi != null)
+    return { ok: true, ...materialIdOf(materials, psiConcreteChoice(psi)) };
 
   // "C24", "S355": the shorthand the builders read.
   const alias = resolveMaterialValue(want, Object.keys(MATERIAL_PRESETS));
