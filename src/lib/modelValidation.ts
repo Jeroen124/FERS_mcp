@@ -34,6 +34,7 @@ import {
   roundBar,
   sectionSize,
 } from "~/lib/section/sectionSize";
+import { loadCasesNotCombined } from "~/lib/resultVerdict";
 import type { Material } from "~/types";
 
 export type Severity = "error" | "warning";
@@ -657,6 +658,17 @@ function validateSelfWeight(doc: Doc, problems: ValidationProblem[]) {
   );
 }
 
+/** A warning, not an error: a case may be there to be read by itself. */
+function warnLoadCasesNotCombined(doc: Doc, problems: ValidationProblem[]) {
+  for (const { index, id, name } of loadCasesNotCombined(doc)) {
+    problems.push({
+      path: `analysis.load_cases[${index}]`,
+      message: `load case ${String(id)} ("${name}") has loads, but no load combination includes it, so every combination and every check leaves them out. Add it to the combinations, or list it with factor 0 to leave it out on purpose.`,
+      severity: "warning",
+    });
+  }
+}
+
 function warnSteelModulus(doc: Doc, problems: ValidationProblem[]) {
   const materials = doc?.model?.materials;
   if (!Array.isArray(materials)) return;
@@ -826,6 +838,7 @@ export function validateModelDeep(jsonData: string): ValidationReport {
   validateReferences(doc as Doc, problems);
   validateScissorHinges(doc as Doc, problems);
   validateSelfWeight(doc as Doc, problems);
+  warnLoadCasesNotCombined(doc as Doc, problems);
   warnUnknownAnalysisKeys(doc as Doc, problems);
   validatePlateMaterials(doc as Doc, problems);
   warnSteelModulus(doc as Doc, problems);

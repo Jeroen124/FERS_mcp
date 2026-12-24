@@ -1,6 +1,6 @@
 {
   "name": "fers-mcp",
-  "version": "2.165.0",
+  "version": "2.165.1",
   "private": true,
   "description": "MCP server for structural analysis, for AI agents and MCP clients: beams, frames, trusses and plates, with Eurocode, AISC 360 and ACI 318 checks. Solves on your own machine.",
   "license": "SEE LICENSE IN LICENSE",

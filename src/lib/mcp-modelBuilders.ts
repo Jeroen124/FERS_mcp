@@ -946,6 +946,33 @@ export const AUTO_ULS_FACTOR = 1.5;
  */
 export const XY_PLANE_COLUMN_ROTATION_DEG = 90;
 
+const AUTO_SLS_NAME = "SLS characteristic (auto)";
+const AUTO_ULS_NAME = `ULS (auto, ${AUTO_ULS_FACTOR} × every load case)`;
+
+/**
+ * The factor a new load case takes in a combination `defaultCombinations` made,
+ * or null: another combination, or one whose factors were changed since.
+ */
+export function autoCombinationFactor(
+  combination: {
+    name?: unknown;
+    load_case_factors?: { load_case_id?: unknown; factor?: unknown }[];
+  },
+  loadCaseIds: number[],
+): number | null {
+  const factor =
+    combination.name === AUTO_SLS_NAME
+      ? 1
+      : combination.name === AUTO_ULS_NAME
+        ? AUTO_ULS_FACTOR
+        : null;
+  const given = combination.load_case_factors ?? [];
+  const untouched = loadCaseIds.every((id) =>
+    given.some((f) => f.load_case_id === id && f.factor === factor),
+  );
+  return untouched ? factor : null;
+}
+
 /**
  * The combinations a builder adds when the caller names none, each carrying the
  * limit_state the solver selects on (a null one makes every scoped unity check
@@ -959,7 +986,7 @@ export function defaultCombinations(loadCaseIds: number[] = [1]) {
   return [
     {
       id: 1,
-      name: "SLS characteristic (auto)",
+      name: AUTO_SLS_NAME,
       load_case_factors: factors(1.0),
       situation: "Characteristic",
       check: "ALL",
@@ -967,7 +994,7 @@ export function defaultCombinations(loadCaseIds: number[] = [1]) {
     },
     {
       id: 2,
-      name: `ULS (auto, ${AUTO_ULS_FACTOR} × every load case)`,
+      name: AUTO_ULS_NAME,
       load_case_factors: factors(AUTO_ULS_FACTOR),
       situation: "Persistent",
       check: "ALL",

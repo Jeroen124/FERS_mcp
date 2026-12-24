@@ -90,6 +90,7 @@ import {
 import {
   setAnalysis,
   addLoadCase,
+  freeEndsSideways,
   addLoad,
   addLoadCombination,
   generateLoadCombinationsEc0,
@@ -245,7 +246,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.165.0";
+export const SERVER_VERSION = "2.165.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -4194,6 +4195,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     type CheckRow = Record<string, unknown> & {
       entity?: { member_id?: number };
       utilization?: number;
+      message?: string | null;
       trace?: Array<Record<string, unknown>>;
     };
     const checkRows = (view: Record<string, unknown>): CheckRow[] =>
@@ -4252,6 +4254,17 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         })
         .sort((a, b) => b.utilization - a.utilization);
       const shown = 30;
+      // What the check assumed, once per text: 17 members mostly share theirs.
+      const membersOfNote = new Map<string, number[]>();
+      for (const { message, entity } of checkRows(view)) {
+        if (!message || entity?.member_id == null) continue;
+        const members = membersOfNote.get(message) ?? [];
+        membersOfNote.set(message, [...members, entity.member_id]);
+      }
+      const notes = [...membersOfNote].map(([note, members]) => ({
+        members,
+        note,
+      }));
       return {
         model_ref: ref,
         verdict: view.verdict,
@@ -4260,6 +4273,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         ...(rows.length > shown
           ? { members_left_out: rows.length - shown }
           : {}),
+        ...(notes.length ? { notes: notes.slice(0, 5) } : {}),
         ...(view.assumptions ? { assumptions: view.assumptions } : {}),
         ...(warnings.length ? { warnings } : {}),
         next: "get_check_steps with this model_ref and a member number shows that member's hand calculation. For a what-if, call check_frame again with the changed inputs.",
@@ -4396,6 +4410,20 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           return mkError(`The structure could not be built: ${built.text}`);
         }
         const ref = built.json.model_ref;
+        let heldNote: string | null = null;
+        if (planar) {
+          const supported = Object.keys(
+            args.supports as Record<string, unknown>,
+          ).map(Number);
+          const freed = (await runMutation({ model_ref: ref }, (json) =>
+            freeEndsSideways(json, supported),
+          )) as { isError?: boolean; content: Array<{ text: string }> };
+          if (freed.isError) return freed;
+          const { free_ends } = JSON.parse(freed.content[0]!.text) as {
+            free_ends: number[];
+          };
+          heldNote = `The structure is flat, so every node${free_ends.length ? ` except the free end${free_ends.length > 1 ? "s" : ""} (node ${free_ends.join(", ")})` : ""} is taken as held sideways (z) and against twisting. If the real one has no bracing there, the check passes too much: model that part in 3D.`;
+        }
         const actions: Record<string, string> = {};
         for (const c of (built.json.load_cases ?? []) as Array<{
           id: number;
@@ -4474,6 +4502,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           springs?: Record<string, string>;
         }>;
         const warnings = [
+          ...(heldNote ? [heldNote] : []),
           ...((built.json.warnings as unknown[] | undefined) ?? []),
           ...supports.flatMap((row) =>
             Object.entries(row.springs ?? {}).map(
@@ -4535,6 +4564,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           utilization: round3(row.utilization),
           status: row.status,
           combination: comboOf.get(combo) ?? combo,
+          ...(row.message ? { note: row.message } : {}),
           steps: (row.trace ?? []).map((t) => ({
             rule: t.label,
             formula: t.formula,

@@ -30,6 +30,7 @@ export type VerdictCode =
   | "solve_failed"
   | "input_not_used"
   | "load_case_alone"
+  | "load_case_not_combined"
   | "check_fails"
   | "no_limit_state"
   | "check_undecided";
@@ -63,6 +64,8 @@ export interface VerdictContext {
    * order, so a name can point at the other case.
    */
   combinedLoadCaseIds?: string[];
+  /** Names of the loaded cases that no combination lists. */
+  loadCasesNotCombined?: string[];
   /** Analysis settings that never reached the engine (shareSolveJson.ts). */
   inputNotUsed?: string[];
 }
@@ -135,6 +138,33 @@ const messageOf = (m: unknown): { code: string; message: string } =>
         message: String(rec(m).message ?? ""),
       };
 
+/**
+ * The load cases that carry a load and stand in none of the model's
+ * combinations, so in none of its checks. A factor of 0 is a choice. Empty for
+ * a model without combinations.
+ */
+export function loadCasesNotCombined(
+  doc: unknown,
+): { index: number; id: unknown; name: string }[] {
+  const analysis = rec(rec(doc).analysis);
+  const combinations = list(analysis.load_combinations).map(rec);
+  if (combinations.length === 0) return [];
+  const listed = new Set(
+    combinations.flatMap((c) =>
+      list(c.load_case_factors).map((f) => String(rec(f).load_case_id)),
+    ),
+  );
+  return list(analysis.load_cases).flatMap((raw, index) => {
+    const c = rec(raw);
+    const loaded = Object.values(c).some(
+      (v) => Array.isArray(v) && v.length > 0,
+    );
+    return loaded && !listed.has(String(c.id))
+      ? [{ index, id: c.id, name: String(c.name ?? c.id ?? "?") }]
+      : [];
+  });
+}
+
 /** What `resultVerdict` needs from the model that was solved: the parsed document, or its JSON. */
 export function verdictContextOf(model: unknown): VerdictContext {
   let doc = model;
@@ -169,6 +199,7 @@ export function verdictContextOf(model: unknown): VerdictContext {
   ];
   return {
     combinedLoadCaseIds,
+    loadCasesNotCombined: loadCasesNotCombined(doc).map((c) => c.name),
     combinationsWithoutLimitState: combinations
       .filter((c) => c.limit_state == null)
       .map((c) => String(c.name ?? c.id ?? "?")),
@@ -454,6 +485,14 @@ export function resultVerdict(
   const checkReasons = unity
     .map((c) => checkReason(c, context))
     .filter((x): x is VerdictReason => x !== null);
+  const left = context.loadCasesNotCombined ?? [];
+  if (usable && left.length) {
+    checkReasons.push({
+      code: "load_case_not_combined",
+      message: `No load combination includes ${left.length === 1 ? "this load case" : "these load cases"}, so every combination and every check leaves out ${left.length === 1 ? "its" : "their"} loads. Add ${left.length === 1 ? "it" : "them"} to the combinations and solve again, or list ${left.length === 1 ? "it" : "them"} with factor 0 to leave ${left.length === 1 ? "it" : "them"} out on purpose.`,
+      in: capped(left.map((name) => `load case ${name}`)),
+    });
+  }
   // The order of the `fers` command: do not use, then fails, then undecided.
   const checks: ResultVerdict["checks"] =
     unity.length === 0

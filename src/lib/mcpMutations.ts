@@ -29,6 +29,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { miss, missedOption, type Miss } from "~/lib/mcp-core/miss";
+import { autoCombinationFactor } from "~/lib/mcp-modelBuilders";
 import { schemaProperties } from "~/lib/unityCheckAuthoring";
 import {
   actionTypeInName,
@@ -511,8 +512,55 @@ export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
     );
   }
   const id = nextId(cases);
+  const earlier = cases.map((c) => Number(c?.id));
   cases.push({ id, name, ...structuredClone(EMPTY_LOAD_ARRAYS) });
-  return { ok: true, model: parsed.model, info: { load_case_id: id } };
+  // The builders' own combinations promise every load case.
+  const addedTo: string[] = [];
+  for (const c of listOf(analysis, "load_combinations")) {
+    const factor = autoCombinationFactor(c, earlier);
+    if (factor === null) continue;
+    listOf(c, "load_case_factors").push({ load_case_id: id, factor });
+    addedTo.push(String(c.name));
+  }
+  return {
+    ok: true,
+    model: parsed.model,
+    info: {
+      load_case_id: id,
+      ...(addedTo.length ? { added_to_combinations: addedTo } : {}),
+    },
+  };
+}
+
+/**
+ * Lets the free ends of a plane "XY" model go sideways. build_model holds every
+ * node in Z, RX and RY, and a cantilever tip held so passes more than it may in
+ * lateral-torsional buckling (0.643 for 0.773, 2026-12-23).
+ */
+export function freeEndsSideways(
+  modelJson: unknown,
+  supportedNodes: number[],
+): MutationResult {
+  const parsed = parseModel(modelJson);
+  if (!parsed.ok) return parsed;
+  const structure = (parsed.model.model ?? {}) as Doc;
+  const ends = new Map<number, number>();
+  for (const m of listOf(structure, "members")) {
+    for (const node of [Number(m.start_node_id), Number(m.end_node_id)])
+      ends.set(node, (ends.get(node) ?? 0) + 1);
+  }
+  const free = [...ends]
+    .filter(([node, count]) => count === 1 && !supportedNodes.includes(node))
+    .map(([node]) => node)
+    .sort((a, b) => a - b);
+  if (free.length) {
+    for (const n of listOf(structure, "nodes"))
+      if (free.includes(Number(n.id))) n.nodal_support = null;
+    // "2D" would hold every node again; the others keep their supports.
+    const options = analysisOf(parsed.model).options as Doc;
+    options.dimensionality = "3D";
+  }
+  return { ok: true, model: parsed.model, info: { free_ends: free } };
 }
 
 export type LoadKind =
