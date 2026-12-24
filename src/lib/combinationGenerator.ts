@@ -12,12 +12,14 @@
  * ULS uses expression 6.10 (not the 6.10a/6.10b alternative); SLS uses the
  * characteristic combination (6.14b). Every variable load case takes a turn
  * as the leading action Q_k,1 (γ_Q · 1.0); the remaining variable cases enter
- * as accompanying actions (γ_Q · ψ0).
+ * as accompanying actions (γ_Q · ψ0). Of the wind cases a combination holds one:
+ * "Wind +X" and "Wind -X" together would cancel.
  */
 import type { LoadCombination, LoadCaseFactor, LoadDuration } from "~/types";
 
 export type ActionType = "G" | "Q" | "S" | "W";
 type VariableActionType = Exclude<ActionType, "G">;
+type VariableCase = GeneratorLoadCase & { actionType: VariableActionType };
 
 export interface GeneratorLoadCase {
   id: number;
@@ -123,9 +125,9 @@ export function generateEc0Combinations(
 
   const permanent = loadCases.filter((c) => c.actionType === "G");
   const variable = loadCases.filter(
-    (c): c is GeneratorLoadCase & { actionType: VariableActionType } =>
-      c.actionType !== "G",
+    (c): c is VariableCase => c.actionType !== "G",
   );
+  const windCases = variable.filter((c) => c.actionType === "W");
 
   const out: LoadCombination[] = [];
   const usedNames = new Set<string>();
@@ -156,6 +158,18 @@ export function generateEc0Combinations(
 
   const label = (c: GeneratorLoadCase) => c.name || `LC ${c.id}`;
 
+  /** The variable cases that act together with `lead`, once per wind case. */
+  const setsLedBy = (
+    lead: VariableCase,
+  ): { title: string; acting: VariableCase[] }[] => {
+    const title = `leading ${label(lead)}`;
+    if (windCases.length < 2) return [{ title, acting: variable }];
+    return (lead.actionType === "W" ? [lead] : windCases).map((wind) => ({
+      title: wind === lead ? title : `${title}, with ${label(wind)}`,
+      acting: variable.filter((c) => c.actionType !== "W" || c === wind),
+    }));
+  };
+
   if (includeUls) {
     if (permanent.length > 0) {
       // 6.10 with no variable actions — governs when variables are favorable
@@ -168,22 +182,21 @@ export function generateEc0Combinations(
       );
     }
     for (const lead of variable) {
-      const variableFactors: LoadCaseFactor[] = variable.map((c) => ({
-        load_case_id: c.id,
-        factor:
-          c.id === lead.id ? GAMMA_Q : round(GAMMA_Q * PSI0[c.actionType]),
-      }));
-      push(`ULS 6.10 — leading ${label(lead)}`, "ULS", "Persistent", [
-        ...gFactors(GAMMA_G_UNFAVORABLE),
-        ...variableFactors,
-      ]);
-      if (includeFavorable && permanent.length > 0) {
-        push(
-          `ULS 6.10 — leading ${label(lead)}, G favorable`,
-          "ULS",
-          "Persistent",
-          [...gFactors(GAMMA_G_FAVORABLE), ...variableFactors],
-        );
+      for (const { title, acting } of setsLedBy(lead)) {
+        const variableFactors: LoadCaseFactor[] = acting.map((c) => ({
+          load_case_id: c.id,
+          factor: c === lead ? GAMMA_Q : round(GAMMA_Q * PSI0[c.actionType]),
+        }));
+        push(`ULS 6.10 — ${title}`, "ULS", "Persistent", [
+          ...gFactors(GAMMA_G_UNFAVORABLE),
+          ...variableFactors,
+        ]);
+        if (includeFavorable && permanent.length > 0) {
+          push(`ULS 6.10 — ${title}, G favorable`, "ULS", "Persistent", [
+            ...gFactors(GAMMA_G_FAVORABLE),
+            ...variableFactors,
+          ]);
+        }
       }
     }
   }
@@ -198,19 +211,15 @@ export function generateEc0Combinations(
       );
     }
     for (const lead of variable) {
-      const factors: LoadCaseFactor[] = [
-        ...gFactors(1.0),
-        ...variable.map((c) => ({
-          load_case_id: c.id,
-          factor: c.id === lead.id ? 1.0 : PSI0[c.actionType],
-        })),
-      ];
-      push(
-        `SLS characteristic — leading ${label(lead)}`,
-        "SLS",
-        "Characteristic",
-        factors,
-      );
+      for (const { title, acting } of setsLedBy(lead)) {
+        push(`SLS characteristic — ${title}`, "SLS", "Characteristic", [
+          ...gFactors(1.0),
+          ...acting.map((c) => ({
+            load_case_id: c.id,
+            factor: c === lead ? 1.0 : PSI0[c.actionType],
+          })),
+        ]);
+      }
     }
   }
 

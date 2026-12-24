@@ -246,7 +246,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.165.1";
+export const SERVER_VERSION = "2.165.2";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -2747,7 +2747,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
   defineTool(
     "generate_load_combinations_ec0",
-    "The whole combination set from the load cases; each case's action from `actions`, as saved, or by its name. EN 1990 (default): G, Q, S or W; ULS 6.10 with each variable action leading (psi_0 on the rest), SLS characteristic. code 'ASCE 7-22': D, L, Lr, S, R, W or E; §2.3 LRFD, §2.4 ASD (design_basis AllowableStress: an AISC check in ASD only); snow 1.0S leading. All carry a limit_state. Free.",
+    "The whole combination set from the load cases; each case's action from `actions`, as saved, or by its name. EN 1990 (default): G, Q, S or W; ULS 6.10 with each variable action leading (psi_0 on the rest, one wind case at a time), SLS characteristic. code 'ASCE 7-22': D, L, Lr, S, R, W or E; §2.3 LRFD, §2.4 ASD (design_basis AllowableStress: an AISC check in ASD only); snow 1.0S leading. All carry a limit_state. Free.",
     {
       model: jsonString().optional().describe("Stringified FERS model JSON"),
       model_ref: modelRefField(),
@@ -2903,7 +2903,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       load_combinations: jsonString()
         .optional()
         .describe(
-          'JSON array referencing load cases by NAME: [{"name":"ULS","factors":{"G":1.35,"W":1.5},"limit_state":"ULS"}]. Omit for two automatic ones over every case: 1 "SLS characteristic (auto)" at 1.0 and 2 "ULS (auto)" at 1.5.',
+          'JSON array referencing load cases by NAME: [{"name":"ULS","factors":{"G":1.35,"W":1.5},"limit_state":"ULS"}]. Omit for two automatic ones over every case (per wind case): 1 "SLS characteristic (auto)" at 1.0 and 2 "ULS (auto)" at 1.5.',
         ),
       self_weight: looseBoolean().describe(
         "Add self-weight as its own load case and factor it into the combinations.",

@@ -43,8 +43,10 @@ import {
   coerceNumber,
   listOf,
   nextId,
+  oneWindNote,
   parseJsonArg,
   parseModel,
+  windCasesOf,
   type MutationResult,
 } from "~/lib/mcpMutations";
 import {
@@ -859,7 +861,10 @@ function resolveMaterial(
 
   const psi = fcPsiOf(want);
   if (psi != null)
-    return { ok: true, ...materialIdOf(materials, psiConcreteChoice(psi)) };
+    return {
+      ok: true,
+      ...materialIdOf(materials, psiConcreteChoice(psi), doc),
+    };
 
   // "C24", "S355": the shorthand the builders read.
   const alias = resolveMaterialValue(want, Object.keys(MATERIAL_PRESETS));
@@ -2409,7 +2414,14 @@ export function buildModel(args: BuildModelArgs): MutationResult {
       });
     }
   } else {
-    load_combinations.push(...defaultCombinations(load_cases.map((c) => c.id)));
+    const winds = windCasesOf(load_cases);
+    load_combinations.push(
+      ...defaultCombinations(
+        load_cases.map((c) => c.id),
+        winds,
+      ),
+    );
+    if (winds.length > 1) warnings.push(oneWindNote(winds));
   }
 
   // ── analysis options ──

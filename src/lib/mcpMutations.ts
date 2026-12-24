@@ -513,13 +513,27 @@ export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
   }
   const id = nextId(cases);
   const earlier = cases.map((c) => Number(c?.id));
+  const winds = windCasesOf(cases);
+  const isWind = windCasesOf([{ id, name }]).length > 0;
   cases.push({ id, name, ...structuredClone(EMPTY_LOAD_ARRAYS) });
-  // The builders' own combinations promise every load case.
+  // The builders' own combinations promise every load case; of the winds, one.
   const addedTo: string[] = [];
+  let otherWind: string | undefined;
   for (const c of listOf(analysis, "load_combinations")) {
-    const factor = autoCombinationFactor(c, earlier);
+    const factors = listOf(c, "load_case_factors");
+    const lists = (caseId: number) =>
+      factors.some((f) => f.load_case_id === caseId);
+    const factor = autoCombinationFactor(
+      c,
+      earlier.filter((e) => lists(e) || !winds.some((w) => w.id === e)),
+    );
     if (factor === null) continue;
-    listOf(c, "load_case_factors").push({ load_case_id: id, factor });
+    const wind = isWind && winds.find((w) => lists(w.id));
+    if (wind) {
+      otherWind = `${wind.id} "${wind.name}"`;
+      continue;
+    }
+    factors.push({ load_case_id: id, factor });
     addedTo.push(String(c.name));
   }
   return {
@@ -528,6 +542,11 @@ export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
     info: {
       load_case_id: id,
       ...(addedTo.length ? { added_to_combinations: addedTo } : {}),
+      ...(otherWind
+        ? {
+            note: `In no combination yet: the automatic ones hold wind case ${otherWind}, and opposite winds in one combination cancel. Once its loads are in, call generate_load_combinations_ec0 with replace_existing.`,
+          }
+        : {}),
     },
   };
 }
@@ -1064,6 +1083,9 @@ export function generateLoadCombinationsEc0(
     seismic.length &&
       `Load case ${list(seismic)} is an earthquake load: the seismic situation of EN 1990 (6.12) is not made here, and it went in as ${kindOf(seismic[0].id)}.`,
   ].filter(Boolean);
+  const windNote = oneWindNote(
+    generatorCases.filter((c) => c.actionType === "W"),
+  );
   // The timber check's k_mod and creep read these; a value given stays.
   analysis.load_cases = withTimberDefaults(
     cases.map((c) =>
@@ -1092,6 +1114,7 @@ export function generateLoadCombinationsEc0(
         };
       }),
       ...(warnings.length ? { warning: warnings.join(" ") } : {}),
+      ...(windNote ? { note: windNote } : {}),
       combinations: generated.map((c) => ({
         id: c.id,
         name: c.name,
@@ -1103,6 +1126,18 @@ export function generateLoadCombinationsEc0(
 
 const sourceOf = (loadCase: Doc | undefined): string =>
   loadCase?.action ? "saved on the case" : "guessed from the name";
+
+/** The cases that count as wind, by their saved action or else their name. */
+export const windCasesOf = (cases: Doc[]): { id: number; name: string }[] =>
+  cases
+    .filter((c) => en1990KindOf(c) === "W")
+    .map((c) => ({ id: c.id as number, name: String(c.name) }));
+
+/** One wind case at a time is right for +X and -X, not for roof and walls. */
+export const oneWindNote = (winds: { id: number; name: string }[]): string =>
+  winds.length > 1
+    ? `Each combination holds one wind case of ${winds.map((c) => `${c.id} "${c.name}"`).join(", ")}. Wind loads that act at the same time belong in one load case.`
+    : "";
 
 // ─── ASCE 7-22 combination generator ─────────────────────────────────────────
 
@@ -1240,7 +1275,12 @@ export function generateLoadCombinationsAsce7(
         limit_state: c.limit_state,
         design_basis: c.design_basis,
       })),
-      note: "ASCE 7-22 factors; snow is a strength-level load (1.0S leading, 0.3S beside another load). ASD combinations have design_basis AllowableStress: only an Aisc360Steel check with design_method Asd reads them.",
+      note: [
+        "ASCE 7-22 factors; snow is a strength-level load (1.0S leading, 0.3S beside another load). ASD combinations have design_basis AllowableStress: only an Aisc360Steel check with design_method Asd reads them.",
+        oneWindNote(classified.filter((c) => c.action === "Wind")),
+      ]
+        .filter(Boolean)
+        .join(" "),
     },
   };
 }
