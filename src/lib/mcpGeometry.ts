@@ -1918,18 +1918,15 @@ export function buildModel(args: BuildModelArgs): MutationResult {
     }
   }
 
-  // Moment releases can leave a node with NO rotational stiffness at all, which
-  // is a HARD SolveError ("Stiffness matrix is singular or near-singular"), not
-  // a warning: the rotational DOF has stiffness registered and none assembled.
+  // Moment releases can leave a node with NO rotational stiffness at all. The
+  // engine solves that where the structure stands (since 0.2.60), except beyond
+  // first order in 3D, where a beam can spin on hinged column heads. With the
+  // column's end continuous it is the same hinge and solves in every analysis.
   //
   // The test is a RANK test, not a member count. The shared hinge record keeps
   // rotational_release_mx rigid, so a released end still restrains rotation
   // about its OWN member axis (torsion) — which is why three released members
-  // meeting off-plane are fine and two are not. Measured on the 0.2.52 engine:
-  //   released end + a continuous end        → solves
-  //   released end + an axial-only (Truss) end → solves
-  //   two released ends, any angle             → THROWS
-  //   three released ends, non-coplanar        → solves (3 torsion axes span R³)
+  // meeting off-plane are fine and two are not.
   const releasedEnds = new Map<
     number,
     Array<{ member: number; axis: number[] }>
@@ -1984,12 +1981,17 @@ export function buildModel(args: BuildModelArgs): MutationResult {
       .map(([, axis]) => [...axis]);
     if (spansAllRotations([...held, ...released.map((r) => r.axis)])) continue;
     const ids = released.map((r) => r.member);
+    const alone = (incidence.get(node) ?? 0) < 2;
     return fail(
       `member${ids.length > 1 ? "s" : ""} ${ids.join(", ")} release${ids.length > 1 ? "" : "s"} the bending moments at node ${node}, and nothing else there restrains that node's rotation — ${
-        (incidence.get(node) ?? 0) < 2
+        alone
           ? `no other member frames into node ${node}`
           : `EVERY member meeting at node ${node} is released, and their axes are collinear/coplanar so their torsional stiffness cannot make up for it`
-      }, and its support leaves the rotation free. The rotational DOF then has stiffness registered and none assembled, and the solve fails outright with "Stiffness matrix is singular or near-singular" (verified — a hard error, not a warning). Leave ONE member end at node ${node} continuous (a joint only needs the hinge on one side), fix the rotations at node ${node} in \`supports\`, or drop the hinge — a pin-jointed bar should use type "Truss" instead.`,
+      }, and its support leaves the rotation free. ${
+        alone
+          ? `That end turns freely already, so the hinge changes nothing: drop it, or fix the rotations at node ${node} in \`supports\` if they are held there.`
+          : `Then nothing holds the joint itself, and members in one line that are hinged at their far ends too are a mechanism. Leave ONE member end at node ${node} continuous: a joint only needs the hinge on one side, and the forces are the same. In 3D leave the column's end continuous, not the beam's: a beam on hinged column heads can spin, and a second-order or buckling analysis refuses that. Or fix the rotations at node ${node} in \`supports\`.`
+      } A pin-jointed bar should use type "Truss" instead.`,
     );
   }
 

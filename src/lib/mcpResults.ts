@@ -1098,7 +1098,14 @@ export function digestSolveResult(
     ...(modal ? { modal: summarizeModal(modal) } : {}),
     ...(buckling ? { buckling: summarizeBuckling(buckling) } : {}),
     ...(bucklingRuns.length ? { buckling_runs: bucklingRuns } : {}),
-    ...(results.seismic ? { seismic: results.seismic } : {}),
+    ...(results.seismic
+      ? {
+          seismic: summarizeSeismic(
+            results.seismic as Record<string, unknown>,
+            pick,
+          ),
+        }
+      : {}),
     solve_failures: results.solve_failures ?? [],
     ...(Array.isArray(loadCaseFailures) && loadCaseFailures.length
       ? { load_case_failures: loadCaseFailures }
@@ -1196,6 +1203,83 @@ function summarizeBuckling(buckling: Record<string, unknown>) {
     modes,
     ...(Array.isArray(warnings) && warnings.length ? { warnings } : {}),
   };
+}
+
+const SEISMIC_MODES_MAX = 5;
+
+/**
+ * A seismic analysis without its result sets, one per direction and one over
+ * them, each as long as a load case. Passed on whole, they took the answer for
+ * any building past its limit, and all of it was dropped: the base shear, the
+ * share of the mass and the engine's warning that the share is too small.
+ */
+function summarizeSeismic(seismic: Record<string, unknown>, pick: RowPick) {
+  // An envelope holds sizes: +E as its maximum, −E as its minimum.
+  const envelope = (set: Record<string, unknown>) => {
+    const forces = peakComponents(
+      asEntries(set.member_results)
+        .filter(inPick(pick.members))
+        .map(([id, mr]): Entry => {
+          const { fx, ...rest } = (mr.local_maximums ?? {}) as NumMap;
+          return [id, { N: fx, ...rest }];
+        }),
+    );
+    const moved = peakComponents(
+      asEntries(set.displacement_nodes).filter(inPick(pick.nodes)),
+    );
+    const reactions = peakComponents(
+      reactionEntries(set).filter(inPick(pick.nodes)),
+    );
+    return {
+      note: "Of the earthquake alone. Sizes without a sign: each can act either way, and they do not add up.",
+      peak_member_forces: forces.peak,
+      peak_member_forces_at_member: forces.at,
+      peak_node_displacements: moved.peak,
+      peak_node_displacements_at_node: moved.at,
+      peak_reactions: reactions.peak,
+      peak_reactions_at_node: reactions.at,
+    };
+  };
+  const massOf = (mode: Record<string, unknown>) =>
+    finite(mode.effective_mass_ratio) ?? 0;
+  const direction = ({
+    combined: _set,
+    modes,
+    ...rest
+  }: Record<string, unknown>) => {
+    const all = asEntries(modes).map(([, mode]) => mode);
+    const largest = all
+      .filter((mode) => massOf(mode) > 1e-3)
+      .sort((a, b) => massOf(b) - massOf(a))
+      .slice(0, SEISMIC_MODES_MAX)
+      .map(({ mode, period, effective_mass_ratio, base_shear }) => ({
+        mode,
+        period,
+        effective_mass_ratio,
+        base_shear,
+      }));
+    return {
+      ...rest,
+      ...(all.length ? { num_modes: all.length, largest_modes: largest } : {}),
+    };
+  };
+  const { warnings, ...methods } = seismic;
+  return rounded({
+    ...(Array.isArray(warnings) && warnings.length ? { warnings } : {}),
+    ...Object.fromEntries(
+      asEntries(methods).map(([name, method]) => [
+        name,
+        method?.combined
+          ? {
+              per_direction: asEntries(method.per_direction).map(([, d]) =>
+                direction(d),
+              ),
+              combined: envelope(method.combined as Record<string, unknown>),
+            }
+          : method,
+      ]),
+    ),
+  });
 }
 
 // A member's force and displacement records, in the pairs that share columns.

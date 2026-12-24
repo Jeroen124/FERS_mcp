@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.164"
+    "version": "0.2.165"
   },
   "paths": {},
   "components": {
@@ -2468,7 +2468,7 @@
       },
       "LateralForceResults": {
         "type": "object",
-        "description": "Lateral-force (equivalent static) method results (§4.3.3.2).",
+        "description": "Lateral-force (equivalent static) method results (§4.3.3.2). Without a\n`stiffness_reference` they are what the earthquake adds to the structure at\nrest under the pretension of its ties and struts.",
         "required": [
           "per_direction",
           "combined"
@@ -3086,7 +3086,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Initial cable tension (force units) for `Cable` members. Used to derive\nthe unstretched length when `unstretched_length` is not given directly:\n`L₀ = L_chord / (1 + pretension/EA)`.  Ignored for non-cable members."
+            "description": "Initial axial force (force units, tension positive) of a `Cable`,\n`Tension` or `Compression` member; no other type takes one.\n\nA `Tension` or `Compression` member carries it on top of EA/L times its\nextension, in full in every load case and combination, whatever their\nfactors. It does not keep the member engaged: a rod goes slack, its\npretension gone with it, once the two together would push it, and comes\nback when they pull again. Give a prestressed strut a negative value.\nA value of the other sign is a gap: the member takes nothing until the\nstructure has closed it. Frequencies and a response spectrum without a\n`stiffness_reference` take every such member as engaged.\n\nFor a `Cable` it gives the unstretched length where `unstretched_length`\nis not set: `L₀ = L_chord / (1 + pretension/EA)`."
           },
           "reference_member": {
             "type": [
@@ -7025,7 +7025,7 @@
           "num_modes": {
             "type": "integer",
             "format": "int32",
-            "description": "Number of vibration modes to extract for MRSA.",
+            "description": "Number of vibration modes to extract, the lowest first. The lateral-force\nmethod reads them too, for its period. The analysis warns where they take\ntoo little of the mass (EN 1998-1 §4.3.3.3.1(3)): beams that can spin about\ntheir own axis, or many slow parts, fill the list with modes that move next\nto none of it.",
             "minimum": 1
           },
           "spectrum_x": {
@@ -7126,7 +7126,7 @@
           "participating_mass_ratio": {
             "type": "number",
             "format": "double",
-            "description": "Σ effective modal mass / total mass — the EN 1998-1 §4.3.3.3.1(3) ≥0.90\ncheck (1.0 for the lateral-force method)."
+            "description": "Σ effective modal mass / total mass (1.0 for the lateral-force method). The\ntotal holds what stands on the supports, so a frame with columns of one piece\ncan stay below the 0.90 of EN 1998-1 §4.3.3.3.1(3) with every mode it has: the\nwarning `seismic_too_few_modes` tells whether modes are missing."
           },
           "total_seismic_mass": {
             "type": "number",

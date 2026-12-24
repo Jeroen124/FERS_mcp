@@ -245,7 +245,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.164.0";
+export const SERVER_VERSION = "2.165.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -1675,6 +1675,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
               ? summary.errors.slice(0, 10)
               : [],
             governing: governingOverSets(summary),
+            ...(summary.seismic ? { seismic: summary.seismic } : {}),
             combinations: names(sets.loadcombinations),
             load_cases: names(sets.loadcases),
           },

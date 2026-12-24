@@ -867,15 +867,15 @@ export interface SetMemberArgs {
 
 export const SET_MEMBER_TOOL_DOC = `Set structural behaviour on one or more existing members: element type, end releases (hinges), rigid end offsets, cross-section rotation/mirroring and cable parameters. Mutates model.members (and model.member_hinges when a release is authored) and returns the model.
 
-member_type: Normal (full 6-DOF beam), Truss (axial only — carries exactly zero moment), Tension (tie that drops out in compression), Compression (strut that drops out in tension), Rigid (near-rigid link; produces NO entry in results.member_results at all) or Cable (analytic elastic catenary; forces the whole solve onto the nonlinear path and only sags when analysis.options.enable_self_weight is true). Tension/Compression drop-out is governed by analysis.options.axial_slack, in N in every model — a member switches off when its axial force passes 0.5*axial_slack on the wrong side — so this tool lowers it to 1e-3 when it writes one (set keep_axial_slack to skip). With a coarse axial_slack the member never drops out and quietly behaves like a plain Truss. To build a truss use member_type Truss: two double-hinged Normal members meeting at a free node give a singular stiffness matrix.
+member_type: Normal (full 6-DOF beam), Truss (axial only — carries exactly zero moment), Tension (tie that drops out in compression), Compression (strut that drops out in tension), Rigid (near-rigid link; produces NO entry in results.member_results at all) or Cable (analytic elastic catenary; forces the whole solve onto the nonlinear path and only sags when analysis.options.enable_self_weight is true). Tension/Compression drop-out is governed by analysis.options.axial_slack, in N in every model — a member switches off when its axial force passes 0.5*axial_slack on the wrong side — so this tool lowers it to 1e-3 when it writes one (set keep_axial_slack to skip). With a coarse axial_slack the member never drops out and quietly behaves like a plain Truss. To build a truss use member_type Truss: two double-hinged Normal members meeting at a free node are refused.
 
-END RELEASES ARE A TRISTATE and that is the whole point: for each release DOF, null (or simply not naming it) = RIGID, 0.0 = FULLY RELEASED, and a positive number = a spring of that stiffness in the model's own units (force/length for vx/vy/vz, force*length/rad for mx/my/mz, force*length^2/rad for warp). Release DOFs are in the MEMBER LOCAL frame. On an encastre beam, mz 0.0 at both ends gives exactly the simply supported wL^2/8. Each release object fully defines that end's hinge — DOFs you do not name are written as rigid — and passing "rigid" clears the release. A rotational release is rejected when it would leave a node with NO rotational stiffness at all, because the stiffness matrix would be singular: either a dead-end node (no other member frames in and the support does not restrain it) or a node where every member meeting there releases the same DOF. A plain pinned support does NOT hold a warp release: an absent warping_condition is free, unlike an absent RX/RY/RZ. Releasing the same vx, vy, vz or mx at BOTH ends of one member is refused outright: that one is singular at the element level, while my/mz/warp at both ends is an ordinary pin-pin beam.
+END RELEASES ARE A TRISTATE and that is the whole point: for each release DOF, null (or simply not naming it) = RIGID, 0.0 = FULLY RELEASED, and a positive number = a spring of that stiffness in the model's own units (force/length for vx/vy/vz, force*length/rad for mx/my/mz, force*length^2/rad for warp). Release DOFs are in the MEMBER LOCAL frame. On an encastre beam, mz 0.0 at both ends gives exactly the simply supported wL^2/8. Each release object fully defines that end's hinge — DOFs you do not name are written as rigid — and passing "rigid" clears the release. A rotational release is rejected when it would leave a node with NO rotational stiffness at all: a dead-end node (no other member frames in and the support does not restrain it, so it turns freely already) or a node where every member meeting there releases the same DOF (leave one end rigid). A plain pinned support does NOT hold a warp release: an absent warping_condition is free, unlike an absent RX/RY/RZ. Releasing the same vx, vy, vz or mx at BOTH ends of one member is refused outright: that one is singular at the element level, while my/mz/warp at both ends is an ordinary pin-pin beam.
 
 A release object may also carry rotation_axes: "Global" or {"User":{"x":[...],"y":[...]}} takes mx/my/mz, their curves and their moment-rotation diagrams about those axes instead of the member's own — a beam at an angle in plan, pinned about the axis of the girder it hangs from, needs {"mx":0.0,"rotation_axes":"Global"}. A user frame's first axis runs along x and its second along y made square to it. Translations stay member-local, member results stay in member axes, and the axes stay fixed in space on the corotational path. A model whose hinges release in other axes is written with schema_version 3 (engine 0.2.68), so an older engine refuses it instead of solving the release about the member's axes.
 
 MemberHinge's capacity fields (max_tension_*, max_moment_*, max_bimoment_warp) are NOT enforced by the solver, so they make no yielding hinge; this tool does not write them.
 
-Offsets (start_offset/end_offset) are rigid arms between the node and the member work point in the GLOBAL frame, in model length units. rotation_angle_deg rolls the cross-section about the member axis in DEGREES, not radians: on a vertical column FERS builds the local frame from global Z, so sway along global X is resisted by the WEAK axis i_y unless you rotate 90 degrees (13.8x too flexible on a cantilever column, with no warning). pretension is valid ONLY on Cable/Tension/Compression (a hard validation error elsewhere) and pins a tie permanently active; unstretched_length only does anything on a Cable and is silently ignored everywhere else. Sign convention for reading results back: local_start_forces.fx is COMPRESSION-POSITIVE.`;
+Offsets (start_offset/end_offset) are rigid arms between the node and the member work point in the GLOBAL frame, in model length units. rotation_angle_deg rolls the cross-section about the member axis in DEGREES, not radians: on a vertical column FERS builds the local frame from global Z, so sway along global X is resisted by the WEAK axis i_y unless you rotate 90 degrees (13.8x too flexible on a cantilever column, with no warning). pretension is valid ONLY on Cable/Tension/Compression (a hard validation error elsewhere); a tie with one still goes slack; unstretched_length only does anything on a Cable and is silently ignored everywhere else. Sign convention for reading results back: local_start_forces.fx is COMPRESSION-POSITIVE.`;
 
 export function setMember(args: SetMemberArgs): MutationResult {
   const parsed = parseModel(args.model);
@@ -938,8 +938,8 @@ export function setMember(args: SetMemberArgs): MutationResult {
 
   // ── releases that leave a node with no rotational stiffness at all ──
   // Every member end meeting at the node releases the same DOF and nothing else
-  // restrains it ⇒ "Stiffness matrix is singular or near-singular". Verified on
-  // the engine for both the degree-1 (dead end) and the degree-2 collinear case.
+  // restrains it. The engine solves that where the structure stands (since
+  // 0.2.60), but one end left rigid is the same hinge, and says it better.
   const endsByNode = new Map<
     number,
     Array<{ m: Doc; which: "start" | "end" }>
@@ -968,7 +968,7 @@ export function setMember(args: SetMemberArgs): MutationResult {
    *     assemble stiffness. Only an explicit "Free" leaves the DOF loose.
    *   * warping_condition — absent really IS free (verified: byte-identical
    *     results to an explicit Free), so `warp` needs its own lookup. A pinned
-   *     support fixes RX/RY and still lets a warp release go singular.
+   *     support fixes RX/RY and still leaves warping free.
    */
   const restrainsDof = (nodeId: number, dof: string): boolean => {
     const node = nodeById.get(nodeId);
@@ -1084,7 +1084,7 @@ export function setMember(args: SetMemberArgs): MutationResult {
             : "its support does not restrain any rotation";
         if (ends.length === 1) {
           return fail(
-            `Releasing ${dof} at the ${which} of member ${m.id} releases it at node ${nodeId}, which is a DEAD END: no other member frames into it and ${holder}. That leaves the node's DOF with stiffness registered but none assembled, and the solve fails outright with "Stiffness matrix is singular or near-singular". Release the other end instead, add a support that restrains it, or use member_type Truss for a pin-jointed bar.`,
+            `Releasing ${dof} at the ${which} of member ${m.id} releases it at node ${nodeId}, which is a DEAD END: no other member frames into it and ${holder}. That end is free in ${dof} already, so the release changes nothing: leave it out. Release the other end if that is where the hinge is, add a support that restrains the node, or use member_type Truss for a pin-jointed bar.`,
           );
         }
         return fail(
@@ -1092,7 +1092,7 @@ export function setMember(args: SetMemberArgs): MutationResult {
             .map((e) => e.m.id)
             .join(
               ", ",
-            )}) would release ${dof} there, and ${holder}. Nothing assembles stiffness into that node's DOF, so the solve fails with "Stiffness matrix is singular or near-singular" — this is the "two double-hinged members meeting at a free node" case. Leave one of the ends rigid, restrain the node with set_support, or use member_type Truss for a pin-jointed bar.`,
+            )}) would release ${dof} there, and ${holder}. Then nothing holds ${dof === "warp" ? "the warping of the node itself" : "the rotation of the node itself, and members in one line that are hinged at their far ends too are a mechanism"}. Leave one of the ends rigid, which is the same ${dof === "warp" ? "release" : "hinge"} and gives the same forces, restrain the node with set_support, or use member_type Truss for a pin-jointed bar.`,
         );
       }
     }
@@ -1121,7 +1121,7 @@ export function setMember(args: SetMemberArgs): MutationResult {
     end.value.released.includes("warp")
   ) {
     notes.push(
-      "warp is fully released at both ends of the same member, which removes its warping stiffness entirely. That solves as long as another member or a support still holds warping at each of those nodes; if not, the model goes singular.",
+      "warp is fully released at both ends of the same member, which removes its warping stiffness entirely.",
     );
   }
 
@@ -1172,7 +1172,7 @@ export function setMember(args: SetMemberArgs): MutationResult {
     ) {
       if (pretension !== undefined) {
         return fail(
-          `pretension is only valid on Cable, Tension and Compression members; member ${m.id} is "${effective}". The solve is rejected with "member ${m.id} has pretension but is ${effective}". (The OpenAPI text claiming pretension is "ignored for non-cable members" is wrong in both directions.)`,
+          `pretension is only valid on Cable, Tension and Compression members; member ${m.id} is "${effective}". The solve is rejected with "member ${m.id} has pretension but is ${effective}".`,
         );
       }
       // The type changed out from under an existing pretension: leaving it would
@@ -1229,7 +1229,7 @@ export function setMember(args: SetMemberArgs): MutationResult {
       );
     }
     notes.push(
-      "A Tension/Compression member that has dropped out keeps 1e-10 of its axial stiffness, so its reported force is 0.000 rather than absent. A member with a non-zero pretension is pinned permanently active and never drops out.",
+      "A Tension/Compression member that has dropped out keeps 1e-10 of its axial stiffness, so its reported force is 0.000 rather than absent. A pretension is part of that force: the member drops out once the load has used it up.",
     );
   }
   if (targets.some((m) => String(m.member_type) === "Cable")) {
