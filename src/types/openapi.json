@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.173"
+    "version": "0.2.175"
   },
   "paths": {},
   "components": {
@@ -8737,7 +8737,7 @@
               "format": "int32",
               "minimum": 0
             },
-            "description": "Applicable load combinations that failed to solve, or whose results\ncarry the error `singular_model`, `reactions_miss_load` or\n`second_order_instability`, and therefore were not evaluated. Non-empty ⇒\n`status` is `Indeterminate`, or `Red` where the combinations read already\nfail, and the reported utilizations cover only the combinations read.",
+            "description": "Applicable load combinations that failed to solve, or whose results\ncarry the error `singular_model`, `reactions_miss_load`,\n`one_way_contact_not_settled` or `second_order_instability`, or the\nwarning `active_set_frozen`, and therefore were not evaluated. Non-empty ⇒\n`status` is `Indeterminate`, or `Red` where the combinations read already\nfail, and the reported utilizations cover only the combinations read.",
             "default": []
           }
         }
