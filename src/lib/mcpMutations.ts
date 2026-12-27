@@ -1051,6 +1051,7 @@ export function generateLoadCombinationsEc0(
     includeSls: truthy(args.include_sls, true),
     includeFavorable: truthy(args.include_favorable, true),
     startId: replace ? 1 : nextId(existing),
+    takenNames: replace ? [] : existing.map((c) => String(c.name)),
   });
 
   analysis.load_combinations = replace
@@ -1240,6 +1241,7 @@ export function generateLoadCombinationsAsce7(
       sds,
       rho,
       startId: replace ? 1 : nextId(existing),
+      takenNames: replace ? [] : existing.map((c) => String(c.name)),
     },
   );
   analysis.load_combinations = replace

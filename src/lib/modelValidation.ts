@@ -34,6 +34,7 @@ import {
   roundBar,
   sectionSize,
 } from "~/lib/section/sectionSize";
+import { withOwnNames } from "~/lib/resultNames";
 import { loadCasesNotCombined } from "~/lib/resultVerdict";
 import type { Material } from "~/types";
 
@@ -669,6 +670,33 @@ function warnLoadCasesNotCombined(doc: Doc, problems: ValidationProblem[]) {
   }
 }
 
+/** A warning: a solve gives each a name of its own (resultNames.ts). */
+function warnSharedNames(doc: Doc, problems: ValidationProblem[]) {
+  // The names of what the schema refuses may be anything.
+  if (problems.some((p) => p.severity === "error")) return;
+  const named = withOwnNames(doc);
+  for (const [key, what] of [
+    ["load_cases", "load cases"],
+    ["load_combinations", "load combinations"],
+  ]) {
+    const own = (named.analysis?.[key] ?? []) as Doc[];
+    const changed = own.flatMap(({ id, name }, i) => {
+      const was = doc.analysis[key][i].name as string;
+      return name === was ? [] : [{ i, text: `${id} "${was}" as "${name}"` }];
+    });
+    if (!changed.length) continue;
+    const more = changed.length > 3 ? ` and ${changed.length - 3} more` : "";
+    problems.push({
+      path: `analysis.${key}[${changed[0]!.i}].name`,
+      message: `Results are kept by name, so of two ${what} with one name, or none, a check or a result is missed. Give each its own. solve_model and run_unity_checks solve ${changed
+        .slice(0, 3)
+        .map((c) => c.text)
+        .join(", ")}${more}.`,
+      severity: "warning",
+    });
+  }
+}
+
 function warnSteelModulus(doc: Doc, problems: ValidationProblem[]) {
   const materials = doc?.model?.materials;
   if (!Array.isArray(materials)) return;
@@ -838,6 +866,7 @@ export function validateModelDeep(jsonData: string): ValidationReport {
   validateReferences(doc as Doc, problems);
   validateScissorHinges(doc as Doc, problems);
   validateSelfWeight(doc as Doc, problems);
+  warnSharedNames(doc as Doc, problems);
   warnLoadCasesNotCombined(doc as Doc, problems);
   warnUnknownAnalysisKeys(doc as Doc, problems);
   validatePlateMaterials(doc as Doc, problems);

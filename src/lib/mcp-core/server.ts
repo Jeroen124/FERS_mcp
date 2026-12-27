@@ -21,6 +21,7 @@ import {
 import { z } from "zod";
 
 import { validateModelDeep } from "~/lib/modelValidation";
+import { withOwnNames } from "~/lib/resultNames";
 
 import {
   buildBeam,
@@ -246,7 +247,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.166.0";
+export const SERVER_VERSION = "2.166.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -1349,12 +1350,17 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
   /**
    * Validation in front of every solve, on both hosts. Locally the engine would
    * refuse the same model with a terser message, or worse, solve a misread of it;
-   * hosted, the browser would fail later, out of the agent's sight.
+   * hosted, the browser would fail later, out of the agent's sight. `json` is the
+   * model to solve: the same, with a name of its own for every combination.
    */
   const preflight = (
     modelJson: string,
   ):
-    | { ok: true; validation: { valid: true; warnings: unknown[] } }
+    | {
+        ok: true;
+        json: string;
+        validation: { valid: true; warnings: unknown[] };
+      }
     | { ok: false; error: ReturnType<typeof mkError> } => {
     const report = validateModelDeep(modelJson);
     if (!report.valid) {
@@ -1371,7 +1377,13 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         ),
       };
     }
-    return { ok: true, validation: { valid: true, warnings: report.warnings } };
+    const model = JSON.parse(modelJson) as Parameters<typeof withOwnNames>[0];
+    const named = withOwnNames(model);
+    return {
+      ok: true,
+      json: named === model ? modelJson : JSON.stringify(named),
+      validation: { valid: true, warnings: report.warnings },
+    };
   };
 
   /**
@@ -1501,7 +1513,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       const checked = preflight(resolved.json);
       if (!checked.ok) return checked.error;
       const { warnings } = checked.validation;
-      const request = applySolveShape(resolved.json, {
+      const request = applySolveShape(checked.json, {
         detail,
         resultFilter,
         includeReport,
@@ -1510,7 +1522,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         idempotencyKey: args.idempotency_key as string | undefined,
       });
       if (outcome.kind === "unavailable") {
-        return solveInBrowser(resolved.json, "solve_model", {
+        return solveInBrowser(checked.json, "solve_model", {
           validation: checked.validation,
           agentHasModel: resolved.ref === null,
           ...(selected
@@ -1744,7 +1756,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       if (!checked.ok) return checked.error;
       const outcome = await deps.solve(
         // Unity checks need the report rendered to return their trace.
-        applySolveShape(resolved.json, {
+        applySolveShape(checked.json, {
           detail,
           resultFilter,
           includeReport,
@@ -1752,7 +1764,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         { idempotencyKey: args.idempotency_key as string | undefined },
       );
       if (outcome.kind === "unavailable") {
-        return solveInBrowser(resolved.json, "run_unity_checks", {
+        return solveInBrowser(checked.json, "run_unity_checks", {
           validation: checked.validation,
           agentHasModel: resolved.ref === null,
           checks: true,

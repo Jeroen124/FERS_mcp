@@ -16,6 +16,7 @@
  * "Wind +X" and "Wind -X" together would cancel.
  */
 import type { LoadCombination, LoadCaseFactor, LoadDuration } from "~/types";
+import { freeName } from "./resultNames";
 
 export type ActionType = "G" | "Q" | "S" | "W";
 type VariableActionType = Exclude<ActionType, "G">;
@@ -37,6 +38,8 @@ export interface Ec0Options {
   includeFavorable?: boolean;
   /** id of the first generated combination. Default 1. */
   startId?: number;
+  /** Names the model has already: these combinations are added to its own. */
+  takenNames?: string[];
 }
 
 export const GAMMA_G_UNFAVORABLE = 1.35;
@@ -121,6 +124,7 @@ export function generateEc0Combinations(
     includeSls = true,
     includeFavorable = true,
     startId = 1,
+    takenNames = [],
   } = opts;
 
   const permanent = loadCases.filter((c) => c.actionType === "G");
@@ -130,7 +134,7 @@ export function generateEc0Combinations(
   const windCases = variable.filter((c) => c.actionType === "W");
 
   const out: LoadCombination[] = [];
-  const usedNames = new Set<string>();
+  const usedNames = new Set(takenNames);
   let id = startId;
 
   const push = (
@@ -140,8 +144,7 @@ export function generateEc0Combinations(
     factors: LoadCaseFactor[],
   ) => {
     // Guarantee unique combination names even when load-case names collide.
-    let unique = name;
-    for (let n = 2; usedNames.has(unique); n++) unique = `${name} (${n})`;
+    const unique = freeName(name, usedNames);
     usedNames.add(unique);
     out.push({
       id: id++,

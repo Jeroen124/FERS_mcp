@@ -15,6 +15,7 @@ import {
   WIND_WORD,
   type ActionType,
 } from "./combinationGenerator";
+import { freeName } from "./resultNames";
 
 export type AsceAction =
   | "Dead"
@@ -314,6 +315,8 @@ export interface Asce7Options {
   rho?: number;
   /** id of the first generated combination. Default 1. */
   startId?: number;
+  /** Names the model has already: these combinations are added to its own. */
+  takenNames?: string[];
 }
 
 export interface Asce7Case {
@@ -489,6 +492,7 @@ export function generateAsce7Combinations(
   opts: Asce7Options = {},
 ): LoadCombination[] {
   let id = opts.startId ?? 1;
+  const taken = new Set(opts.takenNames);
   return asce7Raw(cases, opts).map((c) => {
     const load_case_factors: LoadCaseFactor[] = c.factors.map(
       ([load_case_id, f]) => ({
@@ -498,7 +502,7 @@ export function generateAsce7Combinations(
     );
     return {
       id: id++,
-      name: c.name,
+      name: freeName(c.name, taken),
       check: "ALL",
       situation:
         c.designBasis === "Strength" ? "ASCE 7-22 §2.3" : "ASCE 7-22 §2.4",

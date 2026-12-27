@@ -73,6 +73,7 @@ import {
   type MaterialPreset,
 } from "~/lib/mcp-modelBuilders";
 import { getLibrarySection } from "~/lib/librarySections";
+import { freeName } from "~/lib/resultNames";
 import {
   materialToModelUnits,
   metresPerModelLength,
@@ -2085,6 +2086,9 @@ export function buildModel(args: BuildModelArgs): MutationResult {
   const loadsArg = parseJsonArg(args.loads, "loads");
   if (!loadsArg.ok) return fail(loadsArg.error);
   const load_cases: Doc[] = [];
+  // As the factors find a case: "wind x" is "Wind X".
+  const isCase = (name: string) =>
+    load_cases.some((c) => norm(String(c.name)) === norm(name));
   const warnings: string[] = [];
   const memberCount = rows.length;
 
@@ -2126,7 +2130,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
         typeof raw.name === "string" && raw.name.trim()
           ? raw.name.trim()
           : `LC${ci + 1}`;
-      if (load_cases.some((c) => c.name === name)) {
+      if (isCase(name)) {
         return fail(
           `loads[${ci}]: duplicate load-case name "${name}". results.loadcases is keyed by NAME, so they must be unique.`,
         );
@@ -2295,11 +2299,12 @@ export function buildModel(args: BuildModelArgs): MutationResult {
     args.self_weight === true ||
     String(args.self_weight ?? "").toLowerCase() === "true";
   let swCaseId: number | null = null;
+  const swName = freeName("SW", { has: isCase });
   if (selfWeight) {
     swCaseId = load_cases.length + 1;
     load_cases.push({
       id: swCaseId,
-      name: "SW",
+      name: swName,
       nodal_loads: [],
       nodal_moments: [],
       distributed_loads: [],
@@ -2349,10 +2354,18 @@ export function buildModel(args: BuildModelArgs): MutationResult {
           `load_combinations[${i}] must be an object with a name and factors.`,
         );
       }
-      const name =
+      const asked =
         typeof raw.name === "string" && raw.name.trim()
           ? raw.name.trim()
           : `Combination ${i + 1}`;
+      const name = freeName(asked, {
+        has: (n) => load_combinations.some((c) => c.name === n),
+      });
+      if (name !== asked) {
+        warnings.push(
+          `load_combinations[${i}] is named "${name}": results are kept by name, and "${asked}" is taken.`,
+        );
+      }
       const factorsRaw = raw.factors;
       if (!factorsRaw || typeof factorsRaw !== "object") {
         return fail(
@@ -2495,7 +2508,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
   }
   if (swAddedTo.length) {
     warnings.push(
-      `The "SW" self-weight case was added at factor 1.0 to combination(s) ${swAddedTo.map((n) => `"${n}"`).join(", ")}; a self-weight case that no combination factors contributes nothing.`,
+      `The "${swName}" self-weight case was added at factor 1.0 to combination(s) ${swAddedTo.map((n) => `"${n}"`).join(", ")}; a self-weight case that no combination factors contributes nothing.`,
     );
   }
 
