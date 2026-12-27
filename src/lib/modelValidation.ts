@@ -23,7 +23,7 @@ import Ajv2020, {
   type ValidateFunction,
 } from "ajv/dist/2020";
 import openapiRaw from "~/types/openapi.json";
-import { schemaProperties } from "~/lib/unityCheckAuthoring";
+import { schemaMisfits } from "~/lib/unityCheckAuthoring";
 import { frameProblem } from "~/lib/releaseAxes";
 import { aliasesForAllowedValues } from "~/lib/engineEnumAliases";
 import { plateMaterialProblem } from "~/lib/materialFamily";
@@ -457,6 +457,9 @@ function validateReferences(doc: Doc, problems: ValidationProblem[]) {
     analysis.seismic?.stiffness_reference,
     "analysis.seismic.stiffness_reference",
   );
+  for (const key of ["stiffness_reference", "static_load"] as const) {
+    checkEigenRef(analysis.time_history?.[key], `analysis.time_history.${key}`);
+  }
 
   (analysis.imperfection_cases ?? []).forEach?.((ic: Doc, i: number) =>
     (ic?.load_combinations ?? []).forEach?.((id: unknown, j: number) =>
@@ -486,18 +489,14 @@ function warnUnknownAnalysisKeys(doc: Doc, problems: ValidationProblem[]) {
     ["modal", "ModalAnalysisSettings"],
     ["buckling", "BucklingAnalysisSettings"],
     ["seismic", "SeismicAnalysisSettings"],
+    ["time_history", "TimeHistoryAnalysisSettings"],
   ] as const) {
-    const block = analysis[key];
-    const known = schemaProperties(schemaName);
-    if (!block || typeof block !== "object" || !known) continue;
-    for (const k of Object.keys(block as Doc)) {
-      if (!known.has(k)) {
-        problems.push({
-          path: `analysis.${key}.${k}`,
-          message: `not a field of ${schemaName} — the solver will SILENTLY IGNORE it and use the default. Call get_schema("${schemaName}") for the valid fields.`,
-          severity: "warning",
-        });
-      }
+    for (const { path } of schemaMisfits(analysis[key], schemaName).unknown) {
+      problems.push({
+        path: `analysis.${key}.${path}`,
+        message: `not a field ${path.includes(".") ? "there" : `of ${schemaName}`} — the solver will SILENTLY IGNORE it and use the default. Call get_schema("${schemaName}") for the valid fields.`,
+        severity: "warning",
+      });
     }
   }
 }

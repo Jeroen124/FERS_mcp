@@ -10,11 +10,15 @@ import type { Results, ResultsBundle, SolverMessage } from "~/types";
 // section + per-row markers, and the demo/viewerexample preview banners so they
 // all read the diagnostics the same way.
 
-export type DiagnosticKind = "loadcase" | "loadcombination" | "seismic";
+/** The analyses that keep their warnings beside their result sets. */
+const SHAKEN = { seismic: "Seismic", time_history: "Time history" } as const;
+type Shaken = keyof typeof SHAKEN;
 
-/** Diagnostics for a single result (load case or combination) or for the seismic analysis, with ≥1 message. */
+export type DiagnosticKind = "loadcase" | "loadcombination" | Shaken;
+
+/** Diagnostics for a single result (load case or combination) or for a seismic or time-history analysis, with ≥1 message. */
 export interface ResultDiagnostics {
-  /** Bundle map key (`loadcases[key]` / `loadcombinations[key]`), or "seismic". */
+  /** Bundle map key (`loadcases[key]` / `loadcombinations[key]`), or the analysis. */
   key: string;
   /** `Results.name`, falling back to the map key. */
   name: string;
@@ -66,22 +70,25 @@ function collectFrom(
 }
 
 /**
- * The warnings on the seismic analysis, without those in `shown`: the engine
- * puts some on its result sets, the load cases and the combinations as well.
+ * The warnings on the seismic or the time-history analysis, without those in
+ * `shown`: the engine puts some on its result sets, the load cases and the
+ * combinations as well.
  */
-export function seismicWarnings(
+export function analysisWarnings(
+  analysis: Shaken,
   bundle: ResultsBundle | null | undefined,
   shown: SolverMessage[] = [],
 ): SolverMessage[] {
-  return (bundle?.seismic?.warnings ?? []).filter(
+  return (bundle?.[analysis]?.warnings ?? []).filter(
     (m) => !shown.some((s) => s.message === m.message),
   );
 }
 
 /**
- * Walk a bundle's load cases and combinations and its seismic analysis, and
- * return the per-result diagnostics plus aggregate counts. Results with errors
- * are ordered first. The `warnings` of a modal or buckling analysis are left out.
+ * Walk a bundle's load cases and combinations, its seismic and its time-history
+ * analysis, and return the per-result diagnostics plus aggregate counts. Results
+ * with errors are ordered first. The `warnings` of a modal or buckling analysis
+ * are left out.
  */
 export function collectDiagnostics(
   bundle: ResultsBundle | null | undefined,
@@ -90,18 +97,21 @@ export function collectDiagnostics(
   if (bundle) {
     collectFrom(bundle.loadcases, "loadcase", results);
     collectFrom(bundle.loadcombinations, "loadcombination", results);
-    const warnings = seismicWarnings(
-      bundle,
-      results.flatMap((r) => r.warnings),
-    );
-    if (warnings.length > 0) {
-      results.push({
-        key: "seismic",
-        name: "Seismic",
-        kind: "seismic",
-        errors: [],
-        warnings,
-      });
+    for (const kind of Object.keys(SHAKEN) as Shaken[]) {
+      const warnings = analysisWarnings(
+        kind,
+        bundle,
+        results.flatMap((r) => r.warnings),
+      );
+      if (warnings.length > 0) {
+        results.push({
+          key: kind,
+          name: SHAKEN[kind],
+          kind,
+          errors: [],
+          warnings,
+        });
+      }
     }
   }
   // Errors dominate: surface results carrying errors before warning-only ones.

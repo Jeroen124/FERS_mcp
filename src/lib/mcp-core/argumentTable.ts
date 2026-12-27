@@ -283,6 +283,10 @@ export const SAID: Record<string, Row[]> = {
       "options",
     ],
     ["method", "options seismic"],
+    [
+      "ground_motions ground_motion accelerogram accelerograms transient",
+      "time_history",
+    ],
   ],
   add_load_case: [
     [

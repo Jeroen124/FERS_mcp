@@ -2,6 +2,8 @@
 // buildCheckTimberBeam adds, one over ULS (§6.1–6.3) and one over SLS
 // (§7.2 deflections), read from the solved document's unity-check results.
 
+import { NO_RULE } from "./checkTrace";
+
 const r3 = (x: unknown): number | null =>
   typeof x === "number" ? Math.round(x * 1000) / 1000 : null;
 /** Factors and values span Pa to m: four significant figures, not three decimals. */
@@ -230,7 +232,7 @@ export function readCheckPair(result: unknown, ids: [string, string]) {
     if (gov?.message) notes.push(gov.message);
     const named = gov?.trace?.find((s) => s.label === "Governing")?.formula;
     for (const s of gov?.trace ?? []) {
-      if (!s.label || s.label === "Governing" || typeof s.value !== "number")
+      if (!s.label || NO_RULE.has(s.label) || typeof s.value !== "number")
         continue;
       // A rule row is a ratio of its demand, or governs with none (a strain
       // limit); the rest are factors and values.

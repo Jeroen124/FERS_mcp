@@ -5,6 +5,8 @@
 // engineering advice. Reads result.results.unity_check_results, plus the
 // deflection of check_beam's load case.
 
+import { NO_RULE } from "./checkTrace";
+
 /**
  * The beam's peak deflection under check_beam's load case "Q", which carries
  * the load unfactored, so this is the characteristic deflection. Reported,
@@ -173,9 +175,6 @@ export interface Ec3CheckContext {
 
 const r3 = (x: unknown): number | null =>
   typeof x === "number" ? Math.round(x * 1000) / 1000 : null;
-
-/** Trace rows that are no rule: the engine writes "No verdict", with 0, where it gives none. */
-const NO_RULE = new Set(["Governing", "No verdict"]);
 
 /** The parts of a result's message on the class, with the effective values of class 4. */
 const CLASS_NOTE =

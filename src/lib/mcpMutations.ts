@@ -30,7 +30,7 @@
 
 import { miss, missedOption, type Miss } from "~/lib/mcp-core/miss";
 import { autoCombinationFactor } from "~/lib/mcp-modelBuilders";
-import { schemaProperties } from "~/lib/unityCheckAuthoring";
+import { schemaMisfits } from "~/lib/unityCheckAuthoring";
 import {
   actionTypeInName,
   generateEc0Combinations,
@@ -211,22 +211,29 @@ const INT_FIELDS = new Set([
   "load_case_id",
   "self_weight_load_case_id",
   "id",
+  "seed",
 ]);
 
+const isDoc = (v: unknown): v is Doc =>
+  !!v && typeof v === "object" && !Array.isArray(v);
+
 /**
- * Normalise one settings patch, recursing into nested objects so a spectrum or
- * an eigen reference gets the same treatment:
+ * Normalise one settings patch, recursing into nested objects so a spectrum, an
+ * eigen reference or a ground motion gets the same treatment:
  *   - drop nulls — several fields are `serde(default)` on a non-Option type, so
  *     they accept a MISSING key but hard-reject an explicit null, and LLM
  *     clients pad unused optional fields with null;
  *   - coerce numeric strings ("2" -> 2), because the engine will not;
  *   - round the fields typed as integers ("invalid type: floating point 2.5").
+ * A name stays text: a ground motion called "1940" is one the engine refuses as 1940.
  */
 function cleanPatch(patch: Doc): Doc {
   const out: Doc = {};
   for (const [k, v] of Object.entries(patch)) {
     if (v === null || v === undefined) continue; // LLM null padding
-    if (v === "true" || v === "false") {
+    if (k === "name" && typeof v !== "object") {
+      out[k] = String(v);
+    } else if (v === "true" || v === "false") {
       out[k] = v === "true";
     } else if (typeof v === "number") {
       out[k] = INT_FIELDS.has(k) ? Math.round(v) : v;
@@ -237,8 +244,10 @@ function cleanPatch(patch: Doc): Doc {
     ) {
       const n = Number(v);
       out[k] = INT_FIELDS.has(k) ? Math.round(n) : n;
-    } else if (v && typeof v === "object" && !Array.isArray(v)) {
-      out[k] = cleanPatch(v as Doc);
+    } else if (isDoc(v)) {
+      out[k] = cleanPatch(v);
+    } else if (Array.isArray(v)) {
+      out[k] = v.map((x: unknown) => (isDoc(x) ? cleanPatch(x) : x));
     } else {
       out[k] = v;
     }
@@ -246,20 +255,42 @@ function cleanPatch(patch: Doc): Doc {
   return out;
 }
 
-/** Reject keys the schema does not define, because the engine would ignore them. */
+/**
+ * Reject keys the schema does not define, however deep, because the engine would
+ * ignore them.
+ */
 function rejectUnknownKeys(
   patch: Doc,
   schemaName: string,
   label: string,
 ): { error: string; misses: Miss[] } | null {
-  const known = schemaProperties(schemaName);
-  if (!known) return null;
-  const bad = Object.keys(patch).filter((k) => !known.has(k));
-  if (!bad.length) return null;
+  const { unknown } = schemaMisfits(patch, schemaName);
+  if (!unknown.length) return null;
+  const first = unknown[0];
+  const holder = parentPath(first.path);
   return {
-    error: `${label}: unknown field(s) ${bad.join(", ")}. The solver would SILENTLY IGNORE these and use defaults, so they are rejected here. Valid fields: ${[...known].sort().join(", ")}. Call get_schema("${schemaName}") for types and meanings.`,
-    misses: bad.map((k) => miss("unknown_field", `${label}.${k}`)),
+    error: `${label}: unknown field(s) ${unknown.map((u) => u.path).join(", ")}. The solver would SILENTLY IGNORE these and use defaults, so they are rejected here. Valid fields${holder && ` in ${holder}`}: ${[...first.known].sort().join(", ")}. Call get_schema("${schemaName}") for types and meanings.`,
+    misses: unknown.map((u) =>
+      miss("unknown_field", `${label}.${u.path.split(".").pop()}`),
+    ),
   };
+}
+
+const parentPath = (path: string) =>
+  path.slice(0, Math.max(0, path.lastIndexOf(".")));
+
+/** Fields the engine asks for inside what a patch brings: without them it reads no model. */
+function missingWithin(
+  settings: Doc,
+  patch: Doc,
+  schemaName: string,
+  label: string,
+): string | null {
+  const missing = schemaMisfits(settings, schemaName).missing.filter(
+    (path) => parentPath(path) && /^\w+/.exec(path)![0] in patch,
+  );
+  if (!missing.length) return null;
+  return `${label}: ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} missing, and the solver refuses the model without. Call get_schema("${schemaName}") for types and meanings.`;
 }
 
 // ─── set_analysis ────────────────────────────────────────────────────────────
@@ -287,6 +318,7 @@ const REPLACE_WHOLESALE = new Set([
   "reference",
   "references",
   "stiffness_reference",
+  "static_load",
   "spectrum_x",
   "spectrum_y",
   "spectrum_z",
@@ -316,9 +348,11 @@ const ANALYSIS_BLOCKS = {
   modal: "ModalAnalysisSettings",
   buckling: "BucklingAnalysisSettings",
   seismic: "SeismicAnalysisSettings",
+  time_history: "TimeHistoryAnalysisSettings",
 } as const;
 
 type AnalysisBlock = keyof typeof ANALYSIS_BLOCKS;
+const BLOCK_NAMES = Object.keys(ANALYSIS_BLOCKS) as AnalysisBlock[];
 
 export interface SetAnalysisArgs {
   model: unknown;
@@ -326,7 +360,37 @@ export interface SetAnalysisArgs {
   modal?: unknown;
   buckling?: unknown;
   seismic?: unknown;
+  time_history?: unknown;
   clear?: unknown;
+}
+
+/** What the engine would say only at the solve of the shape of the ground motions. */
+function groundMotionProblem(motions: unknown): string | null {
+  if (!Array.isArray(motions) || !motions.length)
+    return 'time_history needs ground_motions, e.g. [{"x":{"Artificial":{"spectrum":{...}}}}]. EN 1998-1 asks for three or more.';
+  for (const [i, motion] of motions.entries()) {
+    const at = `time_history.ground_motions[${i}]`;
+    if (!isDoc(motion)) return `${at} must be a JSON object.`;
+    for (const axis of ["x", "y", "z"]) {
+      const shake: unknown = motion[axis];
+      if (shake == null) continue;
+      const kind = isDoc(shake) ? Object.keys(shake).join() : "";
+      if (kind !== "Record" && kind !== "Artificial")
+        return `${at}.${axis} must be {"Record":{"time_step":0.01,"accelerations":[...]}} in m/s² (times "scale", 9.81 for a record in g) or {"Artificial":{"spectrum":{...}}}.`;
+    }
+  }
+  return null;
+}
+
+/** The engine's spectrum asks for a q, which the elastic one a record follows does not have. */
+function fillBehaviourFactors(motions: Doc[]) {
+  for (const motion of motions) {
+    for (const axis of ["x", "y", "z"]) {
+      const spectrum = motion[axis]?.Artificial?.spectrum;
+      const given = spectrum?.EurocodeParametric ?? spectrum?.DirectParameters;
+      if (isDoc(given)) given.q ??= 1;
+    }
+  }
 }
 
 export function setAnalysis(args: SetAnalysisArgs): MutationResult {
@@ -336,13 +400,7 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
   const analysis = analysisOf(model);
 
   const sub: Record<string, unknown> = {};
-  for (const key of [
-    "options",
-    "modal",
-    "buckling",
-    "seismic",
-    "clear",
-  ] as const) {
+  for (const key of ["options", ...BLOCK_NAMES, "clear"] as const) {
     const r = parseJsonArg(args[key], key);
     if (!r.ok) return fail(r.error);
     sub[key] = r.value;
@@ -354,7 +412,7 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
     for (const n of names) {
       if (!(String(n) in ANALYSIS_BLOCKS)) {
         return fail(
-          `clear: "${String(n)}" is not a clearable block. Use any of: modal, buckling, seismic.`,
+          `clear: "${String(n)}" is not a clearable block. Use any of: ${BLOCK_NAMES.join(", ")}.`,
         );
       }
       delete analysis[String(n)];
@@ -379,8 +437,8 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
     mergeSettings(analysis.options as Doc, patch);
   }
 
-  // ── modal / buckling / seismic ──
-  for (const block of Object.keys(ANALYSIS_BLOCKS) as AnalysisBlock[]) {
+  // ── modal / buckling / seismic / time_history ──
+  for (const block of BLOCK_NAMES) {
     const value = sub[block];
     if (value === undefined) continue;
     if (value === null || value === "null") {
@@ -391,11 +449,23 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
       return fail(`${block} must be a JSON object (or "null" to remove it).`);
     }
     const patch = cleanPatch(value as Doc);
+    if (block === "time_history" && "ground_motions" in patch) {
+      const problem = groundMotionProblem(patch.ground_motions);
+      if (problem) return fail(problem);
+      fillBehaviourFactors(patch.ground_motions);
+    }
     const bad = rejectUnknownKeys(patch, ANALYSIS_BLOCKS[block], block);
     if (bad) return fail(bad.error, bad.misses);
     if (!analysis[block] || typeof analysis[block] !== "object")
       analysis[block] = {};
     mergeSettings(analysis[block] as Doc, patch);
+    const without = missingWithin(
+      analysis[block] as Doc,
+      patch,
+      ANALYSIS_BLOCKS[block],
+      block,
+    );
+    if (without) return fail(without);
   }
 
   // ── cross-reference validation ──
@@ -428,6 +498,11 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
     ["buckling.reference", analysis.buckling?.reference],
     ["modal.stiffness_reference", analysis.modal?.stiffness_reference],
     ["seismic.stiffness_reference", analysis.seismic?.stiffness_reference],
+    [
+      "time_history.stiffness_reference",
+      analysis.time_history?.stiffness_reference,
+    ],
+    ["time_history.static_load", analysis.time_history?.static_load],
   ] as const) {
     const err = ref == null ? null : refError(path, ref);
     if (err) return fail(err);
@@ -445,15 +520,13 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
       if (err) return fail(err);
     }
   }
-  for (const [i, src] of (analysis.seismic?.mass_sources ?? []).entries()) {
-    if (
-      src &&
-      typeof src === "object" &&
-      !caseIds.has(Number((src as Doc).load_case_id))
-    ) {
-      return fail(
-        `seismic.mass_sources[${i}].load_case_id ${(src as Doc).load_case_id} is not a load case in this model.`,
-      );
+  for (const block of ["seismic", "time_history"] as const) {
+    for (const [i, src] of (analysis[block]?.mass_sources ?? []).entries()) {
+      if (isDoc(src) && !caseIds.has(Number(src.load_case_id))) {
+        return fail(
+          `${block}.mass_sources[${i}].load_case_id ${src.load_case_id} is not a load case in this model.`,
+        );
+      }
     }
   }
   const swId = (analysis.options as Doc)?.self_weight_load_case_id;
@@ -483,6 +556,20 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
       );
     }
   }
+  const history = analysis.time_history as Doc | undefined;
+  if (history) {
+    const problem = groundMotionProblem(history.ground_motions);
+    if (problem) return fail(problem);
+    if (
+      history.include_geometric_stiffness &&
+      !history.stiffness_reference &&
+      !history.static_load
+    ) {
+      return fail(
+        "time_history.include_geometric_stiffness requires time_history.static_load or stiffness_reference — the geometric stiffness has to be built from some load state.",
+      );
+    }
+  }
 
   return {
     ok: true,
@@ -492,7 +579,7 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
       // switched shear deformation off could not tell from analysis_blocks alone.
       options: analysis.options ?? null,
       assumptions: solveAssumptions(model),
-      analysis_blocks: Object.keys(ANALYSIS_BLOCKS).filter((k) => analysis[k]),
+      analysis_blocks: BLOCK_NAMES.filter((k) => analysis[k]),
     },
   };
 }

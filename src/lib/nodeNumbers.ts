@@ -126,6 +126,7 @@ export function mapNodeNumbers(data: FERS, numberOf: NumberOf): FERS {
   });
 
   const requests = data.analysis.options?.result_requests;
+  const history = data.analysis.time_history;
 
   return withAnalysis(
     withModel(data, {
@@ -199,6 +200,12 @@ export function mapNodeNumbers(data: FERS, numberOf: NumberOf): FERS {
             const ids = nodeList(r.nodes.ids, numberOf);
             return ids.length ? [{ ...r, nodes: { ...r.nodes, ids } }] : [];
           }),
+        },
+      }),
+      ...(history?.history_nodes && {
+        time_history: {
+          ...history,
+          history_nodes: nodeList(history.history_nodes, numberOf),
         },
       }),
     },

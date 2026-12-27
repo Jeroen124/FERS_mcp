@@ -211,7 +211,7 @@ export function detailModel<T extends DetailSource>(
   delete options.result_filter;
   delete options.result_requests;
 
-  // Checks, eigen analyses and the seismic method belong to the whole solve.
+  // Checks, eigen analyses and the shaking belong to the whole solve.
   const rest: Record<string, unknown> = {
     ...analysis,
     options,
@@ -220,6 +220,7 @@ export function detailModel<T extends DetailSource>(
   delete rest.modal;
   delete rest.buckling;
   delete rest.seismic;
+  delete rest.time_history;
 
   if (ref.type === "loadcombination") {
     const combinations = pick(analysis.load_combinations);

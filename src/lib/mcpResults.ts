@@ -26,12 +26,14 @@ import {
   verdictContextOf,
 } from "./resultVerdict";
 import { solveAssumptions } from "./solveAssumptions";
+import { isMeanOfPeaks } from "./timeHistoryResults";
+import type { TimeHistoryResults } from "~/types";
 
 /**
  * `ResultBlock` — the solver's whitelist vocabulary (analysis.options.result_filter).
  * Absent = emit everything (backward compatible); an EMPTY list is a maximal strip.
- * Unity checks, `summary`, diagnostics, plate/modal/buckling/seismic results and
- * `report_html` are never filtered.
+ * Unity checks, `summary`, diagnostics, plate/modal/buckling/seismic/time-history
+ * results and `report_html` are never filtered.
  */
 export const RESULT_BLOCKS = [
   "local_envelopes",
@@ -1064,16 +1066,18 @@ export function digestSolveResult(
         },
       }
     : {};
-  const hasAxial = [
-    ...Object.values(caseDigests),
-    ...Object.values(comboDigests),
-  ].some(
-    (d) =>
-      "N" in d.peak_member_forces ||
-      Object.values(d.member_end_forces ?? {}).some(
-        (row) => "N" in (row as object) || "N_start" in (row as object),
-      ),
-  );
+  const history = results.time_history
+    ? summarizeTimeHistory(results.time_history as TimeHistoryResults, pick)
+    : null;
+  const hasAxial =
+    "N" in (history?.combined.peak_member_forces ?? {}) ||
+    [...Object.values(caseDigests), ...Object.values(comboDigests)].some(
+      (d) =>
+        "N" in d.peak_member_forces ||
+        Object.values(d.member_end_forces ?? {}).some(
+          (row) => "N" in (row as object) || "N_start" in (row as object),
+        ),
+    );
 
   return {
     detail: "summary",
@@ -1106,6 +1110,7 @@ export function digestSolveResult(
           ),
         }
       : {}),
+    ...(history ? { time_history: rounded(history) } : {}),
     solve_failures: results.solve_failures ?? [],
     ...(Array.isArray(loadCaseFailures) && loadCaseFailures.length
       ? { load_case_failures: loadCaseFailures }
@@ -1205,6 +1210,21 @@ function summarizeBuckling(buckling: Record<string, unknown>) {
   };
 }
 
+/** The largest of each component, with the member or the node it is at. */
+function peaksOf(forces: Entry[], moved: Entry[], reactions: Entry[]) {
+  const [ofForces, ofMoved, ofReactions] = [forces, moved, reactions].map(
+    peakComponents,
+  );
+  return {
+    peak_member_forces: ofForces!.peak,
+    peak_member_forces_at_member: ofForces!.at,
+    peak_node_displacements: ofMoved!.peak,
+    peak_node_displacements_at_node: ofMoved!.at,
+    peak_reactions: ofReactions!.peak,
+    peak_reactions_at_node: ofReactions!.at,
+  };
+}
+
 const SEISMIC_MODES_MAX = 5;
 
 /**
@@ -1215,31 +1235,19 @@ const SEISMIC_MODES_MAX = 5;
  */
 function summarizeSeismic(seismic: Record<string, unknown>, pick: RowPick) {
   // An envelope holds sizes: +E as its maximum, −E as its minimum.
-  const envelope = (set: Record<string, unknown>) => {
-    const forces = peakComponents(
+  const envelope = (set: Record<string, unknown>) => ({
+    note: "Of the earthquake alone. Sizes without a sign: each can act either way, and they do not add up.",
+    ...peaksOf(
       asEntries(set.member_results)
         .filter(inPick(pick.members))
         .map(([id, mr]): Entry => {
           const { fx, ...rest } = (mr.local_maximums ?? {}) as NumMap;
           return [id, { N: fx, ...rest }];
         }),
-    );
-    const moved = peakComponents(
       asEntries(set.displacement_nodes).filter(inPick(pick.nodes)),
-    );
-    const reactions = peakComponents(
       reactionEntries(set).filter(inPick(pick.nodes)),
-    );
-    return {
-      note: "Of the earthquake alone. Sizes without a sign: each can act either way, and they do not add up.",
-      peak_member_forces: forces.peak,
-      peak_member_forces_at_member: forces.at,
-      peak_node_displacements: moved.peak,
-      peak_node_displacements_at_node: moved.at,
-      peak_reactions: reactions.peak,
-      peak_reactions_at_node: reactions.at,
-    };
-  };
+    ),
+  });
   const massOf = (mode: Record<string, unknown>) =>
     finite(mode.effective_mass_ratio) ?? 0;
   const direction = ({
@@ -1280,6 +1288,63 @@ function summarizeSeismic(seismic: Record<string, unknown>, pick: RowPick) {
       ]),
     ),
   });
+}
+
+/** The ground motions of a time history without their series over time. */
+const runsWithoutSeries = (runs: unknown) =>
+  asEntries(runs).map(([, { nodes, directions, ...run }]) => ({
+    ...run,
+    directions: asEntries(directions).map(
+      ([, { ground_accelerations: _g, base_shears: _b, ...axis }]) => axis,
+    ),
+    ...(rowCount(nodes)
+      ? {
+          nodes: asEntries(nodes).map(([, { node, peak_acceleration }]) => ({
+            node,
+            peak_acceleration,
+          })),
+        }
+      : {}),
+  }));
+
+/** A time history as {@link summarizeSeismic} has it: no result sets and no series. */
+function summarizeTimeHistory(history: TimeHistoryResults, pick: RowPick) {
+  const { warnings, directions, runs, damping } = history;
+  const sides = [history.maximum, history.minimum].map(
+    (set) => (set ?? {}) as unknown as Record<string, unknown>,
+  );
+  const mean = isMeanOfPeaks(history)
+    ? " Of each ground motion, and then the mean of these; base_shear in `directions` is such a mean too, with the ground_motion and the time of the greatest."
+    : "";
+  return {
+    ...(Array.isArray(warnings) && warnings.length ? { warnings } : {}),
+    note: "Accelerations are in m/s² and masses in kg. The series over time are left out.",
+    directions: asEntries(directions).map(
+      ([, { at_peak: _set, ...axis }]) => axis,
+    ),
+    combined: {
+      note: `The largest over time of each value, with its sign; a static_load's part is in it. Each has its own moment: they do not add up.${mean}`,
+      ...peaksOf(
+        // Each side carries the extremes along the member of both.
+        asEntries(sides[0]!.member_results)
+          .filter(inPick(pick.members))
+          .flatMap(([id, mr]) =>
+            [mr.local_maximums, mr.local_minimums].map(
+              (rec): Entry => [
+                id,
+                withAxialN((rec ?? {}) as Record<string, unknown>),
+              ],
+            ),
+          ),
+        sides
+          .flatMap((set) => asEntries(set.displacement_nodes))
+          .filter(inPick(pick.nodes)),
+        sides.flatMap(reactionEntries).filter(inPick(pick.nodes)),
+      ),
+    },
+    runs: runsWithoutSeries(runs),
+    ...(damping ? { damping } : {}),
+  };
 }
 
 // A member's force and displacement records, in the pairs that share columns.
@@ -1448,8 +1513,29 @@ function leanResults(
     Object.fromEntries(
       entries.map(([name, res]) => [name, leanSet(res, pick, keep)]),
     );
+  const leanHistory = (history: Record<string, unknown>) => {
+    const set = (res: unknown) =>
+      leanSet(res as Record<string, unknown>, pick, keep);
+    return {
+      ...history,
+      maximum: set(history.maximum),
+      minimum: set(history.minimum),
+      directions: asEntries(history.directions).map(([, axis]) => ({
+        ...axis,
+        at_peak: set(axis.at_peak),
+      })),
+      runs: runsWithoutSeries(history.runs),
+    };
+  };
   return {
     ...(selected ? {} : results),
+    ...(results.time_history && !selected
+      ? {
+          time_history: leanHistory(
+            results.time_history as Record<string, unknown>,
+          ),
+        }
+      : {}),
     ...(results.loadcases ? { loadcases: lean(cases) } : {}),
     ...(results.loadcombinations ? { loadcombinations: lean(combos) } : {}),
   };

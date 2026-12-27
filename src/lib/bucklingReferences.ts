@@ -25,6 +25,37 @@ export function refFromValue(value: string): BucklingRef | null {
   return null;
 }
 
+interface LoadOption {
+  value: string;
+  label: string;
+}
+
+/**
+ * `options` with those of `chosen` in front that the model no longer has. A list
+ * without them shows another load as the chosen one, or none to untick.
+ */
+export function withGoneLoads(
+  t: (key: string, fallback: string, vars?: Record<string, unknown>) => string,
+  options: LoadOption[],
+  chosen: string[],
+): LoadOption[] {
+  const gone = chosen.flatMap((value) => {
+    const ref = refFromValue(value);
+    if (!ref || options.some((option) => option.value === value)) return [];
+    const load =
+      "LoadCase" in ref ? `LC ${ref.LoadCase}` : `CO ${ref.LoadCombination}`;
+    return [
+      {
+        value,
+        label: t("topbar.loadGone", "{{load}} (no longer in the model)", {
+          load,
+        }),
+      },
+    ];
+  });
+  return [...gone, ...options];
+}
+
 export interface BucklingRefChoice {
   mode: BucklingRefMode;
   /** The single reference, for "one"; also the default when switching to it. */

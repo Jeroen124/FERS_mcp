@@ -7,14 +7,14 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.170"
+    "version": "0.2.173"
   },
   "paths": {},
   "components": {
     "schemas": {
       "Aci318ConcreteSpec": {
         "type": "object",
-        "description": "Built-in ACI 318-19 check of reinforced concrete members: axial force and\nflexure about one or both axes by strain compatibility (§22.2–22.4) with φ\nfrom the net tensile strain (§21.2.2), shear (§22.5), the moment magnifier\nof a slender column in a nonsway frame (§6.6.4) and the limits on bars,\nstirrups and ties (§9.3.3, §9.6, §9.7.6, §10.6, §25.7), against the strength\ncombinations; crack control by bar spacing (§24.3.2) and the deflection of\n§24.2 against the serviceability combinations. Solid rectangles with the\nsection's bars and links; anything else reads NotChecked with the reason.\nEvery result states the reinforcement its forces ask for, and a section\nwithout bars that alone.\n\nOn plates it checks slabs with the layers of `reinforcement` against the\nstrength combinations: per element flexure on the four design moments of\nWood and Armer (§22.3), one-way shear (§22.5) and the least bars and their\nspacing (§7.6, §7.7, §8.6, §8.7, §24.4); per column or point support under\nthe slab two-way shear with the moment the column passes (§22.6, §8.4.4.2),\nthe bars over it (§8.4.2.2.3, §8.6.1.2) and one-way shear across the slab\nbeside it (§8.5.3.1.1). Neither shear reinforcement nor a slab's deflection\nis checked.",
+        "description": "Built-in ACI 318-19 check of reinforced concrete members: axial force and\nflexure about one or both axes by strain compatibility (§22.2–22.4) with φ\nfrom the net tensile strain (§21.2.2), shear (§22.5), the moment magnifier\nof a slender column in a nonsway frame (§6.6.4) and the limits on bars,\nstirrups and ties (§9.3.3, §9.6, §9.7.6, §10.6, §25.7), against the strength\ncombinations; crack control by bar spacing (§24.3.2) and the deflection of\n§24.2 against the serviceability combinations. Solid rectangles with the\nsection's bars and links; anything else reads NotChecked with the reason.\nEvery result states the reinforcement its forces ask for, and a section\nwithout bars that alone.\n\nOn plates it checks slabs with the layers of `reinforcement` against the\nstrength combinations: per element flexure on the four design moments of\nWood and Armer (§22.3), beside a column on their mean over the column strip\nat its face (§8.4.1.5), one-way shear (§22.5) and the least bars and their\nspacing (§7.6, §7.7, §8.6, §8.7, §24.4); per column or point support under\nthe slab two-way shear with the moment the column passes (§22.6, §8.4.4.2),\nthe bars over it (§8.4.2.2.3, §8.6.1.2) and one-way shear across the slab\nbeside it (§8.5.3.1.1). Neither shear reinforcement nor a slab's deflection\nis checked.",
         "properties": {
           "axis_distance": {
             "type": [
@@ -350,6 +350,17 @@
               }
             ]
           },
+          "time_history": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TimeHistoryAnalysisSettings",
+                "description": "Optional time-history analysis: the model is shaken by accelerograms and its\nlinear response followed in time. When present, the solver reports\n`results.time_history`."
+              }
+            ]
+          },
           "unity_checks": {
             "type": "array",
             "items": {
@@ -381,7 +392,7 @@
           },
           "direct_analysis": {
             "type": "boolean",
-            "description": "The stiffness reduction of AISC 360 §C2.3 for the Direct Analysis\nMethod: the load cases and combinations are solved with E and G of\nevery steel material times 0.8 (τ_b = 1, which §C2.3(c) allows with an\nadded notional load of 0.001·Y_i: an imperfection of 1/333 in place of\n1/500). Every result set of the run is that of the reduced stiffness,\ndeflections too, and says so; the modal, buckling and seismic analyses\nkeep the full stiffness.",
+            "description": "The stiffness reduction of AISC 360 §C2.3 for the Direct Analysis\nMethod: the load cases and combinations are solved with E and G of\nevery steel material times 0.8 (τ_b = 1, which §C2.3(c) allows with an\nadded notional load of 0.001·Y_i: an imperfection of 1/333 in place of\n1/500). Every result set of the run is that of the reduced stiffness,\ndeflections too, and says so; the modal, buckling, seismic and\ntime-history analyses keep the full stiffness.",
             "default": false
           },
           "enable_self_weight": {
@@ -396,7 +407,7 @@
               0.0
             ],
             "$ref": "#/components/schemas/Vector3",
-            "description": "Global gravity direction as a vector (normalized to a unit vector at use).\nDefault `(0, -1, 0)` — gravity acting in the negative Y direction. A\nseismic analysis reads the mass of its `mass_sources` along it, takes the\ntwo axes square to it where `directions` is left out, and in the\nlateral-force method the storey heights against it, also where\nself-weight is off: a model drawn with Z up gives `(0, 0, -1)`."
+            "description": "Global gravity direction as a vector (normalized to a unit vector at use).\nDefault `(0, -1, 0)` — gravity acting in the negative Y direction. A\nseismic or time-history analysis reads the mass of its `mass_sources`\nalong it; a seismic one takes the two axes square to it where\n`directions` is left out, and in the lateral-force method the storey\nheights against it. That holds also where self-weight is off: a model\ndrawn with Z up gives `(0, 0, -1)`."
           },
           "gravity_factor": {
             "type": "number",
@@ -489,7 +500,7 @@
             "items": {
               "$ref": "#/components/schemas/ResultBlock"
             },
-            "description": "Whitelist of result blocks to emit. `None`/absent (default) = full output\n(backward compatible). When present, only the listed blocks are emitted:\nscalar force/displacement blocks are omitted from member results; list/map\nblocks (`section_forces`, `internal_force_series`, `displacement_nodes`,\n`reaction_nodes`) are emitted empty. Applies to load cases and load\ncombinations alike. Unity checks, `summary`, `solver_diagnostics`,\n`errors_and_warnings`, plate/modal/buckling/seismic results and\n`report_html` are never filtered, and unity checks always evaluate on the\nfull results (the filter is applied after them, just before\nserialization). `member_displacements` stays governed solely by\n`include_member_deflected_shape`. An empty list is a maximal strip."
+            "description": "Whitelist of result blocks to emit. `None`/absent (default) = full output\n(backward compatible). When present, only the listed blocks are emitted:\nscalar force/displacement blocks are omitted from member results; list/map\nblocks (`section_forces`, `internal_force_series`, `displacement_nodes`,\n`reaction_nodes`) are emitted empty. Applies to load cases and load\ncombinations alike. Unity checks, `summary`, `solver_diagnostics`,\n`errors_and_warnings`, plate/modal/buckling/seismic/time-history results and\n`report_html` are never filtered, and unity checks always evaluate on the\nfull results (the filter is applied after them, just before\nserialization). `member_displacements` stays governed solely by\n`include_member_deflected_shape`. An empty list is a maximal strip."
           },
           "result_requests": {
             "type": [
@@ -499,7 +510,7 @@
             "items": {
               "$ref": "#/components/schemas/ResultRequest"
             },
-            "description": "Return only the selected results, as dense arrays in `results.selections`.\nEach request names a block and narrows it to members or nodes, load\ncombinations (by `limit_state`, matched as unity checks match it, or by\nid), components and member end; see [`ResultRequest`]. The per-load-case\nand per-combination `member_results`, `displacement_nodes` and\n`reaction_nodes` then come back empty. Unity checks, summaries,\ndiagnostics, `solve_failures` and plate/modal/buckling/seismic results\nare untouched, and unity checks evaluate on the full results first.\nCannot be combined with `result_filter`."
+            "description": "Return only the selected results, as dense arrays in `results.selections`.\nEach request names a block and narrows it to members or nodes, load\ncombinations (by `limit_state`, matched as unity checks match it, or by\nid), components and member end; see [`ResultRequest`]. The per-load-case\nand per-combination `member_results`, `displacement_nodes` and\n`reaction_nodes` then come back empty. Unity checks, summaries,\ndiagnostics, `solve_failures` and plate/modal/buckling/seismic/time-history\nresults are untouched, and unity checks evaluate on the full results first.\nCannot be combined with `result_filter`."
           },
           "rigid_stiffness_ratio": {
             "type": [
@@ -507,7 +518,7 @@
               "null"
             ],
             "format": "double",
-            "description": "How many times stiffer in bending than the stiffest real member it\njoins a rigid member is made where it is solved as a stiff beam: under\n`RigidMember`, and in the modal, buckling and seismic analyses of a\n`LinearMpc` model. Default `1e5`; at least 1.\n\nIn bending the ratio is set against the neighbours' `4EI/L`. Only\nneighbours at least ten links long count; a link without one keeps a\nfixed bending stiffness (`1e4 × E` on a borrowed section), which is\nalso the most any link gets. The same factor scales the borrowed\nsection's torsion, which for an open section is far below its bending.\n\nAcross its own axis the link's stiffness is capped at a tenth of the\nratio times the larger of `12EI/L³` and `EA/L` of the stiffest member\ntouching its group of connected rigid members. A group that is also\nheld by a support or a plate is not capped, which leaves out a planar\nmodel that holds every node out of its plane.\n\nA lower ratio rounds less (see `solver_diagnostics.rounding_bound`)\nand makes the links softer, in torsion too. Displacements of rack\nmodels moved by up to 0.4 % of the largest one at `1e4`, and by up to\n3 % at `1e3`.",
+            "description": "How many times stiffer in bending than the stiffest real member it\njoins a rigid member is made where it is solved as a stiff beam: under\n`RigidMember`, and in the modal, buckling, seismic and time-history\nanalyses of a `LinearMpc` model. Default `1e5`; at least 1.\n\nIn bending the ratio is set against the neighbours' `4EI/L`. Only\nneighbours at least ten links long count; a link without one keeps a\nfixed bending stiffness (`1e4 × E` on a borrowed section), which is\nalso the most any link gets. The same factor scales the borrowed\nsection's torsion, which for an open section is far below its bending.\n\nAcross its own axis the link's stiffness is capped at a tenth of the\nratio times the larger of `12EI/L³` and `EA/L` of the stiffest member\ntouching its group of connected rigid members. A group that is also\nheld by a support or a plate is not capped, which leaves out a planar\nmodel that holds every node out of its plane.\n\nA lower ratio rounds less (see `solver_diagnostics.rounding_bound`)\nand makes the links softer, in torsion too. Displacements of rack\nmodels moved by up to 0.4 % of the largest one at `1e4`, and by up to\n3 % at `1e3`.",
             "minimum": 1
           },
           "rigid_strategy": {
@@ -1359,7 +1370,7 @@
       },
       "Ec2ConcreteSpec": {
         "type": "object",
-        "description": "Built-in EN 1992-1-1:2004 + A1:2014 check of reinforced concrete members\nwith a solid rectangular section and the bars of `Section.reinforcement`:\n§6.1 bending with axial force, §6.2 shear, §5.8 slender columns and the §9\nreinforcement limits under ULS (and ALS) combinations; §7.2 stresses, §7.3.4\ncrack width and §7.4.3 deflection under SLS ones. Every result states the\nreinforcement it found necessary; a section without bars reads NotChecked\nwith it, or fails where none within the limits of §9 is enough. Values the\nNational Annex chooses default to the recommended ones.\n\nOn plates it checks slabs with the layers of `reinforcement`: per element\n§6.1 on the four design moments of Wood and Armer, §6.2.2 shear without\nlinks and the §9.3.1 limits, and under SLS §7.2 and §7.3.4; per column or\npoint support under the slab §6.4 punching without shear reinforcement. A\nmoment is read at the element's centre and, where the element lies along a\nwall, a beam or held nodes, at that support too: at its face (§5.3.2.2(3))\nwhere the model gives its breadth, else at its axis. A slab's deflection is\nnot checked: the analysis gives the elastic one.",
+        "description": "Built-in EN 1992-1-1:2004 + A1:2014 check of reinforced concrete members\nwith a solid rectangular section and the bars of `Section.reinforcement`:\n§6.1 bending with axial force, §6.2 shear, §5.8 slender columns and the §9\nreinforcement limits under ULS (and ALS) combinations; §7.2 stresses, §7.3.4\ncrack width and §7.4.3 deflection under SLS ones. Every result states the\nreinforcement it found necessary; a section without bars reads NotChecked\nwith it, or fails where none within the limits of §9 is enough. Values the\nNational Annex chooses default to the recommended ones.\n\nOn plates it checks slabs with the layers of `reinforcement`: per element\n§6.1 on the four design moments of Wood and Armer, §6.2.2 shear without\nlinks and the §9.3.1 limits, and under SLS §7.2 and §7.3.4; per column or\npoint support under the slab §6.4 punching without shear reinforcement. A\nmoment is read at the element's centre and by its nodes, which on a coarse\nmesh have more of it: a slab that holds only the smaller reads NotChecked,\nwith the width of element that settles it. Where the element lies along a\nwall, a beam or held nodes the moment is read at that support too: at its\nface (§5.3.2.2(3)) where the model gives its breadth, else at its axis.\nBeside a column it is the mean over the column strip at the column's face\n(Figure I.1). A slab's deflection is not checked: the analysis gives the\nelastic one.",
         "properties": {
           "age_at_loading": {
             "type": "number",
@@ -2397,6 +2408,152 @@
         "description": "A geometric quantity.",
         "enum": [
           "Length"
+        ]
+      },
+      "GroundAcceleration": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A record of your own.",
+            "required": [
+              "Record"
+            ],
+            "properties": {
+              "Record": {
+                "type": "object",
+                "description": "A record of your own.",
+                "required": [
+                  "time_step",
+                  "accelerations"
+                ],
+                "properties": {
+                  "accelerations": {
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "format": "double"
+                    },
+                    "description": "Ground acceleration [m/s²] at 0, `time_step`, 2·`time_step`, …, in\nevery unit system. Straight between two samples, zero after the last."
+                  },
+                  "scale": {
+                    "type": "number",
+                    "format": "double",
+                    "description": "Multiplies every sample: 9.81 for a record in g (default 1).",
+                    "default": 1.0
+                  },
+                  "time_step": {
+                    "type": "number",
+                    "format": "double",
+                    "description": "Time between two samples [s].",
+                    "exclusiveMinimum": 0
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "An artificial accelerogram (EN 1998-1 §3.2.3.1.2): made to follow the\nelastic spectrum at 5 % damping for periods of 0.02 to 4 s, and to 8 s along an\naxis with a `sway_period` over 2.5 s. Along one with a `sway_period` under\n0.08 s, or with a step over 0.008 s, it follows it from 2.5 of its steps on. It\nhas 2 s of build-up before its stationary part and 6 s of decay after it, and\n50,000 samples at most.",
+            "required": [
+              "Artificial"
+            ],
+            "properties": {
+              "Artificial": {
+                "type": "object",
+                "description": "An artificial accelerogram (EN 1998-1 §3.2.3.1.2): made to follow the\nelastic spectrum at 5 % damping for periods of 0.02 to 4 s, and to 8 s along an\naxis with a `sway_period` over 2.5 s. Along one with a `sway_period` under\n0.08 s, or with a step over 0.008 s, it follows it from 2.5 of its steps on. It\nhas 2 s of build-up before its stationary part and 6 s of decay after it, and\n50,000 samples at most.",
+                "required": [
+                  "spectrum"
+                ],
+                "properties": {
+                  "seed": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "int32",
+                    "description": "The same seed gives the same record over the same periods. Left out: one\nthat differs for every ground motion and axis.",
+                    "minimum": 0
+                  },
+                  "spectrum": {
+                    "$ref": "#/components/schemas/ResponseSpectrum",
+                    "description": "The `q` and `beta` of a parametric spectrum are not read: the\nstructure's response is elastic. A `CustomPoints` table is taken as\nthe elastic spectrum at 5 % damping."
+                  },
+                  "stationary_duration": {
+                    "type": "number",
+                    "format": "double",
+                    "description": "Length of the stationary part [s] (default 10, the least of\nEN 1998-1 §3.2.3.1.2(3) without data of the site).",
+                    "default": 10.0,
+                    "exclusiveMinimum": 0
+                  },
+                  "time_step": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "format": "double",
+                    "description": "Time between two samples [s]. Left out: 0.005, or 0.002 along an axis with\na `sway_period` under 0.08 s.",
+                    "maximum": 0.02,
+                    "exclusiveMinimum": 0
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        ],
+        "description": "The acceleration of the ground along one global axis. Externally tagged:\nexactly one of the variants."
+      },
+      "GroundMotion": {
+        "type": "object",
+        "description": "One shake of the ground: what acts along each global axis at the same time.\nAt least one of `x`, `y` and `z`. In a model with Y up the horizontal axes are\nX and Z: EN 1998-1 takes both together (§4.3.3.5.1), with another record along\neach (§3.2.3.1.1(2)).",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Shown with its results. Left out: `Ground motion 1` and so on."
+          },
+          "x": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GroundAcceleration"
+              }
+            ]
+          },
+          "y": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GroundAcceleration",
+                "description": "The vertical in a model with Y up, for which EN 1998-1 has another\nspectrum (§3.2.2.3): give it as `CustomPoints`."
+              }
+            ]
+          },
+          "z": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GroundAcceleration"
+              }
+            ]
+          }
+        }
+      },
+      "GroundMotionCombination": {
+        "type": "string",
+        "description": "How the peaks of the ground motions become one result: `ENVELOPE` (default) takes the\nmost unfavourable of them, `MEAN` the mean of each one's own peak, which EN 1998-1\n§4.3.3.4.3(3) allows from seven ground motions on.",
+        "enum": [
+          "ENVELOPE",
+          "MEAN"
         ]
       },
       "GroundType": {
@@ -4131,7 +4288,7 @@
             "items": {
               "$ref": "#/components/schemas/NodalMass"
             },
-            "description": "Concentrated (lumped) nodal masses for modal & seismic analysis. Optional;\nSI units (kg, kg·m²). See [`NodalMass`].",
+            "description": "Concentrated (lumped) nodal masses for modal, seismic & time-history\nanalysis. Optional; SI units (kg, kg·m²). See [`NodalMass`].",
             "default": []
           },
           "nodal_supports": {
@@ -4277,7 +4434,7 @@
       },
       "NodalMass": {
         "type": "object",
-        "description": "A concentrated (lumped) mass attached to a node, for modal and seismic\nanalysis (equipment, added / non-structural mass, floor mass, …).\n\n`mass` is an isotropic translational mass added to the node's three\ntranslational DOFs; the optional rotary inertias are added to the three\nrotational DOFs (absent ⇒ 0). **Units are SI regardless of the model's unit\nsystem — `mass` in kg, inertias in kg·m²** (the same convention as\n`gravity_factor`), so a nodal mass reads consistently with the structural\nself-mass (`density·area`, which is kg after unit normalization).",
+        "description": "A concentrated (lumped) mass attached to a node, for modal, seismic and\ntime-history analysis (equipment, added / non-structural mass, floor mass, …).\nIt counts as structural mass: `include_structural_mass` off leaves it out.\n\n`mass` is an isotropic translational mass added to the node's three\ntranslational DOFs; the optional rotary inertias are added to the three\nrotational DOFs (absent ⇒ 0). **Units are SI regardless of the model's unit\nsystem — `mass` in kg, inertias in kg·m²** (the same convention as\n`gravity_factor`), so a nodal mass reads consistently with the structural\nself-mass (`density·area`, which is kg after unit normalization).",
         "required": [
           "node",
           "mass"
@@ -6042,14 +6199,14 @@
           },
           {
             "type": "object",
-            "description": "Arbitrary `(period, spectral_acceleration)` table [s, m/s²], linearly\ninterpolated (clamped beyond the ends).",
+            "description": "Arbitrary `(period, spectral_acceleration)` table [s, m/s²], linearly\ninterpolated (clamped beyond the ends), in any order.",
             "required": [
               "CustomPoints"
             ],
             "properties": {
               "CustomPoints": {
                 "type": "object",
-                "description": "Arbitrary `(period, spectral_acceleration)` table [s, m/s²], linearly\ninterpolated (clamped beyond the ends).",
+                "description": "Arbitrary `(period, spectral_acceleration)` table [s, m/s²], linearly\ninterpolated (clamped beyond the ends), in any order.",
                 "required": [
                   "points"
                 ],
@@ -6482,6 +6639,17 @@
             },
             "description": "Load combinations that failed to solve and are therefore missing from\n`loadcombinations`. Always inspect before trusting envelopes or\nunity-check verdicts computed over the surviving combinations.",
             "default": []
+          },
+          "time_history": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TimeHistoryResults",
+                "description": "Time-history analysis results. Present only when `analysis.time_history`\nwas requested."
+              }
+            ]
           },
           "unity_check_results": {
             "type": "array",
@@ -7950,6 +8118,420 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "TimeHistoryAnalysisSettings": {
+        "type": "object",
+        "description": "Request for a time-history analysis. The structure starts at rest under\n`static_load`, is shaken by each ground motion on its own, and responds\nlinearly: ties, struts, one-way supports and stiffness curves keep the state\nthey start in. EN 1998-1 §4.3.3.1 names a time history among its non-linear\nmethods only.",
+        "required": [
+          "ground_motions"
+        ],
+        "properties": {
+          "combination": {
+            "$ref": "#/components/schemas/GroundMotionCombination"
+          },
+          "damping": {
+            "type": "number",
+            "format": "double",
+            "description": "Damping ratio at both `damping_periods` (default 0.05). It is Rayleigh damping:\nless between those periods, down to three quarters of it where one is a fifth of\nthe other, and more beyond them.",
+            "default": 0.05,
+            "minimum": 0,
+            "exclusiveMaximum": 1
+          },
+          "damping_periods": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Two periods [s]. Left out: that of the slowest sway with a twentieth of the mass\nor more along an axis that is shaken, and a fifth of it or the shortest\n`sway_period`, whichever is shorter, but no less than 0.02 s.",
+            "maxItems": 2,
+            "minItems": 2
+          },
+          "free_vibration": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Time [s] the analysis goes on after the ground has come to rest, as a\nstructure can have its peak then. Left out: the first of those two default\nperiods.",
+            "minimum": 0
+          },
+          "ground_motions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GroundMotion"
+            },
+            "description": "EN 1998-1 asks for at least three that differ, artificial (§3.2.3.1.2(4)) or\nrecorded (§3.2.3.1.3(3)). They can take a million steps together.",
+            "minItems": 1
+          },
+          "history_interval": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Time [s] between two values of a returned series (default 0.02), rounded down to\na whole number of integration steps, one at least. The peaks are over every step.",
+            "exclusiveMinimum": 0
+          },
+          "history_nodes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Ids of the nodes whose displacement and acceleration are returned over time.\nAll series together can have 3 million numbers."
+          },
+          "include_geometric_stiffness": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Add the geometric stiffness of `stiffness_reference`, or of `static_load`\nwithout one: P-Δ under gravity. The forces and reactions have it too; only the\nlocal forces of a truss or a tie stay along its axis. An error where the\nstructure is unstable under that load."
+          },
+          "include_structural_mass": {
+            "type": "boolean",
+            "description": "Include structural self-mass (density·area + weight override, and the plates') and\nthe model's `nodal_masses`. Default true.",
+            "default": true
+          },
+          "mass_formulation": {
+            "$ref": "#/components/schemas/MassFormulation",
+            "description": "Structural mass-matrix formulation (Consistent default, Lumped optional)."
+          },
+          "mass_sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeismicMassSource"
+            },
+            "description": "Gravity load cases converted to mass (`ΣG + ψE·Q`), as in\n`SeismicAnalysisSettings.mass_sources`."
+          },
+          "static_load": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EigenLoadRef",
+                "description": "The load that rests on the structure while the ground shakes, gravity as a\nrule. Its displacements, forces and reactions are in every result: of first\norder unless `include_geometric_stiffness` is on, without the imperfections of a\ncombination, and with the full stiffness under `direct_analysis`. It cannot have a\ntemperature load in it. Left out: the results are what the ground motion adds."
+              }
+            ]
+          },
+          "stiffness_reference": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EigenLoadRef",
+                "description": "The load at which ties, struts, one-way supports and stiffness curves are\nread, as in `SeismicAnalysisSettings`. Left out: `static_load`; without\none either, all of them hold and curves are read at zero force."
+              }
+            ]
+          },
+          "time_step": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Step of the integration [s]. Left out: at most a twentieth of the second of\nthose two default periods, and a whole part of the shortest step of the motion's\nrecords. At a twentieth of the period the structure sways with the peaks are\nwithin a few per cent; at a tenth they can be 10 % too low.",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "TimeHistoryDamping": {
+        "type": "object",
+        "description": "Rayleigh damping `C = alpha·M + beta·K` as it was used.",
+        "required": [
+          "alpha",
+          "beta",
+          "periods"
+        ],
+        "properties": {
+          "alpha": {
+            "type": "number",
+            "format": "double",
+            "description": "1/s."
+          },
+          "beta": {
+            "type": "number",
+            "format": "double",
+            "description": "s."
+          },
+          "periods": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "The periods (s) at which it gives the damping ratio asked for.",
+            "maxItems": 2,
+            "minItems": 2
+          }
+        }
+      },
+      "TimeHistoryDirection": {
+        "type": "object",
+        "description": "The response along one direction of shaking.",
+        "required": [
+          "direction",
+          "base_shear",
+          "total_seismic_mass",
+          "sway_period",
+          "ground_motion",
+          "time",
+          "at_peak"
+        ],
+        "properties": {
+          "at_peak": {
+            "$ref": "#/components/schemas/Results",
+            "description": "The whole structure at that moment: displacements, forces and reactions\nthat occur together, the `static_load`'s part included."
+          },
+          "base_shear": {
+            "type": "number",
+            "format": "double",
+            "description": "Greatest base shear, combined over the ground motions: the force between the\nground and the structure along this axis, without the `static_load`'s part and\nwith what moves the mass on the supports."
+          },
+          "direction": {
+            "$ref": "#/components/schemas/SeismicDirection",
+            "description": "The axis the ground shakes along."
+          },
+          "ground_motion": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of the ground motion with the greatest base shear, from 1. `time` and\n`at_peak` are of this one, with the combination `MEAN` too.",
+            "minimum": 0
+          },
+          "sway_period": {
+            "type": "number",
+            "format": "double",
+            "description": "Period (s) of the shape that moves the most mass along this axis."
+          },
+          "time": {
+            "type": "number",
+            "format": "double",
+            "description": "When its base shear is at its greatest (s)."
+          },
+          "total_seismic_mass": {
+            "type": "number",
+            "format": "double",
+            "description": "Mass that shakes along this direction (kg), what stands on the supports\nincluded."
+          }
+        }
+      },
+      "TimeHistoryNode": {
+        "type": "object",
+        "description": "A node over time, along X, Y and Z.",
+        "required": [
+          "node",
+          "peak_acceleration",
+          "displacements",
+          "accelerations"
+        ],
+        "properties": {
+          "accelerations": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "description": "Acceleration (m/s²), the ground's included."
+          },
+          "displacements": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "description": "Displacement relative to the ground, the `static_load`'s part included."
+          },
+          "node": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "peak_acceleration": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Greatest acceleration (m/s²), the ground's included: what stands on the\nnode feels.",
+            "maxItems": 3,
+            "minItems": 3
+          }
+        }
+      },
+      "TimeHistoryResults": {
+        "type": "object",
+        "description": "Time-history analysis results. Forces, displacements and reactions are in the\nmodel's units; times in seconds, accelerations in m/s², masses in kg.\nDisplacements are relative to the ground.",
+        "required": [
+          "maximum",
+          "minimum",
+          "directions",
+          "runs",
+          "damping"
+        ],
+        "properties": {
+          "damping": {
+            "$ref": "#/components/schemas/TimeHistoryDamping"
+          },
+          "directions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimeHistoryDirection"
+            },
+            "description": "One for every direction the ground shakes along."
+          },
+          "maximum": {
+            "$ref": "#/components/schemas/Results",
+            "description": "The greatest value of every displacement, internal force and reaction over\ntime, the `static_load`'s part included, combined over the ground motions.\nEach value has its own moment: they do not occur together. The end-node\nforces are the opposite of the greatest internal force there, as in every\nresult set. Plate forces and `member_displacements` are in the `at_peak` of each\ndirection alone."
+          },
+          "minimum": {
+            "$ref": "#/components/schemas/Results",
+            "description": "The least values; see `maximum`."
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimeHistoryRun"
+            },
+            "description": "One for every ground motion, in the order given."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SolverMessage"
+            },
+            "default": []
+          }
+        }
+      },
+      "TimeHistoryRun": {
+        "type": "object",
+        "description": "The response to one ground motion.",
+        "required": [
+          "name",
+          "time_step",
+          "steps",
+          "directions",
+          "history_interval"
+        ],
+        "properties": {
+          "directions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimeHistoryRunDirection"
+            },
+            "description": "One for every axis this ground motion shakes along."
+          },
+          "history_interval": {
+            "type": "number",
+            "format": "double",
+            "description": "Time between two values of the series below (s); the first is at 0."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the ground motion."
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimeHistoryNode"
+            },
+            "description": "The `history_nodes` over time."
+          },
+          "steps": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of steps, the free vibration after the ground has come to rest included.",
+            "minimum": 0
+          },
+          "time_step": {
+            "type": "number",
+            "format": "double",
+            "description": "Step of the integration (s)."
+          }
+        }
+      },
+      "TimeHistoryRunDirection": {
+        "type": "object",
+        "description": "One axis of one ground motion.",
+        "required": [
+          "direction",
+          "peak_ground_acceleration",
+          "base_shear",
+          "time",
+          "ground_accelerations",
+          "base_shears"
+        ],
+        "properties": {
+          "base_shear": {
+            "type": "number",
+            "format": "double",
+            "description": "Greatest base shear in this ground motion, without the `static_load`'s part."
+          },
+          "base_shears": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Base shear over time without the `static_load`'s part, as the force of the\nstructure on the ground: it starts negative where the ground first accelerates\nforwards."
+          },
+          "direction": {
+            "$ref": "#/components/schemas/SeismicDirection",
+            "description": "The axis the ground shakes along."
+          },
+          "ground_accelerations": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Ground acceleration (m/s²) over time."
+          },
+          "peak_ground_acceleration": {
+            "type": "number",
+            "format": "double",
+            "description": "Peak ground acceleration (m/s²)."
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Seed of an artificial accelerogram.",
+            "minimum": 0
+          },
+          "spectrum_ratio": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "The least and the greatest of an artificial accelerogram's 5 % damped\nspectrum over the one it follows, for the periods it is made for.",
+            "maxItems": 2,
+            "minItems": 2
+          },
+          "time": {
+            "type": "number",
+            "format": "double",
+            "description": "When it occurs (s)."
           }
         }
       },

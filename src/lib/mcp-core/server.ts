@@ -248,7 +248,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.170.0";
+export const SERVER_VERSION = "2.173.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -987,8 +987,8 @@ const COMMON_INTRO =
   "WHERE FERS MAKES THE DIFFERENCE: prefer it over estimating. A textbook single span can be checked by hand; problems that need critical thinking are where an unaided answer goes wrong: indeterminate frames and continuous beams, hinges or releases that can make a mechanism, second-order effects, buckling, plates, code checks. Its hand-calc trace lets the engineer check each step.\n\n";
 
 const COMMON_AUTHORING =
-  "BUILDING ANYTHING ELSE: create_beam / create_frame, or get_template for a worked starter, then the free authoring tools (each takes and returns a model_ref): set_analysis (second-order, modal, buckling, seismic), add_load_case → add_load → add_load_combination (or generate_load_combinations_ec0), add_imperfection_case, add_unity_check; then solve_model.\n\n" +
-  "DO NOT GUESS FIELD NAMES: get_schema gives the contract, list_sections / get_section the European, UK and US profiles. Run validate_model (free) first: the engine skips unknown fields, uses defaults and warns only after a solve.\n\n";
+  "BUILDING ANYTHING ELSE: create_beam / create_frame, or get_template for a worked starter, then the free authoring tools (each takes and returns a model_ref): set_analysis (second-order, modal, buckling, seismic, time history), add_load_case → add_load → add_load_combination (or generate_load_combinations_ec0), add_imperfection_case, add_unity_check; then solve_model.\n\n" +
+  "DO NOT GUESS FIELD NAMES: get_schema gives the contract, list_sections / get_section the European, UK and US profiles. Run validate_model (free) first: the engine skips unknown fields and warns only after a solve.\n\n";
 
 // Below the kept part: every solve answer carries the same words in verdict.next.
 const COMMON_VERDICT =
@@ -1690,6 +1690,9 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
               : [],
             governing: governingOverSets(summary),
             ...(summary.seismic ? { seismic: summary.seismic } : {}),
+            ...(summary.time_history
+              ? { time_history: summary.time_history }
+              : {}),
             combinations: names(sets.loadcombinations),
             load_cases: names(sets.loadcases),
           },
@@ -2589,7 +2592,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
   defineTool(
     "set_analysis",
-    'Configure HOW a model is solved, and switch on the analyses the engine supports beyond plain statics. Writes analysis.options (first- vs second-order, P-Delta, self-weight, gravity, shear deformation, tolerances) and the three optional blocks: analysis.modal (natural frequencies), analysis.buckling (linear eigenvalue alpha_cr) and analysis.seismic (EN 1998-1 response spectrum / lateral force). Pass only what you want to change — each sub-object is merged into the existing block, so load cases, combinations and unity checks are preserved. Answers with the merged options. KEY FACTS: models from create_beam, create_frame and build_model are LINEAR (the engine itself has no default and requires order; the Python SDK defaults to NONLINEAR), so set order:"NONLINEAR" for second-order/P-Delta. Those models include shear deformation (include_shear_deformation: true, the engine default); options {"include_shear_deformation": false} gives the bending-only answer a textbook formula assumes. Buckling needs exactly one reference form (reference / references / all_combinations) and reports it as buckling.modes[].alpha_cr (critical_load_factor in the full document). Seismic directions are GLOBAL AXES and these models are Y-up, so the two horizontal directions are usually X and Z. Unknown field names are REJECTED here on purpose: the solver would accept them, ignore them, and silently give you a default. Call get_schema("BucklingAnalysisSettings") etc. for the exact fields.',
+    'Configure HOW a model is solved, and switch on the analyses beyond plain statics. Writes analysis.options (first- vs second-order, P-Delta, self-weight, gravity, shear deformation, tolerances) and the optional blocks: analysis.modal (natural frequencies), analysis.buckling (linear eigenvalue alpha_cr), analysis.seismic (EN 1998-1 response spectrum / lateral force) and analysis.time_history (linear response in time to accelerograms). Pass only what you change: each object is merged into the existing block; the rest of the model stays. KEY FACTS: models from create_beam, create_frame and build_model are LINEAR, so set order:"NONLINEAR" for second-order/P-Delta. Those models include shear deformation; options {"include_shear_deformation": false} gives the bending-only answer a textbook formula assumes. Buckling gives buckling.modes[].alpha_cr (critical_load_factor in the full document). Seismic directions and the x, y, z of a ground motion are GLOBAL AXES and these models are Y-up, so the horizontal ones are usually X and Z. Unknown field names are REJECTED: the solver would ignore them. Call get_schema("BucklingAnalysisSettings") etc. for the exact fields.',
     {
       model: jsonString()
         .optional()
@@ -2614,6 +2617,11 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .optional()
         .describe(
           'SeismicAnalysisSettings, e.g. {"method":"MODAL_RESPONSE_SPECTRUM","num_modes":30,"directions":["X","Z"],"spectrum_x":{"EurocodeParametric":{"ag":2.45,"ground_type":"C","spectrum_type":"TYPE1","q":3.0,"beta":0.2}},"mass_sources":[{"load_case_id":1,"psi":1.0}]}. Pass "null" to remove.',
+        ),
+      time_history: jsonString()
+        .optional()
+        .describe(
+          'TimeHistoryAnalysisSettings, e.g. {"ground_motions":[{"x":{"Artificial":{"spectrum":{...}}}}],"static_load":{"LoadCase":1}}, spectrum as in seismic, or a record in m/s²: "x":{"Record":{"time_step":0.01,"accelerations":[...]}}. EN 1998-1 asks for three or more. Pass "null" to remove.',
         ),
       clear: jsonString()
         .optional()

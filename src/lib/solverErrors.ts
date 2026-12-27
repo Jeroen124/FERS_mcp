@@ -109,6 +109,42 @@ const SEISMIC_REFUSALS: Array<{ test: RegExp; key: string }> = [
   },
 ];
 
+/** What a time history is refused for most, in the same way. */
+const TIME_HISTORY_REFUSALS: Array<{ test: RegExp; key: string }> = [
+  {
+    test: /The model has no mass to shake/,
+    key: "solverError.timeHistoryNoMass",
+  },
+  {
+    test: /no mass of the model can move along (?<axis>[XYZ])\b/,
+    key: "solverError.timeHistoryNothingMoves",
+  },
+  {
+    test: /The model has cables \(members (?<members>[^)]+)\)/,
+    key: "solverError.timeHistoryCables",
+  },
+  {
+    test: /has a point load between its ends: member\(s\) (?<members>.+?)\. With no bending/,
+    key: "solverError.timeHistoryTrussLoad",
+  },
+  {
+    test: /The structure does not stand under analysis\.time_history\./,
+    key: "solverError.timeHistoryPastBuckling",
+  },
+  {
+    test: /the ground motions do not all shake the model along the same axes/,
+    key: "solverError.timeHistoryMeanAxes",
+  },
+  {
+    test: /ground_motions, number (?<number>\d+), has none of x, y and z/,
+    key: "solverError.timeHistoryStillMotion",
+  },
+  {
+    test: /time_history\.damping is a ratio, .*: (?<value>\S+) is not from/,
+    key: "solverError.timeHistoryDamping",
+  },
+];
+
 /**
  * `model.nodes`: the solved model's node count, named in an out-of-memory
  * message. Leave it out when the engine meshes plate surfaces, which adds
@@ -259,7 +295,7 @@ export function classifySolverError(
 
   // `message` stays the engine's: it names the fields of the model and what to
   // give, for the AI agents it reaches.
-  for (const { test, key } of SEISMIC_REFUSALS) {
+  for (const { test, key } of [...SEISMIC_REFUSALS, ...TIME_HISTORY_REFUSALS]) {
     const found = test.exec(message);
     if (!found) continue;
     return {
@@ -269,6 +305,12 @@ export function classifySolverError(
       messageParams: { ...found.groups },
       message,
     };
+  }
+
+  // Whatever else stops a time history is said with the node or the member it is
+  // at, which the text for an unstable structure further down would lose.
+  if (/^Time-history analysis error: /.test(message) && !fatalTrap) {
+    return { kind: "solve", fatalTrap: false, messageKey: null, message };
   }
 
   if (/validation failed/i.test(message)) {

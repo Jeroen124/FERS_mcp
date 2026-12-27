@@ -5,6 +5,8 @@
  * about it.
  */
 
+import { NO_RULE } from "./checkTrace";
+
 interface TraceStep {
   label?: string;
   formula?: string;
@@ -66,7 +68,7 @@ export function summarizeAiscResult(
   const checks: Record<string, number> = {};
   const details: NonNullable<AiscSummary["check_details"]> = {};
   for (const s of gov?.trace ?? []) {
-    if (typeof s.value !== "number" || !s.label || s.label === "Governing")
+    if (typeof s.value !== "number" || !s.label || NO_RULE.has(s.label))
       continue;
     checks[s.label] = r3(s.value) as number;
     details[s.label] = {

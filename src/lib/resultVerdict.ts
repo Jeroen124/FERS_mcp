@@ -254,7 +254,8 @@ function checkReason(
   const said = [c.message, gov.message, skipped[0]?.message].find(
     (m): m is string => typeof m === "string" && m !== "",
   );
-  const why = said?.replace(/^not checked:\s*/i, "");
+  // A row's first note is the reason; the rest say how it was read.
+  const why = said?.replace(/^not checked:\s*/i, "").replace(/\.; .*/, ".");
   // A check that selected nothing has an empty trace: NotChecked with the
   // engine's reason since 0.2.144, Green at utilization 0 before.
   const evaluated = list(gov.trace)

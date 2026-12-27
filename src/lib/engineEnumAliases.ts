@@ -81,6 +81,12 @@ export const ENGINE_ENUM_ALIASES: Readonly<
     percent_30: "PERCENT30",
     "100_30": "PERCENT30",
   },
+  GroundMotionCombination: {
+    Envelope: "ENVELOPE",
+    envelope: "ENVELOPE",
+    Mean: "MEAN",
+    mean: "MEAN",
+  },
   ForceUnit: { n: "N", kn: "kN" },
   PressureUnit: { pa: "Pa", kpa: "kPa", mpa: "MPa", gpa: "GPa" },
   SupportConditionType: {
@@ -95,6 +101,38 @@ export const ENGINE_ENUM_ALIASES: Readonly<
     LOCAL: "local",
   },
 };
+
+/** The settings of a seismic analysis and a time history that take a name. */
+const NAMED_SETTINGS: Readonly<Record<string, string>> = {
+  method: "SeismicMethod",
+  modal_combination: "ModalCombination",
+  directional_combination: "DirectionalCombination",
+  spectrum_type: "SpectrumType",
+  mass_formulation: "MassFormulation",
+  combination: "GroundMotionCombination",
+};
+
+/** `settings` with those names, at any depth, as the schema and so a form's options spell them. */
+export function inSchemaSpelling<T>(settings: T): T {
+  if (!settings || typeof settings !== "object") return settings;
+  if (Array.isArray(settings)) {
+    // An accelerogram has thousands of plain numbers.
+    return typeof settings[0] === "object"
+      ? (settings.map(inSchemaSpelling) as T)
+      : settings;
+  }
+  return Object.fromEntries(
+    Object.entries(settings).map(([key, value]: [string, unknown]) => {
+      const aliases = ENGINE_ENUM_ALIASES[NAMED_SETTINGS[key] ?? ""];
+      return [
+        key,
+        typeof value === "string"
+          ? (aliases?.[value] ?? value)
+          : inSchemaSpelling(value),
+      ];
+    }),
+  ) as T;
+}
 
 const setKey = (values: readonly unknown[]) =>
   values.map(String).sort().join("\u0000");

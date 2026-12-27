@@ -231,6 +231,11 @@ const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
     what: "EN 1998-1 response spectrum / lateral force: method, spectra per direction, modal and directional combination, mass sources. Put it at analysis.seismic.",
   },
   {
+    root: "TimeHistoryAnalysisSettings",
+    topic: "analysis",
+    what: "Linear response in time to ground motions, recorded or made to follow a spectrum: damping, mass sources, the load that rests on the structure. Put it at analysis.time_history.",
+  },
+  {
     root: "UnityCheckDefinition",
     topic: "checks",
     what: "Code checks (EC3 or AISC 360 steel, EC5 timber, EC2 or ACI 318 concrete, or a Generic formula). Prefer get_check_schema, which adds a worked example.",
@@ -268,6 +273,100 @@ export function schemaProperties(schemaName: string): Set<string> | null {
     | { properties?: Record<string, unknown> }
     | undefined;
   return schema?.properties ? new Set(Object.keys(schema.properties)) : null;
+}
+
+interface SchemaNode {
+  $ref?: string;
+  properties?: Record<string, SchemaNode>;
+  required?: string[];
+  items?: SchemaNode;
+  oneOf?: SchemaNode[];
+  anyOf?: SchemaNode[];
+  allOf?: SchemaNode[];
+}
+
+/** Follow refs and unions down to the schemas that `pick` takes. */
+function schemasWithin(
+  node: SchemaNode | undefined,
+  pick: (s: SchemaNode) => unknown,
+): SchemaNode[] {
+  if (!node) return [];
+  if (node.$ref) {
+    const name = refName(node.$ref);
+    return schemasWithin(
+      name ? (ALL_SCHEMAS[name] as SchemaNode) : undefined,
+      pick,
+    );
+  }
+  if (pick(node)) return [node];
+  return (node.oneOf ?? node.anyOf ?? node.allOf ?? []).flatMap((s) =>
+    schemasWithin(s, pick),
+  );
+}
+
+export interface Misfits {
+  /** Fields the schema does not define, each with the ones it does there. */
+  unknown: { path: string; known: string[] }[];
+  /** Fields the schema asks for that are not there. */
+  missing: string[];
+}
+
+/**
+ * Where a value and its schema disagree about field names, at any depth, as
+ * dotted paths. Of an enum with data, or any other union, the variant that fits
+ * the value best counts.
+ */
+export function schemaMisfits(value: unknown, schemaName: string): Misfits {
+  return misfitsOf(value, ALL_SCHEMAS[schemaName] as SchemaNode, "");
+}
+
+function misfitsOf(
+  value: unknown,
+  node: SchemaNode | undefined,
+  at: string,
+): Misfits {
+  const all: Misfits = { unknown: [], missing: [] };
+  const add = (more: Misfits) => {
+    all.unknown.push(...more.unknown);
+    all.missing.push(...more.missing);
+    return all;
+  };
+  if (Array.isArray(value)) {
+    const items = schemasWithin(node, (s) => s.items)[0]?.items;
+    // A record can hold 50,000 plain numbers.
+    if (!schemasWithin(items, (s) => s.properties ?? s.items).length)
+      return all;
+    value.forEach((v, i) => add(misfitsOf(v, items, `${at}[${i}]`)));
+    return all;
+  }
+  if (typeof value !== "object" || value === null) return all;
+
+  const fits = schemasWithin(node, (s) => s.properties).map((schema) => {
+    const fields = schema.properties!;
+    const fit: Misfits = { unknown: [], missing: [] };
+    const path = (field: string) => (at ? `${at}.${field}` : field);
+    for (const field of Object.keys(value)) {
+      if (!(field in fields))
+        fit.unknown.push({ path: path(field), known: Object.keys(fields) });
+    }
+    for (const field of schema.required ?? []) {
+      if ((value as Record<string, unknown>)[field] == null)
+        fit.missing.push(path(field));
+    }
+    return { fields, fit, off: fit.unknown.length + fit.missing.length };
+  });
+  const best = fits.sort((a, b) => a.off - b.off)[0];
+  if (!best) return all;
+  if (fits.length > 1 && best.fit.unknown.length) {
+    const known = [...new Set(fits.flatMap((f) => Object.keys(f.fields)))];
+    best.fit.unknown.forEach((u) => (u.known = known));
+  }
+  add(best.fit);
+  for (const [field, v] of Object.entries(value)) {
+    if (field in best.fields)
+      add(misfitsOf(v, best.fields[field], at ? `${at}.${field}` : field));
+  }
+  return all;
 }
 
 /** The curated index: what to ask for, and how big each answer is. */
