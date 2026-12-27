@@ -388,6 +388,7 @@ export function modelWarnings(data: FERS): ModelWarning[] {
         lc.member_point_moments,
         lc.surface_loads,
         lc.plate_pressures,
+        lc.temperature_loads,
       ].every((loads) => (loads?.length ?? 0) === 0),
   );
   if (emptyCases.length > 0) {

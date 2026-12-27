@@ -5,7 +5,7 @@
  * (i.e. the CEN-default National Annex):
  *   γ_G = 1.35 unfavorable / 1.00 favorable, γ_Q = 1.50,
  *   ψ0 = 0.7 imposed loads (categories A–D), ψ0 = 0.5 snow (sites ≤ 1000 m
- *   above sea level), ψ0 = 0.6 wind (EN 1990 Table A1.1 / A1.2(B)).
+ *   above sea level), ψ0 = 0.6 wind and temperature (EN 1990 Table A1.1 / A1.2(B)).
  * National Annexes may override these — generated factors stay editable in
  * the Load Combinations table.
  *
@@ -13,12 +13,13 @@
  * characteristic combination (6.14b). Every variable load case takes a turn
  * as the leading action Q_k,1 (γ_Q · 1.0); the remaining variable cases enter
  * as accompanying actions (γ_Q · ψ0). Of the wind cases a combination holds one:
- * "Wind +X" and "Wind -X" together would cancel.
+ * "Wind +X" and "Wind -X" together would cancel. Of the temperature cases it holds
+ * one or none: heat pushes on one member and relieves the next.
  */
 import type { LoadCombination, LoadCaseFactor, LoadDuration } from "~/types";
 import { freeName } from "./resultNames";
 
-export type ActionType = "G" | "Q" | "S" | "W";
+export type ActionType = "G" | "Q" | "S" | "W" | "T";
 type VariableActionType = Exclude<ActionType, "G">;
 type VariableCase = GeneratorLoadCase & { actionType: VariableActionType };
 
@@ -49,13 +50,14 @@ export const PSI0: Record<VariableActionType, number> = {
   Q: 0.7,
   S: 0.5,
   W: 0.6,
+  T: 0.6,
 };
 
 /**
  * What the timber check (EN 1995-1-1) reads from a load case: its load-duration
- * class (Table 2.2's examples) and ψ2 (EN 1990 Table A1.1: imposed categories
- * A/B, snow at sites up to 1000 m, wind). A permanent action is fully
- * quasi-permanent.
+ * class (Table 2.2's examples; for temperature DIN EN 1995-1-1/NA) and ψ2 (EN 1990
+ * Table A1.1: imposed categories A/B, snow at sites up to 1000 m, wind,
+ * temperature). A permanent action is fully quasi-permanent.
  */
 export const TIMBER_ACTION_DEFAULTS: Record<
   ActionType,
@@ -65,6 +67,7 @@ export const TIMBER_ACTION_DEFAULTS: Record<
   Q: { load_duration: "MediumTerm", psi_2: 0.3 },
   S: { load_duration: "ShortTerm", psi_2: 0 },
   W: { load_duration: "ShortTerm", psi_2: 0 },
+  T: { load_duration: "MediumTerm", psi_2: 0 },
 };
 
 /** Fills a case's duration and ψ2 from its action type; a value already set stays. */
@@ -92,6 +95,10 @@ const round = (x: number): number => Math.round(x * 1000) / 1000;
 export const WIND_WORD =
   /\bwind(?!ow|ing|en|e\b|lass|\W*turbine)|wind\b(?!\W*turbine)/;
 
+/** A temperature, not a "temporary" load or "thermal insulation", which is a weight. */
+export const TEMPERATURE_WORD =
+  /temp[eé]rat|\bthermal(?!\W*insul)|[δ∆]\s?t(?![a-z])|\btemp\b(?=[\s.]*([-+−]|\d|$))/;
+
 /** The action type a load case's name states, or null where it does not tell. */
 export function actionTypeInName(name: string): ActionType | null {
   const n = name.toLowerCase().replace(/_/g, " ");
@@ -103,6 +110,11 @@ export function actionTypeInName(name: string): ActionType | null {
     return "G";
   if (/snow|sneeuw/.test(n)) return "S";
   if (WIND_WORD.test(n)) return "W";
+  if (
+    TEMPERATURE_WORD.test(n) ||
+    /^tk?\d*(?=$|[\s_:(+−-])(?!\W*(beam|section|slab|stub))/.test(n)
+  )
+    return "T";
   // The self-weight case build_model adds; beside "wind" it is a direction.
   if (/\bsw\b/.test(n)) return "G";
   return /\blive\b|imposed/.test(n) ? "Q" : null;
@@ -132,6 +144,7 @@ export function generateEc0Combinations(
     (c): c is VariableCase => c.actionType !== "G",
   );
   const windCases = variable.filter((c) => c.actionType === "W");
+  const temperatures = variable.filter((c) => c.actionType === "T");
 
   const out: LoadCombination[] = [];
   const usedNames = new Set(takenNames);
@@ -161,16 +174,35 @@ export function generateEc0Combinations(
 
   const label = (c: GeneratorLoadCase) => c.name || `LC ${c.id}`;
 
-  /** The variable cases that act together with `lead`, once per wind case. */
+  /**
+   * The variable cases that act together with `lead`: once per wind case, without a
+   * temperature and once per temperature case.
+   */
   const setsLedBy = (
     lead: VariableCase,
   ): { title: string; acting: VariableCase[] }[] => {
-    const title = `leading ${label(lead)}`;
-    if (windCases.length < 2) return [{ title, acting: variable }];
-    return (lead.actionType === "W" ? [lead] : windCases).map((wind) => ({
-      title: wind === lead ? title : `${title}, with ${label(wind)}`,
-      acting: variable.filter((c) => c.actionType !== "W" || c === wind),
-    }));
+    const winds = windCases.includes(lead) ? [lead] : windCases;
+    const heats = temperatures.includes(lead)
+      ? [lead]
+      : [null, ...temperatures];
+    return heats.flatMap((heat) =>
+      (winds.length ? winds : [null]).map((wind) => {
+        const beside = [windCases.length > 1 ? wind : null, heat].filter(
+          (c): c is VariableCase => c !== null && c !== lead,
+        );
+        return {
+          title:
+            `leading ${label(lead)}` +
+            (beside.length ? `, with ${beside.map(label).join(" and ")}` : ""),
+          acting: variable.filter(
+            (c) =>
+              c === wind ||
+              c === heat ||
+              (c.actionType !== "W" && c.actionType !== "T"),
+          ),
+        };
+      }),
+    );
   };
 
   if (includeUls) {

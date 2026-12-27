@@ -17,6 +17,7 @@ import {
   type Dof,
 } from "~/lib/mcp-modelBuilders";
 import { PERMANENT_CASE_NAME } from "~/lib/selfWeight";
+import { expansionPerCelsius } from "~/lib/thermalExpansion";
 
 import { connectBars, type Anchor, type Bar, type Topology } from "./connect";
 import { resolveMaterial, type ResolvedMaterial } from "./materials";
@@ -700,6 +701,7 @@ export function toAnalysisModel(
           yield_stress,
           ...(ultimate_stress ? { ultimate_stress } : {}),
           family,
+          thermal_expansion: expansionPerCelsius({ family, name, e_mod }),
           ...(concrete ? { concrete } : {}),
         }),
       ),

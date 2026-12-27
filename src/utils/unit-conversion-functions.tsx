@@ -92,3 +92,10 @@ export function getDensityScaleFactor(
       return 1;
   }
 }
+
+/** Kelvin per degree, of a difference in temperature. */
+export function getTemperatureScaleFactor(
+  temperatureUnit: string | undefined | null,
+): number {
+  return temperatureUnit === "fahrenheit" ? 5 / 9 : 1;
+}

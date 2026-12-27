@@ -17,6 +17,7 @@ import {
 } from "./modelTree";
 import { inRow, rowIdOf } from "./loadRowIds";
 import { connectedNodeIds } from "./modelSanity";
+import { withoutTargets } from "./temperatureLoads";
 
 /** What a node is called from now on; null when it is gone. */
 export type NumberOf = (id: number) => number | null;
@@ -115,6 +116,12 @@ export function mapNodeNumbers(data: FERS, numberOf: NumberOf): FERS {
           ? !goneSurfaces.has(target.surface_id)
           : !goneElements.has(target.plate_element_id),
       ),
+    }),
+    ...(lc.temperature_loads && {
+      temperature_loads: withoutTargets(lc.temperature_loads, {
+        surfaces: goneSurfaces,
+        elements: goneElements,
+      }),
     }),
   });
 

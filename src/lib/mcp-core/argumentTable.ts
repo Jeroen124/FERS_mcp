@@ -307,6 +307,12 @@ export const SAID: Record<string, Row[]> = {
     ["end_position", "end_frac"],
     ["fraction x distance distance_from_start", "position"],
     ["plate plate_id plate_surface plate_surface_id slab", "surface_id"],
+    [
+      "delta_t dt temperature temperature_change temperature_difference delta_temperature",
+      "magnitude",
+    ],
+    ["gradient temperature_gradient", "delta_t_y delta_t_z"],
+    ["member_set set_id", "member_set_id"],
     along("x"),
     along("y"),
     along("z"),

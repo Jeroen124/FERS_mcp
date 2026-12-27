@@ -12,6 +12,7 @@ import {
   getDensityScaleFactor,
   getLengthScaleFactor,
   getPressureScaleFactor,
+  getTemperatureScaleFactor,
 } from "~/utils/unit-conversion-functions";
 import { PLATE_LAYERS } from "~/lib/plateReinforcement";
 import type {
@@ -174,14 +175,14 @@ export function plateReinforcementToModelUnits(
 }
 
 /**
- * A material (Pa, kg/m³) as the model stores it. Its timber or concrete block
- * names a strength class, which has no unit, or gives f_ck or f'c.
+ * A material (Pa, kg/m³, per °C) as the model stores it. Its timber or concrete
+ * block names a strength class, which has no unit, or gives f_ck or f'c.
  */
 export function materialToModelUnits<T extends Partial<Material>>(
   si: T,
   data: WithUnits,
 ): T {
-  const densityUnit = data?.settings?.unit_settings?.densityUnit;
+  const { densityUnit, temperatureUnit } = data?.settings?.unit_settings ?? {};
   const stress = () => 1 / stressToSI(1, data);
   const stresses = scaled(
     si,
@@ -190,8 +191,13 @@ export function materialToModelUnits<T extends Partial<Material>>(
   );
   if (si.concrete)
     stresses.concrete = scaled(si.concrete, { f_ck: 1, fc_prime: 1 }, stress);
-  return scaled(
+  const expansion = scaled(
     stresses,
+    { thermal_expansion: 1 } as Partial<Record<keyof T, number>>,
+    () => getTemperatureScaleFactor(temperatureUnit),
+  );
+  return scaled(
+    expansion,
     { density: 1 } as Partial<Record<keyof T, number>>,
     () => 1 / getDensityScaleFactor(densityUnit),
   );

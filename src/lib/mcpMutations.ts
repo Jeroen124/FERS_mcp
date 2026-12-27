@@ -47,6 +47,19 @@ import {
   type AsceAction,
 } from "~/lib/asce7Combinations";
 import { solveAssumptions } from "~/lib/solveAssumptions";
+import {
+  degreeOf,
+  heatedMembers,
+  heatedPlates,
+  materialsReached,
+  materialsWithoutExpansion,
+  targetName,
+  temperatureProblems,
+  usualExpansion,
+} from "~/lib/temperatureLoads";
+import { getPlateSurfaces } from "~/lib/modelTree";
+import type { TemperatureLoad, TemperatureTarget } from "~/types";
+import type FERS from "~/types/extendedFERS";
 
 export type MutationResult =
   | { ok: true; model: Record<string, unknown>; info?: Record<string, unknown> }
@@ -514,20 +527,28 @@ export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
   const id = nextId(cases);
   const earlier = cases.map((c) => Number(c?.id));
   const winds = windCasesOf(cases);
+  const apart = [...winds, ...temperatureCasesOf(cases)];
   const isWind = windCasesOf([{ id, name }]).length > 0;
+  const heat = temperatureCasesOf([{ id, name }]);
   cases.push({ id, name, ...structuredClone(EMPTY_LOAD_ARRAYS) });
-  // The builders' own combinations promise every load case; of the winds, one.
+  // The builders' own combinations promise every load case; of the winds, one,
+  // and a temperature only where it is alone.
   const addedTo: string[] = [];
   let otherWind: string | undefined;
+  let note: string | undefined;
   for (const c of listOf(analysis, "load_combinations")) {
     const factors = listOf(c, "load_case_factors");
     const lists = (caseId: number) =>
       factors.some((f) => f.load_case_id === caseId);
     const factor = autoCombinationFactor(
       c,
-      earlier.filter((e) => lists(e) || !winds.some((w) => w.id === e)),
+      earlier.filter((e) => lists(e) || !apart.some((a) => a.id === e)),
     );
     if (factor === null) continue;
+    if (heat.length && factors.length) {
+      note = temperatureLeftOutNote(heat);
+      continue;
+    }
     const wind = isWind && winds.find((w) => lists(w.id));
     if (wind) {
       otherWind = `${wind.id} "${wind.name}"`;
@@ -536,19 +557,47 @@ export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
     factors.push({ load_case_id: id, factor });
     addedTo.push(String(c.name));
   }
+  const out = takeTemperaturesOut(analysis);
+  if (out.length) note = temperatureLeftOutNote(out);
+  if (otherWind)
+    note = `In no combination yet: the automatic ones hold wind case ${otherWind}, and opposite winds in one combination cancel. ${ONCE_LOADED}`;
   return {
     ok: true,
     model: parsed.model,
     info: {
       load_case_id: id,
       ...(addedTo.length ? { added_to_combinations: addedTo } : {}),
-      ...(otherWind
-        ? {
-            note: `In no combination yet: the automatic ones hold wind case ${otherWind}, and opposite winds in one combination cancel. Once its loads are in, call generate_load_combinations_ec0 with replace_existing.`,
-          }
-        : {}),
+      ...(note ? { note } : {}),
     },
   };
+}
+
+const ONCE_LOADED =
+  "Once its loads are in, call generate_load_combinations_ec0 with replace_existing.";
+
+/** Heat relieves one member and loads the next, so no set may exist only with it. */
+export const temperatureLeftOutNote = (
+  cases: { id: number; name: string }[],
+): string =>
+  `Temperature case ${cases.map((c) => `${c.id} "${c.name}"`).join(", ")} is in no combination yet: heat relieves one member where it loads the next, so each set must also exist without it. ${ONCE_LOADED}`;
+
+/**
+ * Takes the temperature cases out of the builders' own combinations wherever another
+ * case stands beside them. "Summer" went in like any other case until it got its load.
+ */
+function takeTemperaturesOut(analysis: Doc): { id: number; name: string }[] {
+  const heat = temperatureCasesOf(listOf(analysis, "load_cases"));
+  const isHeat = (f: Doc) => heat.some((c) => c.id === f.load_case_id);
+  const out = new Set<unknown>();
+  for (const c of listOf(analysis, "load_combinations")) {
+    const factors = listOf(c, "load_case_factors");
+    const listed = factors.map((f) => Number(f.load_case_id));
+    if (autoCombinationFactor(c, listed) === null) continue;
+    if (!factors.some(isHeat) || factors.every(isHeat)) continue;
+    for (const f of factors.filter(isHeat)) out.add(f.load_case_id);
+    c.load_case_factors = factors.filter((f) => !isHeat(f));
+  }
+  return heat.filter((c) => out.has(c.id));
 }
 
 /**
@@ -589,7 +638,8 @@ export type LoadKind =
   | "member_point_force"
   | "member_point_moment"
   | "surface"
-  | "plate_pressure";
+  | "plate_pressure"
+  | "temperature";
 
 /** Which load array each kind appends to — this is what decides the physics. */
 const LOAD_ARRAY: Record<LoadKind, string> = {
@@ -600,6 +650,7 @@ const LOAD_ARRAY: Record<LoadKind, string> = {
   member_point_moment: "member_point_moments",
   surface: "surface_loads",
   plate_pressure: "plate_pressures",
+  temperature: "temperature_loads",
 };
 
 export interface AddLoadArgs {
@@ -624,6 +675,9 @@ export interface AddLoadArgs {
   surface_id?: unknown;
   plate_element_id?: unknown;
   projected?: unknown;
+  member_set_id?: unknown;
+  delta_t_y?: unknown;
+  delta_t_z?: unknown;
 }
 
 export function addLoad(args: AddLoadArgs): MutationResult {
@@ -652,6 +706,8 @@ export function addLoad(args: AddLoadArgs): MutationResult {
       }.`,
     );
   }
+
+  if (kind === "temperature") return addTemperature(model, lc, args);
 
   const magnitude = coerceNumber(args.magnitude);
   if (magnitude === undefined)
@@ -832,6 +888,160 @@ export function addLoad(args: AddLoadArgs): MutationResult {
   };
 }
 
+/** What a temperature is put on, by the argument that names it. */
+const TEMPERATURE_TARGETS = [
+  ["member", (member_id) => ({ kind: "Member", member_id })],
+  ["member_set_id", (member_set_id) => ({ kind: "MemberSet", member_set_id })],
+  ["surface_id", (surface_id) => ({ kind: "Surface", surface_id })],
+  [
+    "plate_element_id",
+    (plate_element_id) => ({ kind: "Element", plate_element_id }),
+  ],
+] as const satisfies [keyof AddLoadArgs, (id: number) => TemperatureTarget][];
+
+function addTemperature(
+  model: Doc,
+  lc: Doc,
+  args: AddLoadArgs,
+): MutationResult {
+  const number = (key: keyof AddLoadArgs) => coerceNumber(args[key]);
+  const change = number("magnitude") ?? 0;
+  const delta_t_y = number("delta_t_y") ?? 0;
+  const delta_t_z = number("delta_t_z") ?? 0;
+  const differs = delta_t_y !== 0 || delta_t_z !== 0;
+  if (!change && !differs)
+    return fail(
+      'kind "temperature" requires `magnitude`: how much warmer, below zero how much cooler. Or delta_t_y / delta_t_z, where one face is warmer than the other.',
+    );
+
+  // Left unsaid, these would heat a whole member, or the whole model.
+  const astray = [
+    number("node") !== undefined && "node",
+    args.polygon != null && args.polygon !== "" && "polygon",
+    !!number("position") && "position",
+    !!number("start_frac") && "start_frac",
+    (number("end_frac") ?? 1) !== 1 && "end_frac",
+    (number("end_magnitude") ?? change) !== change && "end_magnitude",
+    (number("direction_x") || number("direction_y") || number("direction_z")) &&
+      "direction_x/y/z",
+  ].filter(Boolean);
+  if (astray.length)
+    return fail(
+      `A temperature takes no ${astray.join(", ")}: it heats a whole member, member_set_id or surface_id, or without one the whole model. Where one face is warmer than the other, use delta_t_y and delta_t_z.`,
+    );
+  const named = TEMPERATURE_TARGETS.filter(
+    ([key]) => number(key) !== undefined,
+  );
+  if (named.length > 1)
+    return fail(
+      `Give one of ${named.map(([key]) => key).join(", ")}: a temperature load heats one thing. Loads on the same member add up.`,
+    );
+
+  const data = model as unknown as FERS;
+  const target: TemperatureTarget = named.length
+    ? named[0][1](number(named[0][0])!)
+    : { kind: "Model" };
+  const members = model.model ? heatedMembers(data, target) : [];
+  const plates = model.model ? heatedPlates(data, target) : [];
+  // The mesher numbers a surface's elements, so this one may be on any of them.
+  const meshed =
+    target.kind === "Element" && !plates.length ? getPlateSurfaces(data) : [];
+  const stretch = members.filter((m) => m.member_type !== "Rigid");
+  if (!stretch.length && !plates.length && !meshed.length)
+    return fail(
+      `Nothing to heat in ${targetName(target)}: it is not in this model, or holds only Rigid links, which have no material.`,
+    );
+  if (
+    differs &&
+    members.every((m) => m.member_type !== "Normal") &&
+    [...plates, ...meshed].every((p) => p.behavior === "Membrane")
+  )
+    return fail(
+      `${targetName(target)} does not bend (${members[0]?.member_type ?? "Membrane"}), so a difference between its faces does nothing: leave out delta_t_y and delta_t_z.`,
+    );
+
+  const before = new Set(temperatureProblems(data).map((p) => p.message));
+  const loads = listOf(lc, LOAD_ARRAY.temperature);
+  const load: TemperatureLoad = {
+    id: nextId(loads),
+    target,
+    ...(change ? { delta_t: change } : {}),
+    ...(delta_t_y ? { delta_t_y } : {}),
+    ...(delta_t_z ? { delta_t_z } : {}),
+  };
+  loads.push(load);
+
+  const onSurfaces = meshed.map(({ id }) => ({
+    ...load,
+    target: { kind: "Surface" as const, surface_id: id },
+  }));
+  const filledIn: string[] = [];
+  for (const m of [
+    ...materialsWithoutExpansion(data),
+    ...materialsReached(data, onSurfaces),
+  ]) {
+    if (m.thermal_expansion != null) continue;
+    const usual = usualExpansion(m, data);
+    if (usual === null) continue;
+    m.thermal_expansion = usual;
+    filledIn.push(m.name);
+  }
+  const problem = temperatureProblems(data).find((p) => !before.has(p.message));
+  if (problem) {
+    const how = problem.path.startsWith("model.")
+      ? ' To do so: create_section with apply_to, its material as {"preset":…,"thermal_expansion":…} and, for a section of your own, h_mm and b_mm; or change the model\'s JSON.'
+      : "";
+    return fail(`${problem.message}.${how}`);
+  }
+
+  const degree = degreeOf(data);
+  const warmer = (by: number) =>
+    `${Math.abs(by)} ${degree} ${by < 0 ? "cooler" : "warmer"}`;
+  const count = (n: number, what: string) =>
+    n ? [`${n} ${what}${n > 1 ? "s" : ""}`] : [];
+  const what =
+    targetName(target) +
+    (target.kind === "Model" || target.kind === "MemberSet"
+      ? ` (${[...count(stretch.length, "member"), ...count(plates.length, "plate")].join(", ")})`
+      : "");
+  const isApart = en1990KindOf({ ...lc, action: undefined }) === "T";
+  const out = takeTemperaturesOut(model.analysis as Doc);
+  const note = [
+    out.length
+      ? temperatureLeftOutNote(out)
+      : !isApart &&
+        `It comes with the other loads of load case ${lc.id} "${lc.name}" in every combination, also where it relieves. A case of its own (add_load_case "T - Heating") keeps them apart.`,
+    filledIn.length &&
+      `${filledIn.join(", ")} had no thermal_expansion: the usual value is filled in.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return {
+    ok: true,
+    model,
+    info: {
+      load_id: load.id,
+      added_to: `analysis.load_cases[id=${lc.id}].${LOAD_ARRAY.temperature}`,
+      applied: [
+        change && `${what} ${warmer(change)}`,
+        delta_t_y &&
+          `${what}: the local +y face ${warmer(delta_t_y)} than the -y face`,
+        delta_t_z &&
+          `${what}: the local +z face ${warmer(delta_t_z)} than the -z face`,
+      ]
+        .filter(Boolean)
+        .join("; "),
+      thermal_expansion: Object.fromEntries(
+        materialsReached(data, [load, ...onSurfaces]).map((m) => [
+          m.name,
+          `${m.thermal_expansion} per ${degree}`,
+        ]),
+      ),
+      ...(note ? { note } : {}),
+    },
+  };
+}
+
 export interface AddCombinationArgs {
   model: unknown;
   name: unknown;
@@ -993,6 +1203,7 @@ const EN_SYMBOLS: Record<string, ActionType> = {
   Q: "Q",
   S: "S",
   W: "W",
+  T: "T",
 };
 
 export interface GenerateEc0Args {
@@ -1029,7 +1240,7 @@ export function generateLoadCombinationsEc0(
     args.actions,
     cases,
     EN_SYMBOLS,
-    "G, Q, S or W",
+    "G, Q, S, W or T",
   );
   if (!given.ok) return given;
   const { declared } = given;
@@ -1065,7 +1276,10 @@ export function generateLoadCombinationsEc0(
   const assumed = cases.filter((c) => !declared.has(c.id as number));
   const unknown = assumed.filter(
     (c) =>
-      !c.action && !guessAsceAction(nameOf(c)) && !actionTypeInName(nameOf(c)),
+      !c.action &&
+      kindOf(c.id) === "Q" &&
+      !guessAsceAction(nameOf(c)) &&
+      !actionTypeInName(nameOf(c)),
   );
   const renamed = assumed.filter(
     (c) =>
@@ -1084,9 +1298,12 @@ export function generateLoadCombinationsEc0(
     seismic.length &&
       `Load case ${list(seismic)} is an earthquake load: the seismic situation of EN 1990 (6.12) is not made here, and it went in as ${kindOf(seismic[0].id)}.`,
   ].filter(Boolean);
-  const windNote = oneWindNote(
-    generatorCases.filter((c) => c.actionType === "W"),
-  );
+  const note = [
+    oneWindNote(generatorCases.filter((c) => c.actionType === "W")),
+    temperatureNote(generatorCases.filter((c) => c.actionType === "T")),
+  ]
+    .filter(Boolean)
+    .join(" ");
   // The timber check's k_mod and creep read these; a value given stays.
   analysis.load_cases = withTimberDefaults(
     cases.map((c) =>
@@ -1115,7 +1332,7 @@ export function generateLoadCombinationsEc0(
         };
       }),
       ...(warnings.length ? { warning: warnings.join(" ") } : {}),
-      ...(windNote ? { note: windNote } : {}),
+      ...(note ? { note } : {}),
       combinations: generated.map((c) => ({
         id: c.id,
         name: c.name,
@@ -1126,18 +1343,32 @@ export function generateLoadCombinationsEc0(
 }
 
 const sourceOf = (loadCase: Doc | undefined): string =>
-  loadCase?.action ? "saved on the case" : "guessed from the name";
+  loadCase?.action
+    ? "saved on the case"
+    : loadCase &&
+        en1990KindOf(loadCase) !== en1990KindOf({ name: String(loadCase.name) })
+      ? "its loads: only temperatures"
+      : "guessed from the name";
 
-/** The cases that count as wind, by their saved action or else their name. */
-export const windCasesOf = (cases: Doc[]): { id: number; name: string }[] =>
-  cases
-    .filter((c) => en1990KindOf(c) === "W")
-    .map((c) => ({ id: c.id as number, name: String(c.name) }));
+/** The cases of one kind, by their saved action, their name or what they hold. */
+const casesOf =
+  (kind: ActionType) =>
+  (cases: Doc[]): { id: number; name: string }[] =>
+    cases
+      .filter((c) => en1990KindOf(c) === kind)
+      .map((c) => ({ id: c.id as number, name: String(c.name) }));
+export const windCasesOf = casesOf("W");
+export const temperatureCasesOf = casesOf("T");
 
 /** One wind case at a time is right for +X and -X, not for roof and walls. */
 export const oneWindNote = (winds: { id: number; name: string }[]): string =>
   winds.length > 1
     ? `Each combination holds one wind case of ${winds.map((c) => `${c.id} "${c.name}"`).join(", ")}. Wind loads that act at the same time belong in one load case.`
+    : "";
+
+const temperatureNote = (heat: { id: number; name: string }[]): string =>
+  heat.length
+    ? `Each set is there without a temperature, and again with ${heat.length > 1 ? "one of " : ""}${heat.map((c) => `${c.id} "${c.name}"`).join(", ")}: heat relieves one member where it loads the next.`
     : "";
 
 // ─── ASCE 7-22 combination generator ─────────────────────────────────────────
@@ -1168,6 +1399,8 @@ const ASCE_SYMBOLS: Record<string, AsceAction | null> = {
   WIND: "Wind",
   E: "Seismic",
   SEISMIC: "Seismic",
+  T: "Temperature",
+  TEMPERATURE: "Temperature",
   NONE: null,
 };
 
@@ -1194,7 +1427,7 @@ export function generateLoadCombinationsAsce7(
     args.actions,
     cases,
     ASCE_SYMBOLS,
-    "D, L, Lr, S, R, W or E (or Dead, Live, RoofLive, Snow, Rain, Wind, Seismic), or none to leave the case out",
+    "D, L, Lr, S, R, W, E or T (or Dead, Live, RoofLive, Snow, Rain, Wind, Seismic, Temperature), or none to leave the case out",
   );
   if (!given.ok) return given;
   const { declared } = given;
@@ -1218,7 +1451,7 @@ export function generateLoadCombinationsAsce7(
         : ` (saved as ${String(saved)})`;
     };
     return fail(
-      `Load case ${open.map((c) => `${c.id} "${c.name}"${why(c.id)}`).join(", ")}: say which ASCE 7 action each is. Its name does not tell, or says something else than what was saved; ask the user where you do not know. In actions, as {"${open[0].id}":"…"}: D, L, Lr, S, R, W or E, or none to leave it out of every combination.`,
+      `Load case ${open.map((c) => `${c.id} "${c.name}"${why(c.id)}`).join(", ")}: say which ASCE 7 action each is. Its name does not tell, or says something else than what was saved; ask the user where you do not know. In actions, as {"${open[0].id}":"…"}: D, L, Lr, S, R, W, E or T, or none to leave it out of every combination.`,
     );
   }
   if (!classified.some((c) => c.action === "Dead")) {
@@ -1256,6 +1489,11 @@ export function generateLoadCombinationsAsce7(
   if (leftOut.length)
     warnings.push(
       `In no combination: load case ${leftOut.map((c) => `${c.id} "${c.name}"`).join(", ")}.`,
+    );
+  const heat = classified.filter((c) => c.action === "Temperature");
+  if (heat.length)
+    warnings.push(
+      `Temperature case ${heat.map((c) => `${c.id} "${c.name}"`).join(", ")} is in no combination: ASCE 7 leaves its factor to the engineer, at least 1.0 in strength design (§2.3.4) and 0.75 beside other variable loads in allowable stress design (§2.4.4). Add those with add_load_combination, one temperature in each.`,
     );
   if (args.sds == null && classified.some((c) => c.action === "Seismic"))
     warnings.push("sds was not given: E_v = 0.2·S_DS·D is 0 in every row.");

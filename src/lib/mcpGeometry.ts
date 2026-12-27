@@ -44,6 +44,8 @@ import {
   listOf,
   nextId,
   oneWindNote,
+  temperatureCasesOf,
+  temperatureLeftOutNote,
   parseJsonArg,
   parseModel,
   windCasesOf,
@@ -2122,8 +2124,9 @@ export function buildModel(args: BuildModelArgs): MutationResult {
       }
       const badKeys = Object.keys(raw).filter((k) => !LOAD_CASE_KEYS.has(k));
       if (badKeys.length) {
+        const heat = badKeys.some((k) => /temp|therm|delta_?t|heat/i.test(k));
         return fail(
-          `loads[${ci}]: unknown key(s) ${badKeys.join(", ")}. Valid: name, udl, nodal_loads, nodal_moments, point_loads.`,
+          `loads[${ci}]: unknown key(s) ${badKeys.join(", ")}. Valid: name, udl, nodal_loads, nodal_moments, point_loads.${heat ? ' A temperature goes on afterwards, with add_load (kind "temperature") on the model_ref.' : ""}`,
         );
       }
       const name =
@@ -2428,13 +2431,18 @@ export function buildModel(args: BuildModelArgs): MutationResult {
     }
   } else {
     const winds = windCasesOf(load_cases);
+    const heat = temperatureCasesOf(load_cases);
+    const others = load_cases.filter((c) => !heat.some((h) => h.id === c.id));
+    const acting = others.length ? others : load_cases.slice(0, 1);
+    const leftOut = heat.filter((h) => !acting.some((c) => c.id === h.id));
     load_combinations.push(
       ...defaultCombinations(
-        load_cases.map((c) => c.id),
+        acting.map((c) => c.id),
         winds,
       ),
     );
     if (winds.length > 1) warnings.push(oneWindNote(winds));
+    if (leftOut.length) warnings.push(temperatureLeftOutNote(leftOut));
   }
 
   // ── analysis options ──

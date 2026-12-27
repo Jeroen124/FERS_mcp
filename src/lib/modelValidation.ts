@@ -36,7 +36,9 @@ import {
 } from "~/lib/section/sectionSize";
 import { withOwnNames } from "~/lib/resultNames";
 import { loadCasesNotCombined } from "~/lib/resultVerdict";
+import { temperatureProblems } from "~/lib/temperatureLoads";
 import type { Material } from "~/types";
+import type FERS from "~/types/extendedFERS";
 
 export type Severity = "error" | "warning";
 
@@ -392,6 +394,26 @@ function validateReferences(doc: Doc, problems: ValidationProblem[]) {
         ),
       );
     }
+    (lc?.temperature_loads ?? []).forEach?.((l: Doc, j: number) => {
+      const target = l?.target;
+      const path = `${at}.temperature_loads[${j}].target`;
+      if (target?.kind === "Member")
+        checkRef(
+          target.member_id,
+          memberIds,
+          `${path}.member_id`,
+          "member",
+          problems,
+        );
+      if (target?.kind === "MemberSet")
+        checkRef(
+          target.member_set_id,
+          idsOf(model.member_sets),
+          `${path}.member_set_id`,
+          "member set",
+          problems,
+        );
+    });
   });
 
   (analysis.load_combinations ?? []).forEach?.((c: Doc, i: number) =>
@@ -873,6 +895,11 @@ export function validateModelDeep(jsonData: string): ValidationReport {
   warnSteelModulus(doc as Doc, problems);
   warnSectionSize(doc as Doc, problems);
   warnPlateThickness(doc as Doc, problems);
+  // These read the model as typed, so only once it is.
+  if (!problems.some((p) => p.severity === "error")) {
+    for (const p of temperatureProblems(doc as FERS))
+      problems.push({ ...p, severity: "error" });
+  }
 
   const errors = problems.filter((p) => p.severity === "error");
   const warnings = problems.filter((p) => p.severity === "warning");

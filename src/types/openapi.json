@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.166"
+    "version": "0.2.170"
   },
   "paths": {},
   "components": {
@@ -104,7 +104,7 @@
       },
       "ActionType": {
         "type": "string",
-        "description": "The kind of action a load case holds. EN 1990 reads `Dead` as G, `Live` and\n`RoofLive` as Q, `Snow` as S and `Wind` as W; ASCE 7 as D, L, L_r, S, R, W, E.",
+        "description": "The kind of action a load case holds. EN 1990 reads `Dead` as G, `Live` and\n`RoofLive` as Q, `Snow` as S, `Wind` as W and `Temperature` as T; ASCE 7 as D,\nL, L_r, S, R, W, E and T.",
         "enum": [
           "Dead",
           "Live",
@@ -112,7 +112,8 @@
           "Snow",
           "Rain",
           "Wind",
-          "Seismic"
+          "Seismic",
+          "Temperature"
         ]
       },
       "Aggregation": {
@@ -2602,7 +2603,7 @@
       },
       "LoadCase": {
         "type": "object",
-        "description": "A named collection of loads (nodal, distributed, surface, member point loads/moments, plate pressures, imperfections).",
+        "description": "A named collection of loads (nodal, distributed, surface, member point loads/moments, plate pressures, temperature loads, imperfections).",
         "required": [
           "id",
           "name"
@@ -2694,6 +2695,13 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SurfaceLoad"
+            },
+            "default": []
+          },
+          "temperature_loads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemperatureLoad"
             },
             "default": []
           }
@@ -2971,6 +2979,16 @@
                 "description": "Optional orthotropic plate properties. When present, plate elements using\nthis material build their constitutive matrices from these local-axis\nvalues instead of the isotropic `e_mod`/`g_mod`. Ignored for members."
               }
             ]
+          },
+          "thermal_expansion": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Coefficient of linear thermal expansion α, per degree of the model's\n`temperatureUnit`: steel 0.000012 per °C, or 0.0000065 per °F. A member or\nplate under a temperature load needs it; nothing else reads it.",
+            "maximum": 0.001,
+            "minimum": -0.001
           },
           "timber": {
             "oneOf": [
@@ -7689,6 +7707,157 @@
           }
         }
       },
+      "TemperatureLoad": {
+        "type": "object",
+        "description": "A change of temperature from the one the structure was built at. What is free\nto expand or bend takes no force from it; what is held back does. It needs the\n`thermal_expansion` of every material it reaches. The three changes add up, as\ndo two loads on one member.",
+        "required": [
+          "id",
+          "target"
+        ],
+        "properties": {
+          "delta_t": {
+            "type": "number",
+            "format": "double",
+            "description": "The change at the centroid, the same over the whole section or thickness;\nnegative is cooling. In the degrees of `temperatureUnit`.",
+            "default": 0.0
+          },
+          "delta_t_y": {
+            "type": "number",
+            "format": "double",
+            "description": "The temperature of a member's face at local +y minus that of its face at\n−y, linear over the section's size along y between them (`h` or `b`). Only\na member that bends (Normal) takes it.",
+            "default": 0.0
+          },
+          "delta_t_z": {
+            "type": "number",
+            "format": "double",
+            "description": "The same from the face at local −z to the one at +z: over the section's size\nalong z, or over a plate's thickness.",
+            "default": 0.0
+          },
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "target": {
+            "$ref": "#/components/schemas/TemperatureTarget"
+          }
+        }
+      },
+      "TemperatureTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "member_id",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Member"
+                ]
+              },
+              "member_id": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "member_set_id",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "MemberSet"
+                ]
+              },
+              "member_set_id": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "A whole modeled surface (all its generated elements).",
+            "required": [
+              "surface_id",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Surface"
+                ]
+              },
+              "surface_id": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "A single plate element.",
+            "required": [
+              "plate_element_id",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Element"
+                ]
+              },
+              "plate_element_id": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Model"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        ],
+        "description": "What a [`TemperatureLoad`] heats. `Model` is every member and plate; a rigid\nmember has no material to expand and is passed over."
+      },
+      "TemperatureUnit": {
+        "type": "string",
+        "description": "Unit of a temperature difference, which a kelvin gives as a degree Celsius does.\n\nThe solver converts neither: α·ΔT is the same number in either degree.",
+        "enum": [
+          "celsius",
+          "kelvin",
+          "fahrenheit"
+        ]
+      },
       "TimberProduct": {
         "type": "string",
         "description": "What a timber material is made as. It sets γ_M, k_h, β_c and the\nlateral-torsional buckling formula of the EN 1995-1-1 check.",
@@ -7812,7 +7981,7 @@
       },
       "UnitSettings": {
         "type": "object",
-        "description": "The model's unit system (length, force, density, pressure) for input and results.",
+        "description": "The model's unit system (length, force, density, pressure, temperature) for input and results.",
         "properties": {
           "densityUnit": {
             "$ref": "#/components/schemas/DensityUnit",
@@ -7829,6 +7998,17 @@
           },
           "system": {
             "$ref": "#/components/schemas/UnitSystem"
+          },
+          "temperatureUnit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TemperatureUnit",
+                "description": "Unit of the changes in a temperature load, and the degree of\n`Material.thermal_expansion`. Left out: celsius."
+              }
+            ]
           }
         }
       },

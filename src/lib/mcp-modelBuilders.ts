@@ -29,6 +29,7 @@ import type {
   SectionReinforcement,
 } from "~/types";
 import { solveAssumptions } from "./solveAssumptions";
+import { expansionPerCelsius } from "./thermalExpansion";
 
 export type MaterialPreset =
   | "steel_S235"
@@ -68,6 +69,8 @@ interface MaterialProps {
   /** F_u, which the AISC 360 check's tension rupture reads. */
   ultimate_stress?: number;
   family: MaterialFamily;
+  /** Per °C, where it is not the usual one of the family. */
+  thermal_expansion?: number;
   /** EN 338 / EN 14080 class: the strengths the EN 1995 check reads. */
   timber?: { strength_class: string };
   /** For the EN 1992 check its Table 3.1 class or f_ck, for the ACI 318 one its f'c. */
@@ -347,6 +350,7 @@ export function psiConcreteChoice(psi: number): MaterialChoice {
 
 export function material(id: number, choice: MaterialChoice) {
   const m = propsOf(choice);
+  const expansion = m.thermal_expansion ?? expansionPerCelsius(m);
   return {
     id,
     name: m.name,
@@ -355,6 +359,7 @@ export function material(id: number, choice: MaterialChoice) {
     density: m.density,
     yield_stress: m.yield_stress,
     family: m.family,
+    ...(expansion ? { thermal_expansion: expansion } : {}),
     ...(m.timber ? { timber: m.timber } : {}),
     ...(m.concrete ? { concrete: m.concrete } : {}),
   };
@@ -384,6 +389,10 @@ export function materialRows(materials: Array<Record<string, unknown>>) {
       ...(m.family === "Steel"
         ? { yield_stress_MPa: mpa(m.yield_stress) }
         : {}),
+      ...(m.thermal_expansion !==
+      expansionPerCelsius(m as unknown as MaterialProps)
+        ? { thermal_expansion: m.thermal_expansion }
+        : {}),
       ...(m.family === "Other" ? { note: OTHER_MATERIAL_NOTE } : {}),
     };
   });
@@ -396,6 +405,7 @@ const MATERIAL_KEYS = [
   "poisson_ratio",
   "density",
   "yield_stress_MPa",
+  "thermal_expansion",
   "name",
 ];
 
@@ -582,6 +592,7 @@ export function resolveMaterialArg(
     poisson_ratio: [-1, 0.5, "a ratio (steel 0.3)"],
     density: [-1e-9, 25000, "kg/m3 (steel 7850)"],
     yield_stress_MPa: [0, 5000, "MPa (S355: 355)"],
+    thermal_expansion: [0, 0.001, "per °C (steel 0.000012)"],
   };
   for (const [key, [lo, hi, unit]] of Object.entries(ranges)) {
     const raw = obj[key];
@@ -633,6 +644,7 @@ export function resolveMaterialArg(
           ? p.yield_stress / 1e6
           : undefined));
   const fy = given === undefined ? p.yield_stress : (cylinder ?? given) * 1e6;
+  const alpha = numbers.thermal_expansion ?? p.thermal_expansion;
 
   const gpa = (pa: number) => `${Number((pa / 1e9).toPrecision(4))} GPa`;
   const changed = [
@@ -640,6 +652,7 @@ export function resolveMaterialArg(
     ...(g !== gFromE ? [`G ${gpa(g)}`] : []),
     ...(density !== p.density ? [`${density} kg/m3`] : []),
     ...(fy !== p.yield_stress ? [`fy ${fy / 1e6} MPa`] : []),
+    ...(alpha !== p.thermal_expansion ? [`α ${alpha}/°C`] : []),
   ];
   if (!changed.length && !ownName) return { ok: true, value: start };
   return {
@@ -652,6 +665,7 @@ export function resolveMaterialArg(
       density,
       yield_stress: fy,
       family: p.family,
+      ...(alpha ? { thermal_expansion: alpha } : {}),
       ...strengthBlocks(p, fy),
     },
   };

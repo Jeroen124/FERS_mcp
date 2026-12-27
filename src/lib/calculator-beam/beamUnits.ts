@@ -108,6 +108,8 @@ export interface UnitSet {
   deflection: UnitDef;
   density: UnitDef;
   rotSpring: UnitDef;
+  temperature: UnitDef; // a change, so without the 32 of °F
+  expansion: UnitDef;
 }
 
 /**
@@ -154,6 +156,8 @@ export function unitSet(u: Units): UnitSet {
       deflection: { label: "mm", factor: 1e-3 },
       density: { label: "kg/m³", factor: 1 },
       rotSpring: { label: `${fLabel}·${lLabel}/rad`, factor: F * Lf },
+      temperature: { label: "°C", factor: 1 },
+      expansion: { label: "10⁻⁶/°C", factor: 1e-6 },
     };
   }
   const kip = u.force !== "lbf";
@@ -178,6 +182,8 @@ export function unitSet(u: Units): UnitSet {
     deflection: { label: "in", factor: IN },
     density: { label: "lb/ft³", factor: LB_MASS / (FT * FT * FT) },
     rotSpring: { label: `${fLabel}·${lLabel}/rad`, factor: F * Lf },
+    temperature: { label: "°F", factor: 5 / 9 },
+    expansion: { label: "10⁻⁶/°F", factor: 1.8e-6 },
   };
 }
 

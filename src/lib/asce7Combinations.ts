@@ -5,6 +5,7 @@
  * Cases of one action add up within a combination where the standard has one
  * load (D, L), and stand on their own where it chooses one of several (each
  * roof load Lr, S or R; each wind case W; each seismic case E, both ways round).
+ * No row has T: the standard leaves its factor to the engineer (§2.3.4, §2.4.4).
  *
  * The same table lives in FERS_core (`fers_core/loads/asce7.py`); both are
  * tested against one file, `__tests__/fixtures/asce7_22_combinations.json`.
@@ -12,6 +13,7 @@
 import type { LoadCombination, LoadCaseFactor } from "~/types";
 import {
   guessActionType,
+  TEMPERATURE_WORD,
   WIND_WORD,
   type ActionType,
 } from "./combinationGenerator";
@@ -24,7 +26,8 @@ export type AsceAction =
   | "Snow"
   | "Rain"
   | "Wind"
-  | "Seismic";
+  | "Seismic"
+  | "Temperature";
 
 export const ASCE_ACTIONS: AsceAction[] = [
   "Dead",
@@ -34,15 +37,17 @@ export const ASCE_ACTIONS: AsceAction[] = [
   "Rain",
   "Wind",
   "Seismic",
+  "Temperature",
 ];
 const ROOF: AsceAction[] = ["RoofLive", "Snow", "Rain"];
 
-/** EN 1990's G/Q/S/W as the action saved on a load case, and back. */
+/** EN 1990's G/Q/S/W/T as the action saved on a load case, and back. */
 export const EN_TO_ACTION: Record<ActionType, AsceAction> = {
   G: "Dead",
   Q: "Live",
   S: "Snow",
   W: "Wind",
+  T: "Temperature",
 };
 const ACTION_TO_EN: Partial<Record<AsceAction, ActionType>> = {
   Dead: "G",
@@ -51,6 +56,7 @@ const ACTION_TO_EN: Partial<Record<AsceAction, ActionType>> = {
   Rain: "Q",
   Snow: "S",
   Wind: "W",
+  Temperature: "T",
 };
 
 const SYMBOL_ACTION: Record<string, AsceAction> = {
@@ -64,6 +70,7 @@ const SYMBOL_ACTION: Record<string, AsceAction> = {
   w: "Wind",
   e: "Seismic",
   eq: "Seismic",
+  t: "Temperature",
 };
 /**
  * A name that opens with its symbol: "Lr", "L_r", EN 1990's "Gk1", "EQx", "W+X".
@@ -71,7 +78,7 @@ const SYMBOL_ACTION: Record<string, AsceAction> = {
  * "Séisme" are words.
  */
 const LABEL =
-  /^(?![nsew]-[nsew](?!\p{L}))(?:(eq|[ew])_?k?_?[xyz]?|(l_?r|[dglqrs])_?k?)\d*(?![\p{L}\d._/])(.*)$/u;
+  /^(?![nsew]-[nsew](?!\p{L}))(?:(eq|[ew])_?k?_?[xyz]?|(l_?r|[dglqrst])_?k?)\d*(?![\p{L}\d._/])(.*)$/u;
 const NAME_ACTION: Array<[AsceAction, RegExp]> = [
   [
     "Dead",
@@ -83,6 +90,7 @@ const NAME_ACTION: Array<[AsceAction, RegExp]> = [
   ["Rain", /\brain(?!\W?screen)|\bregen/],
   ["Wind", new RegExp(`${WIND_WORD.source}|\\bwl[xyz]?\\d*\\b`)],
   ["Seismic", /seismic|earthquake|\bquake|aardbeving/],
+  ["Temperature", TEMPERATURE_WORD],
 ];
 /** Words a name may add without naming another load: "WX+Cpi", "EQx+0.3EQy", "D - Slab". */
 const ASIDE: Record<AsceAction, RegExp> = {
@@ -93,6 +101,8 @@ const ASIDE: Record<AsceAction, RegExp> = {
   Rain: /^ponding$/,
   Wind: /^(w?[xyz]|g?cp[ie]|(int|ext)(ernal)?|pressure|suction|uplift|left|right)$/,
   Seismic: /^((eq?)?[xyz]|e|ecc(entricity)?)$/,
+  Temperature:
+    /^([kcf]|deg(rees?)?|celsius|fahrenheit|rise|drop|change|difference|gradient|uniform|heating|cooling|warm|cold|hot|summer|winter|expansion)$/,
 };
 
 // No lookbehind in these: Safari before 16.4 cannot load a page that holds one.
@@ -153,7 +163,16 @@ export function guessAsceAction(name: string): AsceAction | null {
 interface NamedCase {
   name?: string | null;
   action?: string | null;
+  temperature_loads?: unknown[] | null;
 }
+
+/** Nothing but temperatures in it: "Summer" or "LC3" is a temperature case then. */
+const onlyWarms = (loadCase: NamedCase): boolean =>
+  !!loadCase.temperature_loads?.length &&
+  Object.entries(loadCase).every(
+    ([key, value]) =>
+      key === "temperature_loads" || !Array.isArray(value) || !value.length,
+  );
 
 /**
  * The action a load case goes into ASCE 7 combinations with: the saved one, or the one
@@ -165,11 +184,13 @@ export function asceActionOf(loadCase: NamedCase): AsceAction | null {
   if (loadCase.action === null) return null;
   const saved = ASCE_ACTIONS.find((a) => a === loadCase.action);
   const stated = guessAsceAction(loadCase.name ?? "");
-  return saved && stated && saved !== stated ? null : (saved ?? stated);
+  return saved && stated && saved !== stated ? null : known(loadCase);
 }
 
-const known = ({ name, action }: NamedCase): AsceAction | null =>
-  ASCE_ACTIONS.find((a) => a === action) ?? guessAsceAction(name ?? "");
+const known = (loadCase: NamedCase): AsceAction | null =>
+  ASCE_ACTIONS.find((a) => a === loadCase.action) ??
+  guessAsceAction(loadCase.name ?? "") ??
+  (onlyWarms(loadCase) ? "Temperature" : null);
 
 /** The EN 1990 kind a load case comes with: from its saved action, else from its name. */
 export function en1990KindOf(loadCase: NamedCase): ActionType {
@@ -192,7 +213,7 @@ export function actionAfterEn1990<C extends NamedCase>(
 ): C["action"] | AsceAction {
   if (kind !== en1990KindOf(loadCase)) return EN_TO_ACTION[kind];
   if (loadCase.action !== undefined) return loadCase.action;
-  return guessAsceAction(loadCase.name ?? "") ?? undefined;
+  return known(loadCase) ?? undefined;
 }
 
 export type DesignBasis = "Strength" | "AllowableStress";

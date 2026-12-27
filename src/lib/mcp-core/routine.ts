@@ -21,8 +21,8 @@ const steps = (studio: boolean) =>
   `6. STOP AT THE VERDICT. A solve answer opens with \`verdict\`. With usable false, no number of that solve goes into your answer: read its \`reasons\`, fix the model and solve again. ` +
   `If the structure itself is the cause (it is a mechanism, or it buckles under that combination), report that finding instead of numbers. ` +
   `An answer without a \`verdict\` comes from an older server: then \`errors\` must be empty.\n` +
-  `7. ONE INDEPENDENT CHECK, made by you and not by FERS. Either add up the loads you meant to apply per load case and hold them against the reaction_sum of solve_model's answer (the reactions add up to minus the applied load, self-weight included when it is on), ` +
-  `or work out one governing value by a hand formula (wL²/8, 5wL⁴/384EI, PL/4, Euler). State both numbers and the difference in percent. ` +
+  `7. ONE INDEPENDENT CHECK, made by you and not by FERS. Either add up the loads you meant to apply per load case and hold them against the reaction_sum of solve_model's answer (the reactions add up to minus the applied load, self-weight included when it is on, and to zero for a temperature), ` +
+  `or work out one governing value by a hand formula (wL²/8, 5wL⁴/384EI, PL/4, Euler, E·A·α·ΔT in a bar held at both ends). State both numbers and the difference in percent. ` +
   `A difference above about 5 % that self-weight, shear deformation or second-order effects do not explain is a modelling error: find it before you go on. ` +
   `The number you report stays FERS's; the hand value only checks it.\n` +
   `8. CODE CHECK when the brief asks for one: add_unity_check and run_unity_checks, or check_beam for a single steel, timber or concrete beam. ` +

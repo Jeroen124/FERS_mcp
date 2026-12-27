@@ -1,12 +1,13 @@
 /**
- * What names a member or a member set, apart from the loads: the checks, the
- * result requests and the groups. When members make way for others, or go, the
- * names have to follow.
+ * What names a member or a member set, apart from the loads on a member: the
+ * checks, the result requests, the groups and a temperature of a set. When
+ * members make way for others, or go, the names have to follow.
  */
-import type { EntitySelector, MemberSet } from "~/types";
+import type { EntitySelector, MemberSet, TemperatureLoad } from "~/types";
 import type FERS from "~/types/extendedFERS";
 import {
   getEntityGroups,
+  getLoadCases,
   getMemberSets,
   getUnityChecks,
   withAnalysis,
@@ -99,6 +100,28 @@ export function renameSelected(
   return inChecks(inRequests(data, selected), selected);
 }
 
+/** The temperatures of a set, each on all that stand for that set. */
+function heatOfSets(
+  loads: TemperatureLoad[],
+  setsOf: IdsOf,
+): TemperatureLoad[] {
+  let nextId = Math.max(0, ...loads.map((l) => l.id)) + 1;
+  return loads.flatMap((load) => {
+    const { target } = load;
+    if (target.kind !== "MemberSet") return [load];
+    return setsOf(target.member_set_id).map((member_set_id, i) =>
+      i === 0 && member_set_id === target.member_set_id
+        ? load
+        : {
+            ...load,
+            // Loads of one case are told apart by their id.
+            id: i === 0 ? load.id : nextId++,
+            target: { ...target, member_set_id },
+          },
+    );
+  });
+}
+
 /** The model with every named member and set replaced by those given. */
 export function renameMembers(
   data: FERS,
@@ -106,6 +129,19 @@ export function renameMembers(
   setsOf: IdsOf,
 ): FERS {
   let next = renameSelected(data, membersOf, setsOf);
+  const cases = getLoadCases(data);
+  if (cases.some((lc) => lc.temperature_loads?.length)) {
+    next = withAnalysis(next, {
+      load_cases: cases.map((lc) =>
+        lc.temperature_loads?.length
+          ? {
+              ...lc,
+              temperature_loads: heatOfSets(lc.temperature_loads, setsOf),
+            }
+          : lc,
+      ),
+    });
+  }
   const groups = getEntityGroups(data);
   if (groups.length > 0) {
     next = withWorkspace(next, {

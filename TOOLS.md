@@ -1,6 +1,6 @@
 # Tools and prompts
 
-What fers-mcp 2.166.1 offers an MCP client: 38 tools and 6 prompts,
+What fers-mcp 2.170.0 offers an MCP client: 38 tools and 6 prompts,
 listed from the server itself at each release. Each line is the first sentence of the description the
 client receives; the full descriptions say what each tool takes and returns.
 
@@ -14,8 +14,8 @@ client receives; the full descriptions say what each tool takes and returns.
 | `create_frame` | Generate a solver-ready FERS model JSON for a 2-D rectangular portal frame (columns + beams). |
 | `stash_model` | Park a model and get back a short handle (model_ref). |
 | `set_analysis` | Configure HOW a model is solved, and switch on the analyses the engine supports beyond plain statics. |
-| `add_load_case` | Add an empty load case — a named bucket of UNFACTORED loads of one origin (dead, snow, wind, imposed). |
-| `add_load` | Add ONE load of any kind to an existing load case. |
+| `add_load_case` | Add an empty load case — a named bucket of UNFACTORED loads of one origin (dead, snow, wind, imposed, temperature). |
+| `add_load` | Add ONE load to a load case. |
 | `add_load_combination` | Add ONE factored load combination — a weighted sum of load cases at a given limit state. |
 | `generate_load_combinations_ec0` | The whole combination set from the load cases; each case's action from `actions`, as saved, or by its name. |
 | `add_imperfection_case` | Add a geometric imperfection — a global sway (out-of-plumb lean, EN 1993-1-1 §5.3.2) and/or a member bow — bound to specific load combinations. |

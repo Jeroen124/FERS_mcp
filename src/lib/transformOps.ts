@@ -12,6 +12,7 @@ import { type Member, type MemberSet, type Node, MemberType } from "~/types";
 import { onOneLine } from "./geometry";
 import { nameNewSets, renameInRequests, renameMembers } from "./memberNames";
 import { closeNodeGaps, mapNodeNumbers } from "./nodeNumbers";
+import { withoutTargets } from "./temperatureLoads";
 import {
   withModel,
   withAnalysis,
@@ -358,6 +359,12 @@ function withoutMembers(
         member_point_moments: (lc.member_point_moments ?? []).filter(
           (l) => !onRemoved(l),
         ),
+        ...(lc.temperature_loads && {
+          temperature_loads: withoutTargets(lc.temperature_loads, {
+            members: removed,
+            sets: goneSets,
+          }),
+        }),
       })),
     });
   }

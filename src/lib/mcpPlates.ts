@@ -1989,7 +1989,7 @@ export function summarizePlateResults(
 
   if (!cases.length) {
     return fail(
-      `No plate_results in ${selected ? `"${selected}"` : "any load case or combination"}. Either the model has no plates, or the pressure never reached them: plates are loaded by plate_pressures, surface_loads and enable_self_weight (distributed_loads do not touch plates). Cases present: ${buckets.map((b) => b.name).join(", ")}.`,
+      `No plate_results in ${selected ? `"${selected}"` : "any load case or combination"}. Either the model has no plates, or the pressure never reached them: plates are loaded by plate_pressures, surface_loads, temperature_loads and enable_self_weight (distributed_loads do not touch plates). Cases present: ${buckets.map((b) => b.name).join(", ")}.`,
     );
   }
 

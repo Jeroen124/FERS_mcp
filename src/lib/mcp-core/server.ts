@@ -106,6 +106,7 @@ import {
   type AddImperfectionArgs,
 } from "~/lib/mcpMutations";
 import { MATERIAL_PRESETS } from "~/lib/mcp-modelBuilders";
+import { expansionPerCelsius } from "~/lib/thermalExpansion";
 import { miss, MissError, type Miss } from "./miss";
 import {
   unknownArguments,
@@ -247,7 +248,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.166.1";
+export const SERVER_VERSION = "2.170.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -2628,7 +2629,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
   defineTool(
     "add_load_case",
-    "Add an empty load case — a named bucket of UNFACTORED loads of one origin (dead, snow, wind, imposed). Put loads in it with add_load, then combine cases with partial factors using add_load_combination. A load case on its own never reaches a code check: checks envelope over COMBINATIONS only. Returns the model plus the new load_case_id. Free.",
+    "Add an empty load case — a named bucket of UNFACTORED loads of one origin (dead, snow, wind, imposed, temperature). Put loads in it with add_load, then combine cases with partial factors using add_load_combination. A load case on its own never reaches a code check: checks envelope over COMBINATIONS only. Returns the model plus the new load_case_id. Free.",
     {
       model: jsonString().optional().describe("Stringified FERS model JSON"),
       model_ref: modelRefField(),
@@ -2644,7 +2645,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
   defineTool(
     "add_load",
-    'Add ONE load of any kind to an existing load case. Choose `kind`: "nodal_force" (force at a node), "nodal_moment" (moment at a node — `direction` is the moment AXIS, right-hand rule), "distributed" (line load along a member; covers uniform, TRAPEZOIDAL/TRIANGULAR via end_magnitude, and PARTIAL via start_frac/end_frac), "member_point_force" / "member_point_moment" (at a fractional position along a member, in global or local axes), "surface" (pressure over a convex planar polygon, distributed onto the coplanar members inside it), "plate_pressure" (pressure on a meshed plate surface). SIGN: direction_x/y/z is a GLOBAL vector — gravity is direction_y = -1. The direction is normalised for you and the whole load stays in `magnitude` (the raw engine multiplies component-wise, so an unnormalised [0,-2,0] would silently double the load). Distributed intensity is per unit of MEMBER length, not of horizontal projection. A Cable member takes no load along its span (no distributed load, no point load or moment inside it): load its end nodes. Units are the model\'s own (default N, m), plate_pressure included: force per area in those units. Free.',
+    'Add ONE load to a load case. `kind`: "nodal_force", "nodal_moment" (`direction` is the moment AXIS, right-hand rule), "distributed" (line load along a member: uniform, TRAPEZOIDAL/TRIANGULAR via end_magnitude, PARTIAL via start_frac/end_frac), "member_point_force" / "member_point_moment" (at a fraction along a member, in global or local axes), "surface" (pressure over a convex planar polygon, onto the coplanar members inside it), "plate_pressure" (on a meshed plate surface), "temperature" (`magnitude` = warmer by, below zero cooler, in °C unless the model\'s temperatureUnit is fahrenheit; on the whole model unless member, member_set_id or surface_id is given; no direction). SIGN: direction_x/y/z is a GLOBAL vector — gravity is direction_y = -1. The direction is normalised: the whole load is in `magnitude`. Distributed intensity is per unit of MEMBER length, not of horizontal projection. A Cable takes no load along its span: load its end nodes. Units are the model\'s own (default N, m), plate_pressure too: force per area. Free.',
     {
       model: jsonString().optional().describe("Stringified FERS model JSON"),
       model_ref: modelRefField(),
@@ -2654,10 +2655,10 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       kind: z
         .string()
         .describe(
-          "nodal_force | nodal_moment | distributed | member_point_force | member_point_moment | surface | plate_pressure",
+          "nodal_force | nodal_moment | distributed | member_point_force | member_point_moment | surface | plate_pressure | temperature",
         ),
       magnitude: looseNumber().describe(
-        "Load size, always positive — put the sense in direction_x/y/z. Force / force*length / force per length / force per area depending on kind.",
+        "Load size, positive: the sense is in direction_x/y/z. Only a temperature takes a sign. Force, force*length, force per length or per area, by kind.",
       ),
       direction_x: looseNumber().describe(
         "X component of the direction (or moment axis). Default 0.",
@@ -2668,23 +2669,30 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       direction_z: looseNumber().describe(
         "Z component. Default 0. At least one component must be non-zero.",
       ),
+      delta_t_y: looseNumber().describe(
+        "temperature only: how much warmer the local +y face is than the -y face.",
+      ),
+      delta_t_z: looseNumber().describe(
+        "The same along local z, or over a plate's thickness.",
+      ),
+      member_set_id: looseNumber().describe("temperature only."),
       node: looseNumber().describe(
-        "Target node id — required for nodal_force / nodal_moment.",
+        "Node id. Required for nodal_force and nodal_moment.",
       ),
       member: looseNumber().describe(
-        "Target member id — required for distributed / member_point_force / member_point_moment.",
+        "Member id. Required for distributed and member_point_*.",
       ),
       position: looseNumber().describe(
-        "Fraction along the member, 0 = start node, 1 = end node. Required for member_point_*. Clamped to [0,1] (the engine does not range-check it).",
+        "Fraction along the member, 0 = start node, 1 = end node. Required for member_point_*. Clamped to [0,1].",
       ),
       start_frac: looseNumber().describe(
-        "distributed only. Where the line load starts, 0..1 (default 0). Use 0.25/0.75 for a partial UDL over the middle half.",
+        "distributed only. Where it starts, 0..1 (default 0). 0.25 with end_frac 0.75 loads the middle half.",
       ),
       end_frac: looseNumber().describe(
         "distributed only. Where it ends, 0..1 (default 1).",
       ),
       end_magnitude: looseNumber().describe(
-        "distributed only. Intensity at end_frac. Omit for uniform; set it different from magnitude for a TRAPEZOID; magnitude 0 + end_magnitude w gives a TRIANGLE. There is no separate shape field — the shape IS these numbers.",
+        "distributed only. Intensity at end_frac. Omit for uniform; set it different from magnitude for a TRAPEZOID; magnitude 0 + end_magnitude w gives a TRIANGLE.",
       ),
       axes: z
         .string()
@@ -2707,10 +2715,10 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         "surface only, optional: Z of the span direction.",
       ),
       surface_id: looseNumber().describe(
-        "plate_pressure only: id of a model.plate_surfaces[] entry. Prefer this.",
+        "plate_pressure, temperature: id of a model.plate_surfaces[] entry.",
       ),
       plate_element_id: looseNumber().describe(
-        "plate_pressure only: one generated element. Element ids change whenever the mesh changes — prefer surface_id.",
+        "One generated element. Its id changes with the mesh: prefer surface_id.",
       ),
       projected: looseBoolean().describe(
         "plate_pressure only. false (default) = pressure on the true area; true = on the projected area (snow-style).",
@@ -2759,7 +2767,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
   defineTool(
     "generate_load_combinations_ec0",
-    "The whole combination set from the load cases; each case's action from `actions`, as saved, or by its name. EN 1990 (default): G, Q, S or W; ULS 6.10 with each variable action leading (psi_0 on the rest, one wind case at a time), SLS characteristic. code 'ASCE 7-22': D, L, Lr, S, R, W or E; §2.3 LRFD, §2.4 ASD (design_basis AllowableStress: an AISC check in ASD only); snow 1.0S leading. All carry a limit_state. Free.",
+    "The whole combination set from the load cases; each case's action from `actions`, as saved, or by its name. EN 1990 (default): G, Q, S, W or T; ULS 6.10 with each variable action leading (psi_0 on the rest, one wind case at a time, with and without one temperature), SLS characteristic. code 'ASCE 7-22': D, L, Lr, S, R, W, E (T: in none); §2.3 LRFD, §2.4 ASD (design_basis AllowableStress: an AISC check in ASD only); snow 1.0S leading. All carry a limit_state. Free.",
     {
       model: jsonString().optional().describe("Stringified FERS model JSON"),
       model_ref: modelRefField(),
@@ -3736,14 +3744,16 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         presets: Object.entries(MATERIAL_PRESETS).map(([key, m]) => ({
           preset: key,
           ...m,
+          thermal_expansion: m.thermal_expansion ?? expansionPerCelsius(m),
         })),
         units: {
           e_mod: "Pa",
           g_mod: "Pa",
           density: "kg/m3",
           yield_stress: "Pa",
+          thermal_expansion: "per °C",
         },
-        note: 'Not limited to these: the builders take {"preset":"concrete_C30","e_mod_GPa":30} (also g_mod_GPa or poisson_ratio, density, yield_stress_MPa), and the solver any {name, e_mod, g_mod, density, yield_stress, family}: get_schema(\'Material\'). Steel is EN 1993-1-1 §3.2.6 (E 210 GPa); concrete is EN 1992-1-1 Table 3.1 E_cm, the secant modulus (C30/37: 33 GPa), or 57,000√f\'c psi (ACI 318-19 §19.2.2.1), and the analysis is uncracked. Timber: the analysis deflections are instantaneous (mean stiffness); an Ec5Timber check adds creep (k_def) from each load case\'s psi_2.',
+        note: 'Not limited to these: the builders take {"preset":"concrete_C30","e_mod_GPa":30} (also g_mod_GPa or poisson_ratio, density, yield_stress_MPa, thermal_expansion), and the solver any {name, e_mod, g_mod, density, yield_stress, family}: get_schema(\'Material\'). Steel is EN 1993-1-1 §3.2.6 (E 210 GPa); concrete is EN 1992-1-1 Table 3.1 E_cm, the secant modulus (C30/37: 33 GPa), or 57,000√f\'c psi (ACI 318-19 §19.2.2.1), and the analysis is uncracked. Timber: the analysis deflections are instantaneous (mean stiffness); an Ec5Timber check adds creep (k_def) from each load case\'s psi_2.',
       }),
   );
 

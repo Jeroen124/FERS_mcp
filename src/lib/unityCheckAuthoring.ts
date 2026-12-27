@@ -173,7 +173,7 @@ const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
   {
     root: "Material",
     topic: "geometry",
-    what: "Isotropic material: e_mod, g_mod, density, yield_stress, in the model's units.",
+    what: "Isotropic material: e_mod, g_mod, density, yield_stress, in the model's units, and the thermal_expansion a temperature load needs.",
   },
   {
     root: "NodalSupport",
@@ -198,7 +198,7 @@ const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
   {
     root: "LoadCase",
     topic: "loads",
-    what: "One load case and every load kind it can hold: nodal, moments, distributed (incl. partial and trapezoidal), member point loads, surface loads, plate pressures.",
+    what: "One load case and every load kind it can hold: nodal, moments, distributed (incl. partial and trapezoidal), member point loads, surface loads, plate pressures, temperatures.",
   },
   {
     root: "LoadCombination",
