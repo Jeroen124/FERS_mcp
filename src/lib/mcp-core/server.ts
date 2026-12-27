@@ -95,6 +95,7 @@ import {
   addLoad,
   addLoadCombination,
   generateLoadCombinationsEc0,
+  oneCaseNote,
   generateLoadCombinationsAsce7,
   addImperfectionCase,
   type MutationResult,
@@ -248,7 +249,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.173.0";
+export const SERVER_VERSION = "2.173.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -2611,7 +2612,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       buckling: jsonString()
         .optional()
         .describe(
-          'BucklingAnalysisSettings, e.g. {"num_modes":3,"reference":{"LoadCombination":1},"member_effective_lengths":true,"elements_per_member":4}. Needs exactly one of reference / references / all_combinations. elements_per_member (1-16) meshes each member for this solve only; on one element alpha_cr reads up to 21 % high. Pass "null" to remove.',
+          'BucklingAnalysisSettings, e.g. {"num_modes":3,"all_combinations":true,"member_effective_lengths":true,"elements_per_member":4}, or one "reference":{"LoadCombination":id} instead. elements_per_member (1-16) meshes each member for this solve only; on one element alpha_cr reads up to 21 % high. Pass "null" to remove.',
         ),
       seismic: jsonString()
         .optional()
@@ -2775,25 +2776,23 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
   defineTool(
     "generate_load_combinations_ec0",
-    "The whole combination set from the load cases; each case's action from `actions`, as saved, or by its name. EN 1990 (default): G, Q, S, W or T; ULS 6.10 with each variable action leading (psi_0 on the rest, one wind case at a time, with and without one temperature), SLS characteristic. code 'ASCE 7-22': D, L, Lr, S, R, W, E (T: in none); §2.3 LRFD, §2.4 ASD (design_basis AllowableStress: an AISC check in ASD only); snow 1.0S leading. All carry a limit_state. Free.",
+    "The whole combination set; each load case's action from `actions`, as saved, or by its name. EN 1990 (default): G, S, W, T, Q or by imposed category QA to QH; ULS 6.10 (Dutch annex: 6.10a, 6.10b) and SLS characteristic, each variable action leading, the others at psi_0 or left out, one case of wind, snow or temperature at a time. code 'ASCE 7-22': D, L, Lr, S, R, W, E (T: in none); §2.3 LRFD, §2.4 ASD (design_basis AllowableStress: an AISC check in ASD only); snow 1.0S leading. All carry a limit_state. Free.",
     {
       model: jsonString().optional().describe("Stringified FERS model JSON"),
       model_ref: modelRefField(),
       code: z
         .string()
         .optional()
-        .describe("'EN 1990' (default) or 'ASCE 7-22'."),
+        .describe(
+          "'EN 1990' (default, recommended values), 'NEN-EN 1990 CC2' (Dutch, CC1 to CC3) or 'ASCE 7-22'.",
+        ),
       actions: jsonString()
         .optional()
-        .describe(
-          'Action per load case: {"1":"G","2":"S"} or [{"load_case_id":1,"action":"G"}].',
-        ),
-      include_uls: looseBoolean().describe(
-        "ULS 6.10 / ASCE 7 LRFD (default true).",
-      ),
+        .describe('Action per load case id: {"1":"G","2":"S"}.'),
+      include_uls: looseBoolean().describe("ULS / ASCE 7 LRFD (default true)."),
       include_sls: looseBoolean().describe("EN 1990 SLS (default true)."),
       include_favorable: looseBoolean().describe(
-        "EN 1990 gamma_G = 1.0 uplift cases (default true).",
+        "EN 1990 uplift sets: G favourable (default true).",
       ),
       include_asd: looseBoolean().describe("ASCE 7 ASD (default true)."),
       live_half: looseBoolean().describe(
@@ -2804,16 +2803,18 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       ),
       rho: looseNumber().describe("ASCE 7: ρ on E (default 1)."),
       replace_existing: looseBoolean().describe(
-        "Replace analysis.load_combinations entirely instead of appending (default false).",
+        "Replace the combinations instead of adding to them. Default: only automatic ones.",
       ),
     },
     async (args: Record<string, unknown>) => {
       const code = String(args.code ?? "EN 1990")
         .replace(/[\s-]/g, "")
         .toUpperCase();
-      if (!/^(EN1990|EC0|ASCE7(22)?)$/.test(code)) {
+      const dutch =
+        /^NENEN1990(?:[/+]?NB(?::?\d{4})?)?(?:CC([1-3])[AB]?)?$/.exec(code);
+      if (!dutch && !/^(EN1990|EC0|ASCE7(22)?)$/.test(code)) {
         return mkError(
-          `code "${String(args.code)}": give 'EN 1990' or 'ASCE 7-22'.`,
+          `code "${String(args.code)}": give 'EN 1990', 'NEN-EN 1990 CC2' (or CC1, CC3) or 'ASCE 7-22'.`,
           [miss("unsupported", args.code)],
         );
       }
@@ -2832,6 +2833,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           : generateLoadCombinationsEc0({
               ...args,
               model,
+              annex: dutch ? `NL-CC${dutch[1] ?? 2}` : "recommended",
             } as unknown as GenerateEc0Args),
       );
     },
@@ -2839,13 +2841,15 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
   defineTool(
     "add_imperfection_case",
-    "Add a geometric imperfection — a global sway (out-of-plumb lean, EN 1993-1-1 §5.3.2) and/or a member bow — bound to specific load combinations. The solver perturbs the geometry before solving those combinations, so it feeds both first-order and P-Delta results. Give the sway as a ratio denominator (200 means a 1/200 lean); it is stored in radians. IMPORTANT: the engine ignores an unknown combination id SILENTLY, so a typo would apply no imperfection at all — this tool rejects unknown ids instead. Free.",
+    "Add a geometric imperfection — a global sway (out-of-plumb lean, EN 1993-1-1 §5.3.2) and/or a member bow — to every ULS combination, or those you name. The solver perturbs the geometry before solving them, so it feeds both first-order and P-Delta results. Give the sway as a ratio denominator (200 means a 1/200 lean); it is stored in radians. Free.",
     {
       model: jsonString().optional().describe("Stringified FERS model JSON"),
       model_ref: modelRefField(),
-      load_combination_ids: jsonString().describe(
-        "JSON array of combination ids this imperfection applies to, e.g. [1,2]. Required — an imperfection only affects the combinations it names.",
-      ),
+      load_combination_ids: jsonString()
+        .optional()
+        .describe(
+          "JSON array of combination ids, to leave some out. Default: every ULS combination.",
+        ),
       sway_ratio_denominator: looseNumber().describe(
         "Sway as 1/N: pass 200 for a 1/200 lean. Converted to radians for you.",
       ),
@@ -2931,7 +2935,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       load_combinations: jsonString()
         .optional()
         .describe(
-          'JSON array referencing load cases by NAME: [{"name":"ULS","factors":{"G":1.35,"W":1.5},"limit_state":"ULS"}]. Omit for two automatic ones over every case (per wind case): 1 "SLS characteristic (auto)" at 1.0 and 2 "ULS (auto)" at 1.5.',
+          'JSON array referencing load cases by NAME: [{"name":"ULS","factors":{"G":1.35,"W":1.5},"limit_state":"ULS"}]. Omit for the EN 1990 set; with one load case, 1 "SLS characteristic (auto)" at 1.0 and 2 "ULS (auto)" at 1.5.',
         ),
       self_weight: looseBoolean().describe(
         "Add self-weight as its own load case and factor it into the combinations.",
@@ -4455,10 +4459,11 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           heldNote = `The structure is flat, so every node${free_ends.length ? ` except the free end${free_ends.length > 1 ? "s" : ""} (node ${free_ends.join(", ")})` : ""} is taken as held sideways (z) and against twisting. If the real one has no bracing there, the check passes too much: model that part in 3D.`;
         }
         const actions: Record<string, string> = {};
-        for (const c of (built.json.load_cases ?? []) as Array<{
+        const loadCases = (built.json.load_cases ?? []) as Array<{
           id: number;
           name: string;
-        }>) {
+        }>;
+        for (const c of loadCases) {
           // The self-weight case, after the given ones, is permanent.
           actions[String(c.id)] = actionOfCase[c.id - 1] ?? "G";
         }
@@ -4472,6 +4477,12 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
             `The load combinations could not be made: ${combos.text}`,
           );
         }
+        const named = (kind: string) =>
+          loadCases.filter((c) => actions[String(c.id)] === kind);
+        const oneAtATime = [
+          oneCaseNote("snow", named("S")),
+          oneCaseNote("wind", named("W")),
+        ].filter(Boolean);
         const checkAdded = await run("add_unity_check", {
           model_ref: ref,
           check: JSON.stringify({
@@ -4533,7 +4544,11 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         }>;
         const warnings = [
           ...(heldNote ? [heldNote] : []),
-          ...((built.json.warnings as unknown[] | undefined) ?? []),
+          // What it says of its own combinations is over: the declared actions made these.
+          ...((built.json.warnings as unknown[] | undefined) ?? []).filter(
+            (w) => !String(w).includes("generate_load_combinations_ec0"),
+          ),
+          ...oneAtATime,
           ...supports.flatMap((row) =>
             Object.entries(row.springs ?? {}).map(
               ([dof, k]) =>

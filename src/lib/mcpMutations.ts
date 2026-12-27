@@ -29,13 +29,20 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { miss, missedOption, type Miss } from "~/lib/mcp-core/miss";
-import { autoCombinationFactor } from "~/lib/mcp-modelBuilders";
+import {
+  autoCombinationFactor,
+  defaultCombinations,
+} from "~/lib/mcp-modelBuilders";
 import { schemaMisfits } from "~/lib/unityCheckAuthoring";
 import {
   actionTypeInName,
+  EC0_FACTORS,
   generateEc0Combinations,
+  IMPOSED_TYPES,
+  imposedPatterns,
   withTimberDefaults,
   type ActionType,
+  type Ec0Annex,
   type GeneratorLoadCase,
 } from "~/lib/combinationGenerator";
 import {
@@ -46,6 +53,10 @@ import {
   guessAsceAction,
   type AsceAction,
 } from "~/lib/asce7Combinations";
+import {
+  followCombinations,
+  namesOneCombination,
+} from "~/lib/combinationReferences";
 import { solveAssumptions } from "~/lib/solveAssumptions";
 import {
   degreeOf,
@@ -58,7 +69,13 @@ import {
   usualExpansion,
 } from "~/lib/temperatureLoads";
 import { getPlateSurfaces } from "~/lib/modelTree";
-import type { TemperatureLoad, TemperatureTarget } from "~/types";
+import type {
+  Analysis,
+  BucklingAnalysisSettings,
+  LoadCombination,
+  TemperatureLoad,
+  TemperatureTarget,
+} from "~/types";
 import type FERS from "~/types/extendedFERS";
 
 export type MutationResult =
@@ -540,7 +557,7 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
   const b = analysis.buckling as Doc | undefined;
   if (b && !b.all_combinations && !b.references && !b.reference) {
     return fail(
-      'buckling needs a reference: one of reference ({"LoadCombination":1}), references ([...]) or all_combinations:true. Buckling linearises about a load state, so it cannot run without one.',
+      'buckling needs a reference: one of reference ({"LoadCombination": id}), references ([...]) or all_combinations:true. Buckling linearises about a load state, so it cannot run without one.',
     );
   }
   if (b && b.include_geometric_stiffness && !b.stiffness_reference) {
@@ -571,10 +588,12 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
     }
   }
 
+  const note = args.buckling == null ? "" : bucklingOfSomeNote(analysis);
   return {
     ok: true,
     model,
     info: {
+      ...(note ? { note } : {}),
       // Echoed so the caller sees the merge took: an agent that set P_DELTA and
       // switched shear deformation off could not tell from analysis_blocks alone.
       options: analysis.options ?? null,
@@ -582,6 +601,25 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
       analysis_blocks: BLOCK_NAMES.filter((k) => analysis[k]),
     },
   };
+}
+
+/** alpha_cr is that of the combinations named, and the lowest may be another's. */
+function bucklingOfSomeNote(analysis: Doc): string {
+  const settings = analysis.buckling as BucklingAnalysisSettings | undefined;
+  if (!settings || settings.all_combinations) return "";
+  const named = (
+    settings.references ?? (settings.reference ? [settings.reference] : [])
+  ).flatMap((r) => ("LoadCombination" in r ? [r.LoadCombination] : []));
+  const others = listOf(analysis, "load_combinations")
+    .filter((c) => c.limit_state === "ULS")
+    .map((c) => c.id as number)
+    .filter((id) => !named.includes(id));
+  if (!named.length || !others.length) return "";
+  const list = listOf(analysis, "load_combinations")
+    .filter((c) => named.includes(c.id as number))
+    .map((c) => `${c.id} "${c.name}"`)
+    .join(", ");
+  return `alpha_cr will be that of combination ${list} alone. ULS combination ${idRanges(others)} may have a lower one: all_combinations runs them all.`;
 }
 
 // ─── Load authoring ──────────────────────────────────────────────────────────
@@ -612,49 +650,24 @@ export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
     );
   }
   const id = nextId(cases);
-  const earlier = cases.map((c) => Number(c?.id));
-  const winds = windCasesOf(cases);
-  const apart = [...winds, ...temperatureCasesOf(cases)];
-  const isWind = windCasesOf([{ id, name }]).length > 0;
-  const heat = temperatureCasesOf([{ id, name }]);
+  const combinations = listOf(analysis, "load_combinations");
+  const automatic = mayRemake(analysis);
   cases.push({ id, name, ...structuredClone(EMPTY_LOAD_ARRAYS) });
-  // The builders' own combinations promise every load case; of the winds, one,
-  // and a temperature only where it is alone.
-  const addedTo: string[] = [];
-  let otherWind: string | undefined;
-  let note: string | undefined;
-  for (const c of listOf(analysis, "load_combinations")) {
-    const factors = listOf(c, "load_case_factors");
-    const lists = (caseId: number) =>
-      factors.some((f) => f.load_case_id === caseId);
-    const factor = autoCombinationFactor(
-      c,
-      earlier.filter((e) => lists(e) || !apart.some((a) => a.id === e)),
-    );
-    if (factor === null) continue;
-    if (heat.length && factors.length) {
-      note = temperatureLeftOutNote(heat);
-      continue;
-    }
-    const wind = isWind && winds.find((w) => lists(w.id));
-    if (wind) {
-      otherWind = `${wind.id} "${wind.name}"`;
-      continue;
-    }
-    factors.push({ load_case_id: id, factor });
-    addedTo.push(String(c.name));
-  }
-  const out = takeTemperaturesOut(analysis);
-  if (out.length) note = temperatureLeftOutNote(out);
-  if (otherWind)
-    note = `In no combination yet: the automatic ones hold wind case ${otherWind}, and opposite winds in one combination cancel. ${ONCE_LOADED}`;
+  const note = automatic
+    ? makeAutomaticAgain(analysis)
+    : combinations.length &&
+      `In no combination yet: a new case goes in by itself only while the combinations are the automatic ones. ${ONCE_LOADED}`;
   return {
     ok: true,
     model: parsed.model,
     info: {
       load_case_id: id,
-      ...(addedTo.length ? { added_to_combinations: addedTo } : {}),
-      ...(note ? { note } : {}),
+      ...(automatic && {
+        load_combinations: combinationRows(
+          listOf(analysis, "load_combinations"),
+        ),
+      }),
+      ...(note && { note }),
     },
   };
 }
@@ -662,15 +675,85 @@ export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
 const ONCE_LOADED =
   "Once its loads are in, call generate_load_combinations_ec0 with replace_existing.";
 
-/** Heat relieves one member and loads the next, so no set may exist only with it. */
-export const temperatureLeftOutNote = (
-  cases: { id: number; name: string }[],
-): string =>
-  `Temperature case ${cases.map((c) => `${c.id} "${c.name}"`).join(", ")} is in no combination yet: heat relieves one member where it loads the next, so each set must also exist without it. ${ONCE_LOADED}`;
+const listText = (combinations: Doc[]): string =>
+  JSON.stringify(
+    combinations.map((c) => [
+      c.id,
+      c.name,
+      ...["limit_state", "situation", "check", "design_basis"].map(
+        (key) => (c[key] as unknown) ?? null,
+      ),
+      listOf(c, "load_case_factors").map((f) => [f.load_case_id, f.factor]),
+    ]),
+  );
+
+/** Still the combinations a builder made, now or up to 2.173.0 (the two of every case). */
+function areAutomatic(analysis: Doc): boolean {
+  const cases = listOf(analysis, "load_cases");
+  const saved = listOf(analysis, "load_combinations");
+  return (
+    saved.length > 0 &&
+    [
+      automaticCombinations(cases),
+      defaultCombinations(cases.map((c) => c.id as number)),
+    ].some((made) => listText(made) === listText(saved))
+  );
+}
+
+/** They may be made again unasked: nothing hangs on one of them, all that names them follows. */
+const mayRemake = (analysis: Doc): boolean =>
+  areAutomatic(analysis) && !namesOneCombination(analysis as Analysis);
+
+/** The automatic combinations for the cases as they are now, and what to say of them. */
+function makeAutomaticAgain(analysis: Doc): string {
+  const cases = listOf(analysis, "load_cases");
+  const made = automaticCombinations(cases);
+  const moved = replaceCombinations(analysis, made);
+  return [...automaticSetNotes(cases, made), moved].filter(Boolean).join(" ");
+}
 
 /**
- * Takes the temperature cases out of the builders' own combinations wherever another
- * case stands beside them. "Summer" went in like any other case until it got its load.
+ * "Summer" is an imposed load until all it holds is temperatures. Taken before a load
+ * goes in and called after it: makes the automatic combinations again if the kind changed.
+ */
+function kindFollower(analysis: Doc, lc: Doc): () => string {
+  const automatic = areAutomatic(analysis);
+  const before = en1990KindOf(lc);
+  return () =>
+    !automatic || en1990KindOf(lc) === before
+      ? ""
+      : namesOneCombination(analysis as Analysis)
+        ? `The combinations still hold load case ${lc.id} "${lc.name}" as ${before}: buckling, modal, seismic or time history settings name one of them. generate_load_combinations_ec0 with replace_existing makes them again.`
+        : makeAutomaticAgain(analysis);
+}
+
+/** Puts a new list in place of the old one; what named the old ones follows, and is told. */
+function replaceCombinations(analysis: Doc, made: Doc[]): string {
+  const { analysis: next, moved } = followCombinations(
+    analysis as Analysis,
+    listOf(analysis, "load_combinations") as LoadCombination[],
+    made as LoadCombination[],
+  );
+  Object.assign(analysis, next, { load_combinations: made });
+  const ids = (list: number[]) =>
+    idRanges([...list].sort((a, b) => a - b)) || "none";
+  return moved.length
+    ? `What named combinations by id now names the same ones in the new list: ${moved
+        .map(
+          ({ what, was, now, same, single }) =>
+            `${what}: ${ids(now)} (was ${ids(was)}${same ? "" : single ? "; not in the new list, this is the one most like it" : "; not all in the new list, so every one of that limit state"})`,
+        )
+        .join("; ")}.`
+    : "";
+}
+
+/** Heat relieves one member and loads the next, so no set may exist only with it. */
+const temperatureLeftOutNote = (cases: { id: number; name: string }[]) =>
+  `Temperature case ${quoted(cases)} is in no combination yet: heat relieves one member where it loads the next, so each set must also exist without it. ${ONCE_LOADED}`;
+
+/**
+ * Takes the temperature cases out of a builder's combination of every case, where
+ * another stands beside them. "Summer" went in like any other until it got its load.
  */
 function takeTemperaturesOut(analysis: Doc): { id: number; name: string }[] {
   const heat = temperatureCasesOf(listOf(analysis, "load_cases"));
@@ -957,7 +1040,9 @@ export function addLoad(args: AddLoadArgs): MutationResult {
   const arrayKey = LOAD_ARRAY[kind];
   const arr = listOf(lc, arrayKey);
   record.id = nextId(arr);
+  const followKind = kindFollower(analysis, lc);
   arr.push(record);
+  const note = followKind();
 
   return {
     ok: true,
@@ -965,6 +1050,7 @@ export function addLoad(args: AddLoadArgs): MutationResult {
     info: {
       load_id: record.id,
       added_to: `analysis.load_cases[id=${caseId}].${arrayKey}`,
+      ...(note && { note }),
       ...(kind === "plate_pressure"
         ? {
             units_note:
@@ -1048,6 +1134,8 @@ function addTemperature(
     );
 
   const before = new Set(temperatureProblems(data).map((p) => p.message));
+  const analysis = model.analysis as Doc;
+  const followKind = kindFollower(analysis, lc);
   const loads = listOf(lc, LOAD_ARRAY.temperature);
   const load: TemperatureLoad = {
     id: nextId(loads),
@@ -1092,12 +1180,14 @@ function addTemperature(
       ? ` (${[...count(stretch.length, "member"), ...count(plates.length, "plate")].join(", ")})`
       : "");
   const isApart = en1990KindOf({ ...lc, action: undefined }) === "T";
-  const out = takeTemperaturesOut(model.analysis as Doc);
+  const again = followKind();
+  const out = takeTemperaturesOut(analysis);
   const note = [
     out.length
       ? temperatureLeftOutNote(out)
-      : !isApart &&
-        `It comes with the other loads of load case ${lc.id} "${lc.name}" in every combination, also where it relieves. A case of its own (add_load_case "T - Heating") keeps them apart.`,
+      : again ||
+        (!isApart &&
+          `It comes with the other loads of load case ${lc.id} "${lc.name}" in every combination, also where it relieves. A case of its own (add_load_case "T - Heating") keeps them apart.`),
     filledIn.length &&
       `${filledIn.join(", ")} had no thermal_expansion: the usual value is filled in.`,
   ]
@@ -1285,16 +1375,58 @@ function declaredActions<A>(
   };
 }
 
-const EN_SYMBOLS: Record<string, ActionType> = {
-  G: "G",
-  Q: "Q",
-  S: "S",
-  W: "W",
-  T: "T",
-};
+const EN_SYMBOLS = Object.fromEntries(
+  (["G", "S", "W", "T", ...IMPOSED_TYPES] as ActionType[]).map((s) => [s, s]),
+);
+
+const generatorCaseOf = (
+  c: Doc,
+  actionType: ActionType = en1990KindOf(c),
+): GeneratorLoadCase => ({
+  id: c.id as number,
+  name: String(c.name ?? `LC ${c.id}`),
+  actionType,
+});
+
+/**
+ * Beside another load a variable one can help as well: wind lifts a roof, a load on an
+ * overhang takes 38 % off the span behind it. One set of every case hides that.
+ */
+const canRelieve = (cases: Doc[]): boolean =>
+  cases.length > 1 && cases.some((c) => en1990KindOf(c) !== "G");
+
+/** The combinations of a model whose caller names none. */
+export const automaticCombinations = (cases: Doc[]): Doc[] =>
+  canRelieve(cases)
+    ? generateEc0Combinations(cases.map((c) => generatorCaseOf(c)))
+    : defaultCombinations(cases.map((c) => c.id as number));
+
+/** None where the automatic combinations are the two of every case. */
+export const automaticSetNotes = (
+  cases: Doc[],
+  combinations: Doc[],
+): string[] =>
+  canRelieve(cases)
+    ? [
+        `The automatic combinations are the EN 1990 set (${combinations.length}), by what the names say: ${cases.map((c) => `${c.id} "${c.name}" ${en1990KindOf(c)}`).join(", ")}. Where a case is taken for the wrong load, or for the Dutch annex or ASCE 7-22, call generate_load_combinations_ec0 with replace_existing.`,
+        ...caseNotes(
+          cases.map((c) => generatorCaseOf(c)),
+          "recommended",
+        ),
+        longListNote(combinations.length),
+      ].filter(Boolean)
+    : [];
+
+const LONG_LIST = 300;
+const longListNote = (count: number): string =>
+  count > LONG_LIST
+    ? `All ${count} combinations are solved and checked: on a large model that takes long and gives a large result.`
+    : "";
 
 export interface GenerateEc0Args {
   model: unknown;
+  /** Default the recommended values. */
+  annex?: Ec0Annex;
   actions?: unknown;
   include_uls?: unknown;
   include_sls?: unknown;
@@ -1327,24 +1459,25 @@ export function generateLoadCombinationsEc0(
     args.actions,
     cases,
     EN_SYMBOLS,
-    "G, Q, S, W or T",
+    "G, S, W, T, Q or by imposed category QA to QH",
   );
   if (!given.ok) return given;
   const { declared } = given;
 
   // What is not declared is as saved, or by its name, as the web dialog opens it.
-  const generatorCases: GeneratorLoadCase[] = cases.map((c) => ({
-    id: c.id as number,
-    name: String(c.name ?? `LC ${c.id}`),
-    actionType: declared.get(c.id as number) ?? en1990KindOf(c),
-  }));
+  const generatorCases = cases.map((c) =>
+    generatorCaseOf(c, declared.get(c.id as number)),
+  );
+  const annex = args.annex ?? "recommended";
 
   const truthy = (v: unknown, dflt: boolean) =>
     v == null ? dflt : v === "false" ? false : Boolean(v);
-  const replace = truthy(args.replace_existing, false);
+  const automatic = areAutomatic(analysis);
+  const replace = truthy(args.replace_existing, automatic);
   const existing = listOf(analysis, "load_combinations");
 
   const generated = generateEc0Combinations(generatorCases, {
+    annex,
     includeUls: truthy(args.include_uls, true),
     includeSls: truthy(args.include_sls, true),
     includeFavorable: truthy(args.include_favorable, true),
@@ -1352,9 +1485,8 @@ export function generateLoadCombinationsEc0(
     takenNames: replace ? [] : existing.map((c) => String(c.name)),
   });
 
-  analysis.load_combinations = replace
-    ? generated
-    : [...existing, ...generated];
+  const moved = replace ? replaceCombinations(analysis, generated) : "";
+  if (!replace) analysis.load_combinations = [...existing, ...generated];
   const kindOf = (id: unknown): ActionType =>
     generatorCases.find((c) => c.id === id)?.actionType ?? "Q";
   const list = (which: Doc[]): string =>
@@ -1372,7 +1504,7 @@ export function generateLoadCombinationsEc0(
     (c) =>
       c.action &&
       guessAsceAction(nameOf(c)) &&
-      en1990KindOf({ name: nameOf(c) }) !== kindOf(c.id),
+      en1990KindOf({ name: nameOf(c) })[0] !== kindOf(c.id)[0],
   );
   const seismic = cases.filter(
     (c) => (c.action ?? guessAsceAction(nameOf(c))) === "Seismic",
@@ -1386,8 +1518,10 @@ export function generateLoadCombinationsEc0(
       `Load case ${list(seismic)} is an earthquake load: the seismic situation of EN 1990 (6.12) is not made here, and it went in as ${kindOf(seismic[0].id)}.`,
   ].filter(Boolean);
   const note = [
-    oneWindNote(generatorCases.filter((c) => c.actionType === "W")),
-    temperatureNote(generatorCases.filter((c) => c.actionType === "T")),
+    automatic && replace && "These replace the automatic combinations.",
+    moved,
+    ...caseNotes(generatorCases, annex),
+    longListNote(generated.length),
   ]
     .filter(Boolean)
     .join(" ");
@@ -1399,6 +1533,7 @@ export function generateLoadCombinationsEc0(
         : c,
     ) as { id: number }[],
     kindOf,
+    (id) => en1990KindOf(cases.find((c) => c.id === id)!),
   );
 
   return {
@@ -1406,6 +1541,7 @@ export function generateLoadCombinationsEc0(
     model: parsed.model,
     info: {
       generated: generated.length,
+      factors: factorsNote(annex),
       classified: generatorCases.map((c) => {
         const lc = listOf(analysis, "load_cases").find((x) => x?.id === c.id);
         return {
@@ -1420,13 +1556,37 @@ export function generateLoadCombinationsEc0(
       }),
       ...(warnings.length ? { warning: warnings.join(" ") } : {}),
       ...(note ? { note } : {}),
-      combinations: generated.map((c) => ({
-        id: c.id,
-        name: c.name,
-        limit_state: c.limit_state,
-      })),
+      combinations: combinationRows(generated),
     },
   };
+}
+
+/** Ascending ids as "1–4, 7". */
+export function idRanges(ids: number[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < ids.length; ) {
+    let j = i;
+    while (j + 1 < ids.length && ids[j + 1] === ids[j]! + 1) j++;
+    out.push(j > i ? `${ids[i]}–${ids[j]}` : String(ids[i]));
+    i = j + 1;
+  }
+  return out.join(", ");
+}
+
+const ROWS_SHOWN = 40;
+/** Combinations for an answer: of a long list the first, and the ids of the others. */
+export function combinationRows(combinations: Doc[]) {
+  const row = ({ id, name, limit_state }: Doc) => ({ id, name, limit_state });
+  const more = combinations.slice(ROWS_SHOWN);
+  return [
+    ...combinations.slice(0, ROWS_SHOWN).map(row),
+    ...[...new Set(more.map((c) => c.limit_state))].map((limit_state) => {
+      const ids = more
+        .filter((c) => c.limit_state === limit_state)
+        .map((c) => c.id as number);
+      return { ids: idRanges(ids), more: ids.length, limit_state };
+    }),
+  ];
 }
 
 const sourceOf = (loadCase: Doc | undefined): string =>
@@ -1437,26 +1597,66 @@ const sourceOf = (loadCase: Doc | undefined): string =>
       ? "its loads: only temperatures"
       : "guessed from the name";
 
-/** The cases of one kind, by their saved action, their name or what they hold. */
-const casesOf =
-  (kind: ActionType) =>
-  (cases: Doc[]): { id: number; name: string }[] =>
-    cases
-      .filter((c) => en1990KindOf(c) === kind)
-      .map((c) => ({ id: c.id as number, name: String(c.name) }));
-export const windCasesOf = casesOf("W");
-export const temperatureCasesOf = casesOf("T");
+/** By their saved action, their name or what they hold. */
+const temperatureCasesOf = (cases: Doc[]): { id: number; name: string }[] =>
+  cases
+    .filter((c) => en1990KindOf(c) === "T")
+    .map((c) => ({ id: c.id as number, name: String(c.name) }));
 
-/** One wind case at a time is right for +X and -X, not for roof and walls. */
-export const oneWindNote = (winds: { id: number; name: string }[]): string =>
-  winds.length > 1
-    ? `Each combination holds one wind case of ${winds.map((c) => `${c.id} "${c.name}"`).join(", ")}. Wind loads that act at the same time belong in one load case.`
+const quoted = (cases: { id: number; name: string }[]): string =>
+  cases.map((c) => `${c.id} "${c.name}"`).join(", ");
+
+/** One case at a time is right for wind +X and -X, not for the wind on roof and walls. */
+export const oneCaseNote = (
+  load: "wind" | "snow",
+  cases: { id: number; name: string }[],
+): string =>
+  cases.length > 1
+    ? `Each combination holds one ${load} case of ${quoted(cases)}. ${load === "wind" ? "Wind" : "Snow"} loads that act at the same time belong in one load case.`
     : "";
 
-const temperatureNote = (heat: { id: number; name: string }[]): string =>
-  heat.length
-    ? `Each set is there without a temperature, and again with ${heat.length > 1 ? "one of " : ""}${heat.map((c) => `${c.id} "${c.name}"`).join(", ")}: heat relieves one member where it loads the next.`
-    : "";
+const temperatureNote = (
+  heat: { id: number; name: string }[],
+  annex: Ec0Annex,
+): string =>
+  !heat.length
+    ? ""
+    : EC0_FACTORS[annex].psi0.T > 0
+      ? `Each set is there without a temperature, and again with ${heat.length > 1 ? "one of " : ""}${quoted(heat)}: heat relieves one member where it loads the next.`
+      : `Temperature case ${quoted(heat)} leads sets of its own and stands beside no other load: psi_0 is 0 in this annex.`;
+
+const TOO_MANY =
+  "every pattern of them would make too many combinations, so put loads that always act together in one load case";
+
+/** How the EN 1990 set takes several cases of one action. */
+function caseNotes(cases: GeneratorLoadCase[], annex: Ec0Annex): string[] {
+  const of = (kind: ActionType) => cases.filter((c) => c.actionType === kind);
+  const { patterns, cases: few } = imposedPatterns(cases, annex);
+  const HOW = {
+    every: "in every pattern, each at full value",
+    alone: `each alone and all together, at full value; ${TOO_MANY}`,
+    together: `each alone and all together, at full value, but beside another leading load only all together or none; ${TOO_MANY}`,
+  };
+  return [
+    ...IMPOSED_TYPES.map((kind) =>
+      of(kind).length > 1
+        ? `Imposed cases ${quoted(of(kind))} are one action on several places (EN 1991-1-1 §6.2.1): ${HOW[of(kind).some((c) => few.includes(c)) ? patterns : "every"]}. Where their use differs, give each its category in actions (QA to QH).`
+        : "",
+    ),
+    oneCaseNote("snow", of("S")),
+    oneCaseNote("wind", of("W")),
+    temperatureNote(of("T"), annex),
+  ].filter(Boolean);
+}
+
+/** The factors behind the names, which an answer lists without them. */
+function factorsNote(annex: Ec0Annex): string {
+  const f = EC0_FACTORS[annex];
+  const favorable = `G favorable ${f.gammaGFavorable}`;
+  return f.gammaGa
+    ? `NEN-EN 1990/NB:2019, ${annex.slice(3)}: 6.10a ${f.gammaGa} G + ${f.gammaQ} psi_0 Q, 6.10b ${f.gammaG} G + ${f.gammaQ} Q, ${favorable}; psi_0 of snow, wind and temperature 0`
+    : `EN 1990 recommended values: 6.10 ${f.gammaG} G + ${f.gammaQ} Q, ${favorable}; psi_0 imposed A-D ${f.psi0.Q}, snow ${f.psi0.S}, wind ${f.psi0.W}, temperature ${f.psi0.T}`;
+}
 
 // ─── ASCE 7-22 combination generator ─────────────────────────────────────────
 
@@ -1550,6 +1750,7 @@ export function generateLoadCombinationsAsce7(
   const rho = coerceNumber(args.rho) ?? 1;
   if (sds < 0 || rho <= 0)
     return fail("sds must be zero or more and rho greater than zero.");
+  const automatic = areAutomatic(analysis);
   const replace = truthy(args.replace_existing, false);
   const existing = listOf(analysis, "load_combinations");
   const generated = generateAsce7Combinations(
@@ -1564,9 +1765,8 @@ export function generateLoadCombinationsAsce7(
       takenNames: replace ? [] : existing.map((c) => String(c.name)),
     },
   );
-  analysis.load_combinations = replace
-    ? generated
-    : [...existing, ...generated];
+  const moved = replace ? replaceCombinations(analysis, generated) : "";
+  if (!replace) analysis.load_combinations = [...existing, ...generated];
   analysis.load_cases = cases.map((c) => ({
     ...c,
     action: classified.find((x) => x.id === c.id)?.action ?? null,
@@ -1581,6 +1781,10 @@ export function generateLoadCombinationsAsce7(
   if (heat.length)
     warnings.push(
       `Temperature case ${heat.map((c) => `${c.id} "${c.name}"`).join(", ")} is in no combination: ASCE 7 leaves its factor to the engineer, at least 1.0 in strength design (§2.3.4) and 0.75 beside other variable loads in allowable stress design (§2.4.4). Add those with add_load_combination, one temperature in each.`,
+    );
+  if (automatic && !replace)
+    warnings.push(
+      "The automatic combinations, which are not of ASCE 7, are still in the model beside these: replace_existing takes them out.",
     );
   if (args.sds == null && classified.some((c) => c.action === "Seismic"))
     warnings.push("sds was not given: E_v = 0.2·S_DS·D is 0 in every row.");
@@ -1603,8 +1807,12 @@ export function generateLoadCombinationsAsce7(
         design_basis: c.design_basis,
       })),
       note: [
+        moved,
         "ASCE 7-22 factors; snow is a strength-level load (1.0S leading, 0.3S beside another load). ASD combinations have design_basis AllowableStress: only an Aisc360Steel check with design_method Asd reads them.",
-        oneWindNote(classified.filter((c) => c.action === "Wind")),
+        oneCaseNote(
+          "wind",
+          classified.filter((c) => c.action === "Wind"),
+        ),
       ]
         .filter(Boolean)
         .join(" "),
@@ -1639,14 +1847,17 @@ export function addImperfectionCase(args: AddImperfectionArgs): MutationResult {
 
   const ids = parseJsonArg(args.load_combination_ids, "load_combination_ids");
   if (!ids.ok) return fail(ids.error);
+  const ultimate = listOf(analysis, "load_combinations")
+    .filter((c) => c.limit_state === "ULS")
+    .map((c) => c.id as number);
   const comboIds = Array.isArray(ids.value)
     ? ids.value
         .map((x) => Math.round(Number(x)))
         .filter((n) => Number.isFinite(n))
-    : [];
+    : ultimate;
   if (!comboIds.length) {
     return fail(
-      "load_combination_ids is required: an imperfection only applies to the combinations it names. Pass e.g. [1,2].",
+      "No combination for this imperfection: an imperfection acts only on the combinations it names. Give load_combination_ids, or make ULS combinations first.",
     );
   }
   // An unknown combination id is DELIBERATELY silent in the engine (production
@@ -1759,13 +1970,20 @@ export function addImperfectionCase(args: AddImperfectionArgs): MutationResult {
     translation_imperfections: translations,
   });
 
+  const without = ultimate.filter((x) => !comboIds.includes(x));
   return {
     ok: true,
     model: parsed.model,
     info: {
       imperfection_case_id: id,
-      applied_to_combinations: comboIds,
+      applied_to_combinations:
+        comboIds.length > ROWS_SHOWN ? idRanges(comboIds) : comboIds,
       sway_magnitude_rad: sway[0]?.magnitude ?? null,
+      ...(without.length
+        ? {
+            note: `ULS combination ${idRanges(without)} is solved without it. Leave load_combination_ids out for every ULS combination.`,
+          }
+        : {}),
     },
   };
 }

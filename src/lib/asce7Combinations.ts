@@ -14,6 +14,7 @@ import type { LoadCombination, LoadCaseFactor } from "~/types";
 import {
   guessActionType,
   TEMPERATURE_WORD,
+  TIMBER_ACTION_DEFAULTS,
   WIND_WORD,
   type ActionType,
 } from "./combinationGenerator";
@@ -45,6 +46,14 @@ const ROOF: AsceAction[] = ["RoofLive", "Snow", "Rain"];
 export const EN_TO_ACTION: Record<ActionType, AsceAction> = {
   G: "Dead",
   Q: "Live",
+  QA: "Live",
+  QB: "Live",
+  QC: "Live",
+  QD: "Live",
+  QE: "Live",
+  QF: "Live",
+  QG: "Live",
+  QH: "RoofLive",
   S: "Snow",
   W: "Wind",
   T: "Temperature",
@@ -52,7 +61,7 @@ export const EN_TO_ACTION: Record<ActionType, AsceAction> = {
 const ACTION_TO_EN: Partial<Record<AsceAction, ActionType>> = {
   Dead: "G",
   Live: "Q",
-  RoofLive: "Q",
+  RoofLive: "QH",
   Rain: "Q",
   Snow: "S",
   Wind: "W",
@@ -164,6 +173,7 @@ interface NamedCase {
   name?: string | null;
   action?: string | null;
   temperature_loads?: unknown[] | null;
+  psi_2?: number | null;
 }
 
 /** Nothing but temperatures in it: "Summer" or "LC3" is a temperature case then. */
@@ -195,17 +205,20 @@ const known = (loadCase: NamedCase): AsceAction | null =>
 /** The EN 1990 kind a load case comes with: from its saved action, else from its name. */
 export function en1990KindOf(loadCase: NamedCase): ActionType {
   const action = known(loadCase);
-  return (
-    (action && ACTION_TO_EN[action]) || guessActionType(loadCase.name ?? "")
-  );
+  const kind =
+    (action && ACTION_TO_EN[action]) || guessActionType(loadCase.name ?? "");
+  // Storage is the one imposed load with this ψ2: a chosen category E is known again.
+  return kind === "Q" && loadCase.psi_2 === TIMBER_ACTION_DEFAULTS.QE.psi_2
+    ? "QE"
+    : kind;
 }
 
 /**
  * What a load case's action becomes when EN 1990 combinations are made from it as
  * `kind`: the user's choice where they changed the kind the case came with, else what
- * was saved (null: left out), else what the name states, if anything. EN 1990 has one
- * kind for live, roof live, rain and seismic loads, and "imposed" is also its answer
- * to a name it does not know.
+ * was saved (null: left out), else what the name states, if anything. EN 1990 has no
+ * kind of its own for rain and seismic loads, and "imposed" is also its answer to a
+ * name it does not know.
  */
 export function actionAfterEn1990<C extends NamedCase>(
   loadCase: C,

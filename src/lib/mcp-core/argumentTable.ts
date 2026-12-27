@@ -379,7 +379,10 @@ export const SAID: Record<string, Row[]> = {
     ],
   ],
   generate_load_combinations_ec0: [
-    ["standard norm design_code", "code"],
+    [
+      "standard norm design_code annex national_annex consequence_class",
+      "code",
+    ],
     ["category categories load_cases", "actions"],
     [
       "psi psi_0 psi_1 psi_2",

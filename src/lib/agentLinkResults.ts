@@ -35,6 +35,7 @@ export type BeamSummary =
   | Ec2Summary
   | AiscSummary
   | AciSummary;
+import { NO_RULE } from "~/lib/checkTrace";
 import { digestSolveResult } from "~/lib/mcpResults";
 import {
   checkPasses,
@@ -42,6 +43,7 @@ import {
   isQuickChecksCarrier,
   resultVerdict,
   verdictContextOf,
+  withoutNotes,
   type ResultVerdict,
   type VerdictContext,
 } from "~/lib/resultVerdict";
@@ -50,6 +52,7 @@ export interface LinkCheckSummary extends ConcreteDigest {
   check_id: string | null;
   name: string | null;
   status: string | null;
+  /** null where the check read no rule. */
   utilization: number | null;
   /** null: the check could not decide (no rule evaluated, or Indeterminate). Never read null as a pass. */
   passes: boolean | null;
@@ -92,7 +95,7 @@ function governingRule(trace: TraceStep[] | undefined): string | null {
   if (typeof gov?.formula === "string" && gov.formula) return gov.formula;
   let best: TraceStep | undefined;
   for (const s of steps) {
-    if (typeof s.value !== "number" || !s.label || s.label === "Governing")
+    if (typeof s.value !== "number" || !s.label || NO_RULE.has(s.label))
       continue;
     if (!best || (s.value as number) > (best.value as number)) best = s;
   }
@@ -119,15 +122,16 @@ function summarizeChecks(
       const skipped = (
         (c.per_entity ?? []) as { status?: string; message?: string }[]
       ).filter((e) => e.status === "NotChecked");
+      const rule = governingRule(trace);
       return {
         check_id: (c.check_id as string) ?? null,
         name: (c.name as string) ?? null,
         status,
-        utilization: r3(util),
+        utilization: rule === null && status === "NotChecked" ? null : r3(util),
         // The verdict's own rule per check, and a check of a solve that may
         // not be used has passed nothing.
         passes: usable ? checkPasses(raw, context) : null,
-        governing_rule: governingRule(trace),
+        governing_rule: rule,
         governing_entity: gov?.entity ?? null,
         governing_combination:
           comboId === undefined || comboId === null
@@ -441,6 +445,12 @@ export function linkHeadline(s: AgentLinkSummary): LinkHeadline {
     };
   }
   return { stop: null, checks: s.checks, displacement, moment };
+}
+
+/** Why the engine gave a check no verdict, in its own words. */
+export function whyUndecided(c: LinkCheckSummary): string | null {
+  const said = c.status === "NotChecked" ? c.not_checked?.reason : null;
+  return said ? withoutNotes(said) : null;
 }
 
 /** "node 4", or "member 2, 50% along": where the headline displacement is. */

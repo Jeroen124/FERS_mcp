@@ -40,20 +40,19 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import {
+  automaticCombinations,
+  automaticSetNotes,
   coerceNumber,
+  combinationRows,
+  idRanges,
   listOf,
   nextId,
-  oneWindNote,
-  temperatureCasesOf,
-  temperatureLeftOutNote,
   parseJsonArg,
   parseModel,
-  windCasesOf,
   type MutationResult,
 } from "~/lib/mcpMutations";
 import {
   analysisOptions,
-  defaultCombinations,
   fcPsiOf,
   isMaterialPreset,
   material,
@@ -1120,7 +1119,7 @@ PLANE. \`plane\` is "3D" (default) or "XY". "XY" requires every node to have Z =
 
 SECTIONS. Give a library name ("IPE300", "HEA200", "CHS 114.3x5", "RHS 100x50x5", "UB 457x191x67", …) in the member row and it is looked up and inserted with all EC3 moduli. For a rectangle or your own numbers, declare it in \`sections\` (same object shape as create_section) and reference it by name. A member naming no section gets the first declared section, else \`default_section\` (IPE300).
 
-LOADS are in kN, kN/m and kNm. \`loads\` is a list of load cases: {"name":"G","udl":[[member, w]],"nodal_loads":[[node, Fx, Fy, Fz]],"nodal_moments":[[node, Mx, My, Mz]],"point_loads":[[member, position0to1, Fx, Fy, Fz]]}. A 2-entry udl row [member, w] is w kN/m acting DOWN (−Y); a 4-entry row [member, wx, wy, wz] is a full vector. Combine them with \`load_combinations\`: [{"name":"ULS","factors":{"G":1.35,"W":1.5}}], referencing load cases BY NAME; omit it for an automatic SLS (factor 1.0) and ULS (1.5) over every case. A combination you name gets limit_state "ULS" unless you give one. The answer's info.load_cases says where each case's loads landed (members by level, total in kN): check it against your brief.
+LOADS are in kN, kN/m and kNm. \`loads\` is a list of load cases: {"name":"G","udl":[[member, w]],"nodal_loads":[[node, Fx, Fy, Fz]],"nodal_moments":[[node, Mx, My, Mz]],"point_loads":[[member, position0to1, Fx, Fy, Fz]]}. A 2-entry udl row [member, w] is w kN/m acting DOWN (−Y); a 4-entry row [member, wx, wy, wz] is a full vector. Combine them with \`load_combinations\`: [{"name":"ULS","factors":{"G":1.35,"W":1.5}}], referencing load cases BY NAME; omit it for the EN 1990 set, by what the case names say. A combination you name gets limit_state "ULS" unless you give one. The answer's info.load_cases says where each case's loads landed (members by level, total in kN): check it against your brief.
 
 LIMITS: ${FREE_MEMBER_LIMIT} members on the Free tier (hard "LimitExceeded" above that), so keep element counts modest.`;
 
@@ -1531,16 +1530,6 @@ function loadCaseRows(
   selfWeightCaseId: number | null,
 ) {
   const sig = (v: number) => Number(v.toPrecision(4));
-  const ranges = (ids: number[]) => {
-    const out: string[] = [];
-    for (let i = 0; i < ids.length; ) {
-      let j = i;
-      while (j + 1 < ids.length && ids[j + 1] === ids[j] + 1) j++;
-      out.push(j > i ? `${ids[i]}–${ids[j]}` : String(ids[i]));
-      i = j + 1;
-    }
-    return out.join(", ");
-  };
   // A load straight down reads as "w down"; anything else as its vector.
   const amount = (dir: number[], mag: number, unit: string) =>
     dir[0] === 0 && dir[2] === 0 && dir[1] < 0
@@ -1598,7 +1587,7 @@ function loadCaseRows(
       return [...byAmount.entries()]
         .map(([key, nodes]) => {
           const sorted = [...nodes].sort((a, b) => a - b);
-          return `${key}: node${sorted.length > 1 ? "s" : ""} ${ranges(sorted)}`;
+          return `${key}: node${sorted.length > 1 ? "s" : ""} ${idRanges(sorted)}`;
         })
         .join("; ");
     };
@@ -1618,7 +1607,7 @@ function loadCaseRows(
           `${key}: ${[...byLevel.entries()]
             .map(
               ([level, ids]) =>
-                `${ranges([...ids].sort((a, b) => a - b))} (${level})`,
+                `${idRanges([...ids].sort((a, b) => a - b))} (${level})`,
             )
             .join(", ")}`,
       )
@@ -2430,19 +2419,8 @@ export function buildModel(args: BuildModelArgs): MutationResult {
       });
     }
   } else {
-    const winds = windCasesOf(load_cases);
-    const heat = temperatureCasesOf(load_cases);
-    const others = load_cases.filter((c) => !heat.some((h) => h.id === c.id));
-    const acting = others.length ? others : load_cases.slice(0, 1);
-    const leftOut = heat.filter((h) => !acting.some((c) => c.id === h.id));
-    load_combinations.push(
-      ...defaultCombinations(
-        acting.map((c) => c.id),
-        winds,
-      ),
-    );
-    if (winds.length > 1) warnings.push(oneWindNote(winds));
-    if (leftOut.length) warnings.push(temperatureLeftOutNote(leftOut));
+    load_combinations.push(...automaticCombinations(load_cases));
+    notes.push(...automaticSetNotes(load_cases, load_combinations));
   }
 
   // ── analysis options ──
@@ -2568,11 +2546,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
       restrained_nodes: supportIdOf.size,
       supports: supportRows(presetOf, perNode),
       load_cases: loadCaseRows(load_cases, rows, coords, swCaseId),
-      load_combinations: load_combinations.map((c) => ({
-        id: c.id,
-        name: c.name,
-        limit_state: c.limit_state,
-      })),
+      load_combinations: combinationRows(load_combinations),
       materials: materialRows(materials),
       assumptions: solveAssumptions(doc),
       ...(autoRotated.length

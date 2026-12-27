@@ -214,6 +214,10 @@ export function verdictContextOf(model: unknown): VerdictContext {
   };
 }
 
+/** The engine's message without the notes behind it, which say how the rest was read. */
+export const withoutNotes = (message: string): string =>
+  message.replace(/\.; .*/, ".");
+
 /**
  * Why one check does not pass; null when it does. `membersLeftOut: false`
  * reads the check for the members it does cover.
@@ -254,8 +258,7 @@ function checkReason(
   const said = [c.message, gov.message, skipped[0]?.message].find(
     (m): m is string => typeof m === "string" && m !== "",
   );
-  // A row's first note is the reason; the rest say how it was read.
-  const why = said?.replace(/^not checked:\s*/i, "").replace(/\.; .*/, ".");
+  const why = said && withoutNotes(said).replace(/^not checked:\s*/i, "");
   // A check that selected nothing has an empty trace: NotChecked with the
   // engine's reason since 0.2.144, Green at utilization 0 before.
   const evaluated = list(gov.trace)

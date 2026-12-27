@@ -945,10 +945,10 @@ export function analysisOptions(
 
 /**
  * The ULS factor of the automatic combination (create_beam, create_frame,
- * build_model without combinations) and check_beam's default. It goes on EVERY
- * load case, so it is EN 1990's imposed-load factor γ_Q = 1.5: never below the
- * code, if conservative for permanent load. It was γ_G = 1.35 until 2026-11-26,
- * low for any variable load.
+ * build_model with one load case) and check_beam's default. It goes on
+ * EVERY load case, so it is EN 1990's imposed-load factor γ_Q = 1.5: for loads that
+ * act the same way never below the code, if conservative for permanent load. It was
+ * γ_G = 1.35 until 2026-11-26, low for any variable load.
  */
 export const AUTO_ULS_FACTOR = 1.5;
 
@@ -962,11 +962,10 @@ export const XY_PLANE_COLUMN_ROTATION_DEG = 90;
 
 const AUTO_SLS_NAME = "SLS characteristic (auto)";
 const AUTO_ULS_NAME = `ULS (auto, ${AUTO_ULS_FACTOR} × every load case)`;
-const BESIDE = ", with ";
 
 /**
- * The factor a new load case takes in a combination `defaultCombinations` made,
- * or null: another combination, or one whose factors were changed since.
+ * The factor every load case has in a combination `defaultCombinations` made, or
+ * null: another combination, or one whose factors were changed since.
  */
 export function autoCombinationFactor(
   combination: {
@@ -975,7 +974,8 @@ export function autoCombinationFactor(
   },
   loadCaseIds: number[],
 ): number | null {
-  const [name] = String(combination.name ?? "").split(BESIDE);
+  // Up to 2.173.0 a model with several winds had the two for each: ", with Wind +X".
+  const [name] = String(combination.name ?? "").split(", with ");
   const factor =
     name === AUTO_SLS_NAME
       ? 1
@@ -994,45 +994,30 @@ export function autoCombinationFactor(
  * limit_state the solver selects on (a null one makes every scoped unity check
  * evaluate nothing and read as a pass). The characteristic one stays id 1, so
  * reading "combination 1" still gives unfactored results; ULS checks get a
- * factored combination instead of a characteristic one labelled ULS. Several
- * wind cases get the two each: opposite winds in one combination cancel.
+ * factored combination instead of a characteristic one labelled ULS. With a second,
+ * variable case a model gets another set: `automaticCombinations` in mcpMutations.ts.
  */
-export function defaultCombinations(
-  loadCaseIds: number[] = [1],
-  winds: { id: number; name: string }[] = [],
-) {
-  const two = (firstId: number, beside: string, acting: number[]) => {
-    const factors = (factor: number) =>
-      acting.map((load_case_id) => ({ load_case_id, factor }));
-    return [
-      {
-        id: firstId,
-        name: `${AUTO_SLS_NAME}${beside}`,
-        load_case_factors: factors(1.0),
-        situation: "Characteristic",
-        check: "ALL",
-        limit_state: "SLS",
-      },
-      {
-        id: firstId + 1,
-        name: `${AUTO_ULS_NAME}${beside}`,
-        load_case_factors: factors(AUTO_ULS_FACTOR),
-        situation: "Persistent",
-        check: "ALL",
-        limit_state: "ULS",
-      },
-    ];
-  };
-  if (winds.length < 2) return two(1, "", loadCaseIds);
-  return winds.flatMap((wind, i) =>
-    two(
-      2 * i + 1,
-      `${BESIDE}${wind.name}`,
-      loadCaseIds.filter(
-        (id) => id === wind.id || !winds.some((w) => w.id === id),
-      ),
-    ),
-  );
+export function defaultCombinations(loadCaseIds: number[] = [1]) {
+  const factors = (factor: number) =>
+    loadCaseIds.map((load_case_id) => ({ load_case_id, factor }));
+  return [
+    {
+      id: 1,
+      name: AUTO_SLS_NAME,
+      load_case_factors: factors(1.0),
+      situation: "Characteristic",
+      check: "ALL",
+      limit_state: "SLS",
+    },
+    {
+      id: 2,
+      name: AUTO_ULS_NAME,
+      load_case_factors: factors(AUTO_ULS_FACTOR),
+      situation: "Persistent",
+      check: "ALL",
+      limit_state: "ULS",
+    },
+  ];
 }
 
 export function modelExtras() {

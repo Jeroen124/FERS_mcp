@@ -1,27 +1,42 @@
 /**
  * EN 1990 (Eurocode 0) load-combination generator.
  *
- * All partial and ψ factors are the EN 1990 Annex A1 *recommended values*
- * (i.e. the CEN-default National Annex):
- *   γ_G = 1.35 unfavorable / 1.00 favorable, γ_Q = 1.50,
- *   ψ0 = 0.7 imposed loads (categories A–D), ψ0 = 0.5 snow (sites ≤ 1000 m
- *   above sea level), ψ0 = 0.6 wind and temperature (EN 1990 Table A1.1 / A1.2(B)).
- * National Annexes may override these — generated factors stay editable in
- * the Load Combinations table.
+ * Factors are the *recommended values* of EN 1990 Annex A1 (Tables A1.1 and
+ * A1.2(B)) with expression 6.10, or those of the Dutch annex (NEN-EN 1990/NB:2019,
+ * tables NB.2, NB.4 and NB.5) with 6.10a and 6.10b. Other National Annexes may
+ * override these — generated factors stay editable in the Load Combinations
+ * table. SLS uses the characteristic combination (6.14b).
  *
- * ULS uses expression 6.10 (not the 6.10a/6.10b alternative); SLS uses the
- * characteristic combination (6.14b). Every variable load case takes a turn
- * as the leading action Q_k,1 (γ_Q · 1.0); the remaining variable cases enter
- * as accompanying actions (γ_Q · ψ0). Of the wind cases a combination holds one:
- * "Wind +X" and "Wind -X" together would cancel. Of the temperature cases it holds
- * one or none: heat pushes on one member and relieves the next.
+ * Every variable action takes a turn as the leading one (γ_Q · 1.0), with each of
+ * the others beside it (γ_Q · ψ0) and left out by itself: γ_Q is 0 where a load is
+ * favorable (Table A1.2(B)), and which one is differs from member to member. With
+ * nothing left out a column under a mezzanine read 21 % low, with all of them left
+ * out at once still 6 %.
+ *
+ * Several cases of one action:
+ *  - imposed loads of one category are one free action (EN 1991-1-1 §6.2.1), so
+ *    they act in every pattern, each at full value where the action leads;
+ *  - of the snow, the wind and the temperature cases a combination holds one:
+ *    "Wind +X" and "Wind -X" together would cancel, two arrangements of the snow
+ *    would add up.
  */
 import type { LoadCombination, LoadCaseFactor, LoadDuration } from "~/types";
 import { freeName } from "./resultNames";
 
-export type ActionType = "G" | "Q" | "S" | "W" | "T";
+const IMPOSED_CATEGORIES = ["A", "B", "C", "D", "E", "F", "G", "H"] as const;
+/** An imposed load, "Q", or one of a category of EN 1991-1-1: "QE" is storage. */
+export type ImposedType = "Q" | `Q${(typeof IMPOSED_CATEGORIES)[number]}`;
+export const IMPOSED_TYPES: ImposedType[] = [
+  "Q",
+  ...IMPOSED_CATEGORIES.map((c) => `Q${c}` as const),
+];
+
+export type ActionType = "G" | "S" | "W" | "T" | ImposedType;
 type VariableActionType = Exclude<ActionType, "G">;
 type VariableCase = GeneratorLoadCase & { actionType: VariableActionType };
+
+export const isImposed = (kind: ActionType): kind is ImposedType =>
+  kind.startsWith("Q");
 
 export interface GeneratorLoadCase {
   id: number;
@@ -29,13 +44,24 @@ export interface GeneratorLoadCase {
   actionType: ActionType;
 }
 
+/** Whose factors: EN 1990's recommended values, or the Dutch annex by consequence class. */
+export const EC0_ANNEXES = [
+  "recommended",
+  "NL-CC1",
+  "NL-CC2",
+  "NL-CC3",
+] as const;
+export type Ec0Annex = (typeof EC0_ANNEXES)[number];
+
 export interface Ec0Options {
-  /** Emit ULS 6.10 combinations. Default true. */
+  /** Default the recommended values. */
+  annex?: Ec0Annex;
+  /** Emit ULS combinations. Default true. */
   includeUls?: boolean;
   /** Emit SLS characteristic (6.14b) combinations. Default true. */
   includeSls?: boolean;
-  /** Emit γ_G = 1.00 (favorable-permanent) ULS variants, relevant when the
-      permanent action stabilises (e.g. wind uplift). Default true. */
+  /** Emit favorable-permanent (γ_G = 1.00, Dutch 0.90) ULS variants, relevant
+      when the permanent action stabilises (e.g. wind uplift). Default true. */
   includeFavorable?: boolean;
   /** id of the first generated combination. Default 1. */
   startId?: number;
@@ -43,21 +69,88 @@ export interface Ec0Options {
   takenNames?: string[];
 }
 
-export const GAMMA_G_UNFAVORABLE = 1.35;
-export const GAMMA_G_FAVORABLE = 1.0;
-export const GAMMA_Q = 1.5;
-export const PSI0: Record<VariableActionType, number> = {
-  Q: 0.7,
-  S: 0.5,
-  W: 0.6,
-  T: 0.6,
+interface Ec0Factors {
+  /** γ_G beside a leading action: 6.10, or 6.10b where there is a `gammaGa`. */
+  gammaG: number;
+  /** γ_G of 6.10a, where every variable action is at ψ0. */
+  gammaGa?: number;
+  gammaGFavorable: number;
+  gammaQ: number;
+  psi0: Record<VariableActionType, number>;
+}
+
+const dutch = (
+  gammaGa: number,
+  gammaG: number,
+  gammaQ: number,
+): Ec0Factors => ({
+  gammaGa,
+  gammaG,
+  gammaGFavorable: 0.9,
+  gammaQ,
+  psi0: {
+    Q: 0.7, // the highest but for storage: a saved case keeps no category
+    QA: 0.4,
+    QB: 0.5,
+    QC: 0.6, // stairs and escape routes; 0.4 elsewhere
+    QD: 0.4,
+    QE: 1,
+    QF: 0.7,
+    QG: 0.7,
+    QH: 0,
+    S: 0,
+    W: 0,
+    T: 0,
+  },
+});
+
+export const EC0_FACTORS: Record<Ec0Annex, Ec0Factors> = {
+  recommended: {
+    gammaG: 1.35,
+    gammaGFavorable: 1,
+    gammaQ: 1.5,
+    psi0: {
+      Q: 0.7,
+      QA: 0.7,
+      QB: 0.7,
+      QC: 0.7,
+      QD: 0.7,
+      QE: 1,
+      QF: 0.7,
+      QG: 0.7,
+      QH: 0,
+      S: 0.5, // sites up to 1000 m above sea level
+      W: 0.6,
+      T: 0.6,
+    },
+  },
+  "NL-CC1": dutch(1.2, 1.1, 1.35),
+  "NL-CC2": dutch(1.35, 1.2, 1.5),
+  "NL-CC3": dutch(1.5, 1.3, 1.65),
 };
+
+/** The annex of a list this generator made: γ_Q tells the consequence class. */
+export function annexOf(
+  combinations: Pick<LoadCombination, "name" | "load_case_factors">[],
+): Ec0Annex {
+  const gammaQ = Math.max(
+    ...combinations
+      .filter((c) => c.name.startsWith("ULS 6.10b "))
+      .flatMap((c) => c.load_case_factors.map((f) => f.factor)),
+  );
+  return (
+    EC0_ANNEXES.find((annex) => {
+      const f = EC0_FACTORS[annex];
+      return f.gammaGa && f.gammaQ === gammaQ;
+    }) ?? "recommended"
+  );
+}
 
 /**
  * What the timber check (EN 1995-1-1) reads from a load case: its load-duration
  * class (Table 2.2's examples; for temperature DIN EN 1995-1-1/NA) and ψ2 (EN 1990
- * Table A1.1: imposed categories A/B, snow at sites up to 1000 m, wind,
- * temperature). A permanent action is fully quasi-permanent.
+ * Table A1.1; a plain "Q" as categories A/B, snow at sites up to 1000 m). A
+ * permanent action is fully quasi-permanent.
  */
 export const TIMBER_ACTION_DEFAULTS: Record<
   ActionType,
@@ -65,25 +158,54 @@ export const TIMBER_ACTION_DEFAULTS: Record<
 > = {
   G: { load_duration: "Permanent", psi_2: 1.0 },
   Q: { load_duration: "MediumTerm", psi_2: 0.3 },
+  QA: { load_duration: "MediumTerm", psi_2: 0.3 },
+  QB: { load_duration: "MediumTerm", psi_2: 0.3 },
+  QC: { load_duration: "MediumTerm", psi_2: 0.6 },
+  QD: { load_duration: "MediumTerm", psi_2: 0.6 },
+  QE: { load_duration: "LongTerm", psi_2: 0.8 },
+  QF: { load_duration: "MediumTerm", psi_2: 0.6 },
+  QG: { load_duration: "MediumTerm", psi_2: 0.3 },
+  QH: { load_duration: "MediumTerm", psi_2: 0 },
   S: { load_duration: "ShortTerm", psi_2: 0 },
   W: { load_duration: "ShortTerm", psi_2: 0 },
   T: { load_duration: "MediumTerm", psi_2: 0 },
 };
 
-/** Fills a case's duration and ψ2 from its action type; a value already set stays. */
+/** What a saved case does not say is its imposed category: any of these ψ2 came with one. */
+const IMPOSED_PSI2 = IMPOSED_TYPES.map((t) => TIMBER_ACTION_DEFAULTS[t].psi_2);
+
+/**
+ * Fills a case's duration and ψ2 from its action type. A value already set stays,
+ * unless it is what the kind the case came with (`cameAs`) had given it. Storage
+ * always takes its own ψ2, by which a saved case is known as storage.
+ */
 export function withTimberDefaults<
   C extends {
     id: number;
     load_duration?: LoadDuration | null;
     psi_2?: number | null;
   },
->(cases: C[], actionOf: (id: number) => ActionType): C[] {
+>(
+  cases: C[],
+  actionOf: (id: number) => ActionType,
+  cameAs: (id: number) => ActionType = actionOf,
+): C[] {
   return cases.map((c) => {
-    const d = TIMBER_ACTION_DEFAULTS[actionOf(c.id)];
+    const [was, is] = [cameAs(c.id), actionOf(c.id)];
+    const old = TIMBER_ACTION_DEFAULTS[was];
+    const now = TIMBER_ACTION_DEFAULTS[is];
+    const given = (value: number) =>
+      value !== old.psi_2 &&
+      (was === is ||
+        !isImposed(was) ||
+        (is !== "QE" && !IMPOSED_PSI2.includes(value)));
     return {
       ...c,
-      load_duration: c.load_duration ?? d.load_duration,
-      psi_2: c.psi_2 ?? d.psi_2,
+      load_duration:
+        c.load_duration == null || c.load_duration === old.load_duration
+          ? now.load_duration
+          : c.load_duration,
+      psi_2: c.psi_2 != null && given(c.psi_2) ? c.psi_2 : now.psi_2,
     };
   });
 }
@@ -99,9 +221,7 @@ export const WIND_WORD =
 export const TEMPERATURE_WORD =
   /temp[eé]rat|\bthermal(?!\W*insul)|[δ∆]\s?t(?![a-z])|\btemp\b(?=[\s.]*([-+−]|\d|$))/;
 
-/** The action type a load case's name states, or null where it does not tell. */
-export function actionTypeInName(name: string): ActionType | null {
-  const n = name.toLowerCase().replace(/_/g, " ");
+function statedKind(n: string): ActionType | null {
   // A name that opens with its EN 1990 symbol says it outright: "G grating",
   // "Gk1", "Q imposed", "S - Snow". "SW" and "Gravel" do not match.
   const symbol = /^([gqsw])(?:k?\d*)(?=$|[\s_:(-])/.exec(n);
@@ -117,7 +237,17 @@ export function actionTypeInName(name: string): ActionType | null {
     return "T";
   // The self-weight case build_model adds; beside "wind" it is a direction.
   if (/\bsw\b/.test(n)) return "G";
-  return /\blive\b|imposed/.test(n) ? "Q" : null;
+  return /\blive\b|imposed|\bll\b/.test(n) ? "Q" : null;
+}
+
+/** The action type a load case's name states, or null where it does not tell. */
+export function actionTypeInName(name: string): ActionType | null {
+  const n = name.toLowerCase().replace(/_/g, " ").trim();
+  // "Dead + live" says two: taken for the first, the live load would get 1.35.
+  const stated = n
+    .split(/[+&]|\s(?:and|en|und|et)\s/)
+    .flatMap((part) => statedKind(part.trim()) ?? []);
+  return new Set(stated).size > 1 ? null : statedKind(n);
 }
 
 /**
@@ -127,24 +257,205 @@ export function actionTypeInName(name: string): ActionType | null {
 export const guessActionType = (name: string): ActionType =>
   actionTypeInName(name) ?? "Q";
 
+const label = (c: GeneratorLoadCase) => c.name || `LC ${c.id}`;
+
+/** "A", "A and B", "A, B and C". */
+const listed = (names: string[]): string =>
+  names.length < 2
+    ? names.join("")
+    : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+/** Every way to take one or more of `cases`, all of them first. */
+const patterns = <T>(cases: T[]): T[][] =>
+  cases
+    .reduceRight<
+      T[][]
+    >((rest, c) => [...rest.map((some) => [c, ...some]), ...rest], [[]])
+    .slice(0, -1);
+
+/** Every row with one entry of each list. */
+const rowsOf = <T>(lists: T[][]): T[][] =>
+  lists.reduce<T[][]>(
+    (rows, list) => rows.flatMap((row) => list.map((x) => [...row, x])),
+    [[]],
+  );
+
+interface VariableAction {
+  kind: VariableActionType;
+  cases: VariableCase[];
+  /** The cases that can act at one time where the action leads ... */
+  leading: VariableCase[][];
+  /** ... and beside another action, where none is one of them. */
+  beside: VariableCase[][];
+}
+
+/**
+ * How several imposed cases of one category act: in "every" pattern; "alone", each by
+ * itself and all of them; or "together", as "alone" but beside another leading load
+ * all of them or none.
+ */
+export type Patterns = "every" | "alone" | "together";
+
+function variableActions(
+  variable: VariableCase[],
+  imposed: Patterns,
+): VariableAction[] {
+  return [...new Set(variable.map((c) => c.actionType))].map((kind) => {
+    const cases = variable.filter((c) => c.actionType === kind);
+    const single = cases.map((c) => [c]);
+    if (kind === "T")
+      return { kind, cases, leading: single, beside: [[], ...single] };
+    if (!isImposed(kind))
+      return { kind, cases, leading: single, beside: [...single, []] };
+    const leading =
+      imposed === "every"
+        ? patterns(cases)
+        : cases.length > 1
+          ? [cases, ...single]
+          : single;
+    return {
+      kind,
+      cases,
+      leading,
+      beside: [...(imposed === "together" ? [cases] : leading), []],
+    };
+  });
+}
+
+type Acting = [VariableAction, VariableCase[]];
+
+/**
+ * ", with Wind +X, without Snow": what stands beside the lead, where that is a choice.
+ * A temperature is named where it acts and not where it does not, so a set keeps its
+ * name when the model gets one.
+ */
+function besideText(row: Acting[]): string {
+  const on: string[] = [];
+  const off: string[] = [];
+  for (const [{ kind, cases }, acting] of row) {
+    if (kind === "T") on.push(...acting.map(label));
+    else if (isImposed(kind) || cases.length === 1)
+      off.push(...cases.filter((c) => !acting.includes(c)).map(label));
+    else if (acting.length) on.push(...acting.map(label));
+    else off.push(kind === "S" ? "snow" : "wind");
+  }
+  return (
+    (on.length ? `, with ${listed(on)}` : "") +
+    (off.length ? `, without ${listed(off)}` : "")
+  );
+}
+
+interface VariableSet {
+  title: string;
+  leading: VariableCase[];
+  beside: VariableCase[];
+}
+
+const othersBeside = (
+  lead: VariableAction,
+  actions: VariableAction[],
+  { psi0 }: Ec0Factors,
+): VariableAction[] =>
+  actions.filter(
+    (a) =>
+      a !== lead &&
+      psi0[a.kind] > 0 &&
+      // An imposed load on a roof needs no snow or wind beside it (EN 1991-1-1 §3.3.2).
+      !(lead.kind === "QH" && (a.kind === "S" || a.kind === "W")),
+  );
+
+/** How many `variableSets` would make: three categories of six cases, over a million. */
+const countSets = (actions: VariableAction[], factors: Ec0Factors): number =>
+  actions.reduce(
+    (sum, lead) =>
+      sum +
+      othersBeside(lead, actions, factors).reduce(
+        (n, a) => n * a.beside.length,
+        lead.leading.length,
+      ),
+    0,
+  );
+
+function variableSets(
+  actions: VariableAction[],
+  factors: Ec0Factors,
+): VariableSet[] {
+  return actions.flatMap((lead) => {
+    const others = othersBeside(lead, actions, factors);
+    return lead.leading.flatMap((leading) =>
+      rowsOf(others.map((a) => a.beside)).map((row) => {
+        const beside: Acting[] = row.map((acting, i) => [others[i], acting]);
+        return {
+          title:
+            `leading ${listed(leading.map(label))}` +
+            besideText(
+              isImposed(lead.kind) ? [[lead, leading], ...beside] : beside,
+            ),
+          leading,
+          beside: row.flat(),
+        };
+      }),
+    );
+  });
+}
+
+// A set makes three combinations, and a steel check takes some 5 ms per member in each.
+const MAX_SETS = { every: 66, alone: 132 };
+const MAX_CASES_IN_PATTERNS = 6;
+
+function actionsOf(loadCases: GeneratorLoadCase[], factors: Ec0Factors) {
+  const variable = loadCases.filter(
+    (c): c is VariableCase => c.actionType !== "G",
+  );
+  const of = (imposed: Patterns) => ({
+    actions: variableActions(variable, imposed),
+    imposed,
+  });
+  // Of two cases "alone" is every pattern there is.
+  const many = of("alone").actions.filter(
+    (a) => isImposed(a.kind) && a.cases.length > 2,
+  );
+  const fits = ({ actions }: { actions: VariableAction[] }, most: number) =>
+    countSets(actions, factors) <= most;
+  if (!many.length) return { ...of("every"), many: [] };
+  const chosen =
+    (many.every((a) => a.cases.length <= MAX_CASES_IN_PATTERNS) &&
+      [of("every")].find((o) => fits(o, MAX_SETS.every))) ||
+    [of("alone")].find((o) => fits(o, MAX_SETS.alone)) ||
+    of("together");
+  return { ...chosen, many: many.flatMap((a) => a.cases) };
+}
+
+/**
+ * How the imposed cases act of which there are three or more in one category, and
+ * which these are: every pattern of them can make too many combinations.
+ */
+export function imposedPatterns(
+  loadCases: GeneratorLoadCase[],
+  annex: Ec0Annex = "recommended",
+): { patterns: Patterns; cases: GeneratorLoadCase[] } {
+  const { imposed, many } = actionsOf(loadCases, EC0_FACTORS[annex]);
+  return { patterns: imposed, cases: imposed === "every" ? [] : many };
+}
+
 export function generateEc0Combinations(
   loadCases: GeneratorLoadCase[],
   opts: Ec0Options = {},
 ): LoadCombination[] {
   const {
+    annex = "recommended",
     includeUls = true,
     includeSls = true,
     includeFavorable = true,
     startId = 1,
     takenNames = [],
   } = opts;
+  const factors = EC0_FACTORS[annex];
+  const { gammaG, gammaGa, gammaGFavorable, gammaQ, psi0 } = factors;
 
   const permanent = loadCases.filter((c) => c.actionType === "G");
-  const variable = loadCases.filter(
-    (c): c is VariableCase => c.actionType !== "G",
-  );
-  const windCases = variable.filter((c) => c.actionType === "W");
-  const temperatures = variable.filter((c) => c.actionType === "T");
+  const { actions } = actionsOf(loadCases, factors);
+  const sets = variableSets(actions, factors);
 
   const out: LoadCombination[] = [];
   const usedNames = new Set(takenNames);
@@ -154,7 +465,7 @@ export function generateEc0Combinations(
     name: string,
     limitState: "ULS" | "SLS",
     situation: string,
-    factors: LoadCaseFactor[],
+    load_case_factors: LoadCaseFactor[],
   ) => {
     // Guarantee unique combination names even when load-case names collide.
     const unique = freeName(name, usedNames);
@@ -165,79 +476,63 @@ export function generateEc0Combinations(
       check: "ALL",
       situation,
       limit_state: limitState,
-      load_case_factors: factors,
+      load_case_factors,
     });
   };
 
   const gFactors = (gamma: number): LoadCaseFactor[] =>
     permanent.map((c) => ({ load_case_id: c.id, factor: gamma }));
-
-  const label = (c: GeneratorLoadCase) => c.name || `LC ${c.id}`;
-
-  /**
-   * The variable cases that act together with `lead`: once per wind case, without a
-   * temperature and once per temperature case.
-   */
-  const setsLedBy = (
-    lead: VariableCase,
-  ): { title: string; acting: VariableCase[] }[] => {
-    const winds = windCases.includes(lead) ? [lead] : windCases;
-    const heats = temperatures.includes(lead)
-      ? [lead]
-      : [null, ...temperatures];
-    return heats.flatMap((heat) =>
-      (winds.length ? winds : [null]).map((wind) => {
-        const beside = [windCases.length > 1 ? wind : null, heat].filter(
-          (c): c is VariableCase => c !== null && c !== lead,
-        );
-        return {
-          title:
-            `leading ${label(lead)}` +
-            (beside.length ? `, with ${beside.map(label).join(" and ")}` : ""),
-          acting: variable.filter(
-            (c) =>
-              c === wind ||
-              c === heat ||
-              (c.actionType !== "W" && c.actionType !== "T"),
-          ),
-        };
-      }),
-    );
-  };
+  const atPsi0 = (cases: VariableCase[], gamma: number): LoadCaseFactor[] =>
+    cases.map((c) => ({
+      load_case_id: c.id,
+      factor: round(gamma * psi0[c.actionType]),
+    }));
+  const actingIn = (set: VariableSet, gamma: number): LoadCaseFactor[] => [
+    ...set.leading.map((c) => ({ load_case_id: c.id, factor: gamma })),
+    ...atPsi0(set.beside, gamma),
+  ];
 
   if (includeUls) {
     if (permanent.length > 0) {
-      // 6.10 with no variable actions — governs when variables are favorable
-      // (they then enter with γ = 0, i.e. are simply omitted).
       push(
-        "ULS 6.10 — permanent only",
+        `ULS ${gammaGa ? "6.10a" : "6.10"} — permanent only`,
         "ULS",
         "Persistent",
-        gFactors(GAMMA_G_UNFAVORABLE),
+        gFactors(gammaGa ?? gammaG),
       );
     }
-    for (const lead of variable) {
-      for (const { title, acting } of setsLedBy(lead)) {
-        const variableFactors: LoadCaseFactor[] = acting.map((c) => ({
-          load_case_id: c.id,
-          factor: c === lead ? GAMMA_Q : round(GAMMA_Q * PSI0[c.actionType]),
-        }));
-        push(`ULS 6.10 — ${title}`, "ULS", "Persistent", [
-          ...gFactors(GAMMA_G_UNFAVORABLE),
-          ...variableFactors,
+    if (gammaGa && permanent.length > 0) {
+      const accompanying = actions.filter((a) => psi0[a.kind] > 0);
+      for (const row of rowsOf(accompanying.map((a) => a.beside))) {
+        const acting = row.flat();
+        if (!acting.length) continue;
+        const left = accompanying.flatMap((a, i) =>
+          a.cases.filter((c) => !row[i].includes(c)),
+        );
+        push(
+          `ULS 6.10a — permanent with ${listed(acting.map(label))}` +
+            (left.length ? `, without ${listed(left.map(label))}` : ""),
+          "ULS",
+          "Persistent",
+          [...gFactors(gammaGa), ...atPsi0(acting, gammaQ)],
+        );
+      }
+    }
+    for (const set of sets) {
+      const name = `ULS ${gammaGa ? "6.10b" : "6.10"} — ${set.title}`;
+      const acting = actingIn(set, gammaQ);
+      push(name, "ULS", "Persistent", [...gFactors(gammaG), ...acting]);
+      if (includeFavorable && permanent.length > 0) {
+        push(`${name}, G favorable`, "ULS", "Persistent", [
+          ...gFactors(gammaGFavorable),
+          ...acting,
         ]);
-        if (includeFavorable && permanent.length > 0) {
-          push(`ULS 6.10 — ${title}, G favorable`, "ULS", "Persistent", [
-            ...gFactors(GAMMA_G_FAVORABLE),
-            ...variableFactors,
-          ]);
-        }
       }
     }
   }
 
   if (includeSls) {
-    if (permanent.length > 0 && variable.length === 0) {
+    if (permanent.length > 0) {
       push(
         "SLS characteristic — permanent only",
         "SLS",
@@ -245,16 +540,11 @@ export function generateEc0Combinations(
         gFactors(1.0),
       );
     }
-    for (const lead of variable) {
-      for (const { title, acting } of setsLedBy(lead)) {
-        push(`SLS characteristic — ${title}`, "SLS", "Characteristic", [
-          ...gFactors(1.0),
-          ...acting.map((c) => ({
-            load_case_id: c.id,
-            factor: c === lead ? 1.0 : PSI0[c.actionType],
-          })),
-        ]);
-      }
+    for (const set of sets) {
+      push(`SLS characteristic — ${set.title}`, "SLS", "Characteristic", [
+        ...gFactors(1.0),
+        ...actingIn(set, 1.0),
+      ]);
     }
   }
 

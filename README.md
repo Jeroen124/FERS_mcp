@@ -51,8 +51,8 @@ An agent that you offer to other people needs its own agreement: info@ferscloud.
 - **Analyses:** first- and second-order (P-Delta) statics, natural frequencies, linear buckling (α_cr), and
   seismic to EN 1998-1 (response spectrum or lateral force), and a time history under artificial or measured ground
   motions.
-- **Loads:** load cases, EN 1990 or ASCE 7-22 combinations generated in one call, self weight, and EN 1993-1-1 sway and bow
-  imperfections.
+- **Loads:** load cases, EN 1990 combinations (recommended values or the Dutch annex) or ASCE 7-22 ones generated in
+  one call, self weight, and EN 1993-1-1 sway and bow imperfections.
 - **Checks:** steel members to EN 1993-1-1 or AISC 360-22, timber members to EN 1995-1-1, and reinforced concrete
   beams, columns and slabs to EN 1992-1-1 or ACI 318-19, each rule with its demand, capacity and working, and an HTML
   hand-calculation report.
