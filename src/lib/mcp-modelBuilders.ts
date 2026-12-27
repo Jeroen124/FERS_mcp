@@ -19,6 +19,7 @@ import {
   type OwnValues,
   type Strength,
 } from "./ownMaterial";
+import { idRanges } from "./idRanges";
 import { reinforcementOfLayout } from "./section/reinforcement";
 import { usBarInches } from "./section/usBars";
 import { getSteelSection, type SteelSectionGeometry } from "./steelSections";
@@ -1049,6 +1050,7 @@ export function settings(projectName: string) {
 
 // Above this a listing would be most of the document again; the counts remain.
 const DESCRIBE_LIST_LIMIT = 60;
+const DESCRIBE_IDS_MAX_CHARS = 1000;
 
 /**
  * What an agent needs of a model it holds only by handle: the ids that later
@@ -1067,6 +1069,17 @@ export function describeModel(
   const listed =
     nodes.length <= DESCRIBE_LIST_LIMIT &&
     members.length <= DESCRIBE_LIST_LIMIT;
+  const sections = list(m.sections);
+  // Which members are the columns: set_member and the checks go by member id.
+  const membersOf = (section: unknown) => {
+    const ids = members
+      .filter((mb) => mb.section === section)
+      .map((mb) => mb.id as number);
+    const ranges = idRanges(ids);
+    return ranges.length <= DESCRIBE_IDS_MAX_CHARS
+      ? { member_ids: ranges }
+      : { member_count: ids.length };
+  };
   return {
     node_count: nodes.length,
     member_count: members.length,
@@ -1088,10 +1101,11 @@ export function describeModel(
     supported_nodes: nodes
       .filter((n) => n.nodal_support != null)
       .map((n) => n.id),
-    sections: list(m.sections).map((s) => ({
+    sections: sections.map((s) => ({
       id: s.id,
       name: s.name,
       ...(list(m.materials).length > 1 ? { material: s.material } : {}),
+      ...(sections.length > 1 ? membersOf(s.id) : {}),
     })),
     materials: materialRows(list(m.materials)),
     load_cases: list(a.load_cases).map((c) => ({ id: c.id, name: c.name })),

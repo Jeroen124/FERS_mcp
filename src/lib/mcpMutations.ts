@@ -35,7 +35,6 @@ import {
 } from "~/lib/mcp-modelBuilders";
 import { schemaMisfits } from "~/lib/unityCheckAuthoring";
 import {
-  actionTypeInName,
   EC0_FACTORS,
   generateEc0Combinations,
   IMPOSED_TYPES,
@@ -48,15 +47,20 @@ import {
 import {
   actionAfterEn1990,
   asceActionOf,
+  EN_TO_ACTION,
   en1990KindOf,
   generateAsce7Combinations,
   guessAsceAction,
+  isKindUnknown,
   type AsceAction,
 } from "~/lib/asce7Combinations";
 import {
   followCombinations,
   namesOneCombination,
+  type MovedReference,
 } from "~/lib/combinationReferences";
+import { annexIn, ownCombinations } from "~/lib/generatedCombinations";
+import { idRanges } from "~/lib/idRanges";
 import { solveAssumptions } from "~/lib/solveAssumptions";
 import {
   degreeOf,
@@ -72,6 +76,7 @@ import { getPlateSurfaces } from "~/lib/modelTree";
 import type {
   Analysis,
   BucklingAnalysisSettings,
+  LoadCase,
   LoadCombination,
   TemperatureLoad,
   TemperatureTarget,
@@ -85,7 +90,7 @@ export type MutationResult =
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Doc = Record<string, any>;
 
-const fail = (error: string, misses?: Miss[]): MutationResult => ({
+export const fail = (error: string, misses?: Miss[]): MutationResult => ({
   ok: false,
   error,
   ...(misses?.length ? { misses } : {}),
@@ -656,7 +661,7 @@ export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
   const note = automatic
     ? makeAutomaticAgain(analysis)
     : combinations.length &&
-      `In no combination yet: a new case goes in by itself only while the combinations are the automatic ones. ${ONCE_LOADED}`;
+      `In no combination yet: a new case goes in by itself only while the combinations are the automatic ones. ${onceLoaded(analysis)}`;
   return {
     ok: true,
     model: parsed.model,
@@ -672,8 +677,25 @@ export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
   };
 }
 
-const ONCE_LOADED =
-  "Once its loads are in, call generate_load_combinations_ec0 with replace_existing.";
+export const codeOf = (annex: Ec0Annex): string =>
+  annex === "recommended" ? "EN 1990" : `NEN-EN 1990 ${annex.slice(3)}`;
+
+/** The call that makes the list again by the code it was made to, and what that costs. */
+export function makeAgain(analysis: Doc, actions?: string): string {
+  const cases = listOf(analysis, "load_cases") as LoadCase[];
+  const list = listOf(analysis, "load_combinations") as LoadCombination[];
+  const annex = annexIn(cases, list);
+  const isAsce7 = list.some((c) => c.design_basis != null);
+  const code = isAsce7 ? "ASCE 7-22" : annex && codeOf(annex);
+  const own = isAsce7 ? 0 : ownCombinations(cases, list).length;
+  const given = [actions && `actions ${actions}`, code && `code '${code}'`]
+    .filter(Boolean)
+    .join(", ");
+  return `generate_load_combinations_ec0 with ${given && `${given} and `}replace_existing${own ? ` (which also takes out the ${own} FERS did not make, or that were changed since)` : ""}`;
+}
+
+const onceLoaded = (analysis: Doc) =>
+  `Once its loads are in, call ${makeAgain(analysis)}.`;
 
 const listText = (combinations: Doc[]): string =>
   JSON.stringify(
@@ -723,7 +745,7 @@ function kindFollower(analysis: Doc, lc: Doc): () => string {
     !automatic || en1990KindOf(lc) === before
       ? ""
       : namesOneCombination(analysis as Analysis)
-        ? `The combinations still hold load case ${lc.id} "${lc.name}" as ${before}: buckling, modal, seismic or time history settings name one of them. generate_load_combinations_ec0 with replace_existing makes them again.`
+        ? `The combinations still hold load case ${lc.id} "${lc.name}" as ${before}: buckling, modal, seismic or time history settings name one of them. ${makeAgain(analysis)} makes them again.`
         : makeAutomaticAgain(analysis);
 }
 
@@ -735,6 +757,10 @@ function replaceCombinations(analysis: Doc, made: Doc[]): string {
     made as LoadCombination[],
   );
   Object.assign(analysis, next, { load_combinations: made });
+  return movedNote(moved);
+}
+
+export function movedNote(moved: MovedReference[]): string {
   const ids = (list: number[]) =>
     idRanges([...list].sort((a, b) => a - b)) || "none";
   return moved.length
@@ -748,8 +774,11 @@ function replaceCombinations(analysis: Doc, made: Doc[]): string {
 }
 
 /** Heat relieves one member and loads the next, so no set may exist only with it. */
-const temperatureLeftOutNote = (cases: { id: number; name: string }[]) =>
-  `Temperature case ${quoted(cases)} is in no combination yet: heat relieves one member where it loads the next, so each set must also exist without it. ${ONCE_LOADED}`;
+const temperatureLeftOutNote = (
+  analysis: Doc,
+  cases: { id: number; name: string }[],
+) =>
+  `Temperature case ${quoted(cases)} is in no combination yet: heat relieves one member where it loads the next, so each set must also exist without it. ${onceLoaded(analysis)}`;
 
 /**
  * Takes the temperature cases out of a builder's combination of every case, where
@@ -1184,7 +1213,7 @@ function addTemperature(
   const out = takeTemperaturesOut(analysis);
   const note = [
     out.length
-      ? temperatureLeftOutNote(out)
+      ? temperatureLeftOutNote(analysis, out)
       : again ||
         (!isApart &&
           `It comes with the other loads of load case ${lc.id} "${lc.name}" in every combination, also where it relieves. A case of its own (add_load_case "T - Heating") keeps them apart.`),
@@ -1418,10 +1447,30 @@ export const automaticSetNotes = (
     : [];
 
 const LONG_LIST = 300;
-const longListNote = (count: number): string =>
+export const longListNote = (count: number): string =>
   count > LONG_LIST
     ? `All ${count} combinations are solved and checked: on a large model that takes long and gives a large result.`
     : "";
+
+/** Without spaces and signs, and apart from it the consequence class it names, in words or as CC3. */
+export function codeAndClass(given: unknown): { code: string; cc?: string } {
+  const code = String(given)
+    .replace(/[\s/+:_.,()-]/g, "")
+    .toUpperCase();
+  const found =
+    /(?:CC|(?:CONSEQUENCE|GEVOLG)?(?:CLASS|KLASSE))(\d*)[AB]?$/.exec(code);
+  return found ? { code: code.slice(0, found.index), cc: found[1] } : { code };
+}
+
+/** What to say of a class where a code cannot have it, or that does not exist. */
+export function classMisfit(isDutch: boolean, cc?: string): string | null {
+  if (cc === undefined) return null;
+  if (!/^[123]$/.test(cc))
+    return "The consequence classes are CC1, CC2 and CC3.";
+  return isDutch
+    ? null
+    : `A consequence class goes with the Dutch annex only: 'NEN-EN 1990 CC${cc}'. The recommended values are here without one.`;
+}
 
 export interface GenerateEc0Args {
   model: unknown;
@@ -1493,13 +1542,7 @@ export function generateLoadCombinationsEc0(
     which.map((c) => `${c.id} "${c.name}"`).join(", ");
   const nameOf = (c: Doc): string => String(c.name ?? "");
   const assumed = cases.filter((c) => !declared.has(c.id as number));
-  const unknown = assumed.filter(
-    (c) =>
-      !c.action &&
-      kindOf(c.id) === "Q" &&
-      !guessAsceAction(nameOf(c)) &&
-      !actionTypeInName(nameOf(c)),
-  );
+  const unknown = assumed.filter((c) => isKindUnknown(c));
   const renamed = assumed.filter(
     (c) =>
       c.action &&
@@ -1526,11 +1569,13 @@ export function generateLoadCombinationsEc0(
     .filter(Boolean)
     .join(" ");
   // The timber check's k_mod and creep read these; a value given stays.
+  const saidOf = (c: Doc) => {
+    const action = actionAfterEn1990(c, kindOf(c.id));
+    return action === undefined ? EN_TO_ACTION[kindOf(c.id)] : action;
+  };
   analysis.load_cases = withTimberDefaults(
     cases.map((c) =>
-      declared.has(c.id as number)
-        ? { ...c, action: actionAfterEn1990(c, kindOf(c.id)) }
-        : c,
+      declared.has(c.id as number) ? { ...c, action: saidOf(c) } : c,
     ) as { id: number }[],
     kindOf,
     (id) => en1990KindOf(cases.find((c) => c.id === id)!),
@@ -1559,18 +1604,6 @@ export function generateLoadCombinationsEc0(
       combinations: combinationRows(generated),
     },
   };
-}
-
-/** Ascending ids as "1–4, 7". */
-export function idRanges(ids: number[]): string {
-  const out: string[] = [];
-  for (let i = 0; i < ids.length; ) {
-    let j = i;
-    while (j + 1 < ids.length && ids[j + 1] === ids[j]! + 1) j++;
-    out.push(j > i ? `${ids[i]}–${ids[j]}` : String(ids[i]));
-    i = j + 1;
-  }
-  return out.join(", ");
 }
 
 const ROWS_SHOWN = 40;
@@ -1650,12 +1683,12 @@ function caseNotes(cases: GeneratorLoadCase[], annex: Ec0Annex): string[] {
 }
 
 /** The factors behind the names, which an answer lists without them. */
-function factorsNote(annex: Ec0Annex): string {
+export function factorsNote(annex: Ec0Annex): string {
   const f = EC0_FACTORS[annex];
   const favorable = `G favorable ${f.gammaGFavorable}`;
   return f.gammaGa
     ? `NEN-EN 1990/NB:2019, ${annex.slice(3)}: 6.10a ${f.gammaGa} G + ${f.gammaQ} psi_0 Q, 6.10b ${f.gammaG} G + ${f.gammaQ} Q, ${favorable}; psi_0 of snow, wind and temperature 0`
-    : `EN 1990 recommended values: 6.10 ${f.gammaG} G + ${f.gammaQ} Q, ${favorable}; psi_0 imposed A-D ${f.psi0.Q}, snow ${f.psi0.S}, wind ${f.psi0.W}, temperature ${f.psi0.T}`;
+    : `EN 1990 recommended values: 6.10 ${f.gammaG} G + ${f.gammaQ} Q, ${favorable}; psi_0 imposed A-D ${f.psi0.Q}, snow ${f.psi0.S} (0.7 above 1000 m and in Finland, Iceland, Norway and Sweden: not made here), wind ${f.psi0.W}, temperature ${f.psi0.T}`;
 }
 
 // ─── ASCE 7-22 combination generator ─────────────────────────────────────────

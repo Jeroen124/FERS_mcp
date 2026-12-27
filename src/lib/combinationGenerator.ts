@@ -129,21 +129,53 @@ export const EC0_FACTORS: Record<Ec0Annex, Ec0Factors> = {
   "NL-CC3": dutch(1.5, 1.3, 1.65),
 };
 
-/** The annex of a list this generator made: γ_Q tells the consequence class. */
-export function annexOf(
-  combinations: Pick<LoadCombination, "name" | "load_case_factors">[],
-): Ec0Annex {
-  const gammaQ = Math.max(
-    ...combinations
-      .filter((c) => c.name.startsWith("ULS 6.10b "))
-      .flatMap((c) => c.load_case_factors.map((f) => f.factor)),
-  );
-  return (
-    EC0_ANNEXES.find((annex) => {
-      const f = EC0_FACTORS[annex];
-      return f.gammaGa && f.gammaQ === gammaQ;
-    }) ?? "recommended"
-  );
+/** γ_G and γ_Q of each equation, by what the names of its combinations open with. */
+function equationsOf({
+  gammaG,
+  gammaGa,
+  gammaGFavorable,
+  gammaQ,
+}: Ec0Factors): Record<string, { G: number[]; Q: number; leads: boolean }> {
+  const leading = { G: [gammaG, gammaGFavorable], Q: gammaQ, leads: true };
+  return {
+    "SLS characteristic": { G: [1], Q: 1, leads: true },
+    ...(gammaGa
+      ? {
+          "ULS 6.10a": { G: [gammaGa], Q: gammaQ, leads: false },
+          "ULS 6.10b": leading,
+        }
+      : { "ULS 6.10": leading }),
+  };
+}
+
+/**
+ * Whether this generator made a combination by an annex, now or in an earlier version.
+ * Once its name or a factor was changed it is somebody's own.
+ */
+export function isMadeBy(
+  annex: Ec0Annex,
+  {
+    name,
+    limit_state,
+    load_case_factors,
+  }: Pick<LoadCombination, "name" | "limit_state" | "load_case_factors">,
+  kindOf: (loadCaseId: number) => ActionType | undefined,
+): boolean {
+  const factors = EC0_FACTORS[annex];
+  const [equation = ""] = name.split(" — ");
+  const row = equationsOf(factors)[equation];
+  if (!row || !equation.startsWith(`${limit_state} `)) return false;
+  return load_case_factors.every(({ load_case_id, factor }) => {
+    const kind = kindOf(load_case_id);
+    if (!kind) return false;
+    if (kind === "G") return row.G.includes(factor);
+    // An imposed case that is saved keeps no category, so any of their ψ0.
+    const kinds = isImposed(kind) ? IMPOSED_TYPES : [kind];
+    return (
+      (row.leads && factor === row.Q) ||
+      kinds.some((k) => factor === round(row.Q * factors.psi0[k]))
+    );
+  });
 }
 
 /**

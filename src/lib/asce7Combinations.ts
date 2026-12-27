@@ -12,6 +12,7 @@
  */
 import type { LoadCombination, LoadCaseFactor } from "~/types";
 import {
+  actionTypeInName,
   guessActionType,
   TEMPERATURE_WORD,
   TIMBER_ACTION_DEFAULTS,
@@ -201,6 +202,10 @@ const known = (loadCase: NamedCase): AsceAction | null =>
   ASCE_ACTIONS.find((a) => a === loadCase.action) ??
   guessAsceAction(loadCase.name ?? "") ??
   (onlyWarms(loadCase) ? "Temperature" : null);
+
+/** Nothing saved says what a load case is, and its name does not tell: it counts as imposed. */
+export const isKindUnknown = (loadCase: NamedCase): boolean =>
+  !known(loadCase) && !actionTypeInName(loadCase.name ?? "");
 
 /** The EN 1990 kind a load case comes with: from its saved action, else from its name. */
 export function en1990KindOf(loadCase: NamedCase): ActionType {

@@ -94,6 +94,8 @@ import {
   freeEndsSideways,
   addLoad,
   addLoadCombination,
+  classMisfit,
+  codeAndClass,
   generateLoadCombinationsEc0,
   oneCaseNote,
   generateLoadCombinationsAsce7,
@@ -102,10 +104,12 @@ import {
   type SetAnalysisArgs,
   type AddLoadArgs,
   type AddCombinationArgs,
+  combinationRows,
   type GenerateEc0Args,
   type GenerateAsce7Args,
   type AddImperfectionArgs,
 } from "~/lib/mcpMutations";
+import { addWindSnowLoads } from "~/lib/mcpWindSnow";
 import { MATERIAL_PRESETS } from "~/lib/mcp-modelBuilders";
 import { expansionPerCelsius } from "~/lib/thermalExpansion";
 import { miss, MissError, type Miss } from "./miss";
@@ -128,6 +132,7 @@ import { classifySolverError } from "~/lib/solverErrors";
 import {
   applySolveShape,
   digestSolveResult,
+  digestWithin,
   governingOverSets,
   hasSelection,
   keepResultBlocks,
@@ -217,7 +222,7 @@ import {
   chatAppUri,
   isChatAppPage,
 } from "./chatApp";
-import { shareSlugOf } from "~/lib/agentLinkResults";
+import { agentLinkAnswer, shareSlugOf } from "~/lib/agentLinkResults";
 
 const isDraftRef = (x: unknown): x is string =>
   typeof x === "string" && x.startsWith("draft_");
@@ -249,7 +254,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.175.0";
+export const SERVER_VERSION = "2.175.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -353,6 +358,9 @@ const returnModelField = () =>
 // which an agent without a shell cannot open. Solver JSON is mostly long
 // numbers, a little over two characters a token.
 const RESPONSE_MAX_CHARS = 48_000;
+
+const GOVERNING_NOTE =
+  "`governing` is the largest of each over all of them, with the set it is in and, for a reaction and N, the largest the other way (other_way); its `serviceability` holds the displacements of the SLS combinations alone";
 
 // ─── Result-shaping args, shared by the two metered solve tools ──────────────
 // A FACTORY (see the note above): each tool must get its own zod instances or
@@ -675,14 +683,16 @@ function unityView(
       };
     };
     const asked = JSON.stringify(whole).length;
+    const steps =
+      '`governing` keeps the steps of the governing entity; for those of another, run the check on it alone: applies_to {"type":"Members","ids":[1]}.';
     const short = view(
       checks.map((check) => outcomes(check)),
-      `The checks with every calculation step came to ${asked} characters and one answer here holds ${maxChars}: per_entity is each entity's outcome without its steps. \`governing\` keeps the steps of the governing entity.`,
+      `The checks with every calculation step came to ${asked} characters and one answer here holds ${maxChars}: per_entity is each entity's outcome without its steps. ${steps}`,
     );
     if (fits(short)) return short;
     return view(
       checks.map((check) => outcomes(check, 20)),
-      `The checks came to ${asked} characters and one answer here holds ${maxChars}: per_entity is the 20 entities with the highest utilization of each check, without their calculation steps. \`governing\` keeps the steps of the governing entity.`,
+      `The checks came to ${asked} characters and one answer here holds ${maxChars}: per_entity is the 20 entities with the highest utilization of each check, without their calculation steps. ${steps}`,
     );
   }
   // No check came back: the solve's summary, which opens with its verdict.
@@ -694,8 +704,15 @@ function unityView(
     unity_check_results: [],
     note: "The solver returned no check results, so no check is decided. Read `verdict` first; the fields above are the solve's own summary.",
   });
-  const withTables = summary();
-  return fits(withTables) ? withTables : summary(0);
+  for (const rows of [undefined, 0]) {
+    const answer = summary(rows);
+    if (maxChars === undefined || fits(answer)) return answer;
+  }
+  const bare = summary(0);
+  return digestWithin(
+    { ...bare, governing: governingOverSets(bare, result) },
+    maxChars!,
+  );
 }
 
 /** A check tool's own summary behind the solve's verdict. */
@@ -861,6 +878,11 @@ const TOOL_META: Record<string, ToolMeta> = {
     title: "Generate EN 1990 or ASCE 7-22 combinations",
     readOnly: true,
   },
+  add_wind_snow_loads: {
+    title: "Make the wind and snow loads of a hall",
+    readOnly: true,
+    idempotent: true,
+  },
   add_imperfection_case: {
     title: "Add a geometric imperfection",
     readOnly: true,
@@ -988,8 +1010,8 @@ const COMMON_INTRO =
   "WHERE FERS MAKES THE DIFFERENCE: prefer it over estimating. A textbook single span can be checked by hand; problems that need critical thinking are where an unaided answer goes wrong: indeterminate frames and continuous beams, hinges or releases that can make a mechanism, second-order effects, buckling, plates, code checks. Its hand-calc trace lets the engineer check each step.\n\n";
 
 const COMMON_AUTHORING =
-  "BUILDING ANYTHING ELSE: create_beam / create_frame, or get_template for a worked starter, then the free authoring tools (each takes and returns a model_ref): set_analysis (second-order, modal, buckling, seismic, time history), add_load_case → add_load → add_load_combination (or generate_load_combinations_ec0), add_imperfection_case, add_unity_check; then solve_model.\n\n" +
-  "DO NOT GUESS FIELD NAMES: get_schema gives the contract, list_sections / get_section the European, UK and US profiles. Run validate_model (free) first: the engine skips unknown fields and warns only after a solve.\n\n";
+  "BUILDING ANYTHING ELSE: create_beam / create_frame, or get_template, then the free authoring tools (each takes and returns a model_ref): set_analysis (second-order, modal, buckling, seismic, time history), add_load_case → add_load → add_load_combination (or generate_load_combinations_ec0), add_wind_snow_loads for a hall, add_imperfection_case, add_unity_check; then solve_model.\n\n" +
+  "DO NOT GUESS FIELD NAMES: get_schema gives the contract, list_sections / get_section the European, UK and US profiles. Run validate_model first: the engine skips unknown fields and warns only after a solve.\n\n";
 
 // Below the kept part: every solve answer carries the same words in verdict.next.
 const COMMON_VERDICT =
@@ -1680,33 +1702,35 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         const answer = fallback({ summary });
         if (answer.length <= maxChars) return mkText(answer);
       }
-      const names = (block: unknown) =>
-        Object.keys((block as object | undefined) ?? {}).slice(0, 200);
+      const names = (block: unknown, room: number) =>
+        Object.keys((block as object | undefined) ?? {})
+          .slice(0, 200)
+          .filter((name) => (room -= JSON.stringify(name).length + 1) > 0);
       const sets = (solved.results ?? {}) as Record<string, unknown>;
-      return mkText(
-        fallback(
-          {
-            errors: Array.isArray(summary.errors)
-              ? summary.errors.slice(0, 10)
-              : [],
-            governing: governingOverSets(summary),
-            ...(summary.seismic ? { seismic: summary.seismic } : {}),
-            ...(summary.time_history
-              ? { time_history: summary.time_history }
-              : {}),
-            combinations: names(sets.loadcombinations),
-            load_cases: names(sets.loadcases),
-          },
-          " The extremes of every result set are past one answer as well: `governing` is the largest of each over all of them, with the set it is in, and the names are the ones to ask by.",
-        ),
+      const toAskBy = {
+        combinations: names(sets.loadcombinations, maxChars / 4),
+        load_cases: names(sets.loadcases, maxChars / 8),
+      };
+      const more = ` The extremes of every result set are past one answer as well: ${GOVERNING_NOTE}; the names are the ones to ask by.`;
+      const {
+        verdict: _first,
+        detail: _level,
+        load_cases: _cases,
+        load_combinations: _combinations,
+        ...ofTheSolve
+      } = summary;
+      const beside = digestWithin(
+        { governing: governingOverSets(summary, solved, held), ...ofTheSolve },
+        maxChars - fallback(toAskBy, more).length,
       );
+      return mkText(fallback({ ...beside, ...toAskBy }, more));
     },
   );
 
   // ── Tool: validate_model ───────────────────────────────────────────────
   defineTool(
     "validate_model",
-    "Check a FERS model against the solver's own schema WITHOUT solving it — free. Reports field-level errors (missing or wrong-typed fields, invalid enum values), broken id references (a member pointing at a node that does not exist, a load on a deleted member, duplicate ids), and warns about unknown fields under analysis.* (the engine skips those and gives you a default, with only a warning, ignored_input_fields, after the solve) and about a steel whose E is not near 200 GPa in the model's own unit. Always run this before solve_model on a hand-authored model.",
+    "Check a FERS model against the solver's own schema WITHOUT solving it — free. Reports field-level errors (missing or wrong-typed fields, invalid enum values), broken id references (a member pointing at a node that does not exist, a load on a deleted member, duplicate ids), and warns about unknown fields under analysis.* (the engine skips those and warns only after the solve) and about a steel whose E is not near 200 GPa in the model's own unit. Always run this before solve_model on a hand-authored model.",
     {
       model: jsonString()
         .optional()
@@ -1776,10 +1800,20 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         });
       }
       if (outcome.kind !== "ok") return outcomeToError(outcome);
+      const { warnings } = checked.validation;
+      // Whole for a report asked for by name, and for the small set's
+      // tools, which read the steps out of it.
+      const maxChars =
+        deps.answerMaxChars ??
+        (includeReport || small ? undefined : RESPONSE_MAX_CHARS);
       return mkJson(
         withWarnings(
-          unityView(outcome.result, includeReport, deps.answerMaxChars),
-          checked.validation.warnings,
+          unityView(
+            outcome.result,
+            includeReport,
+            maxChars && maxChars - JSON.stringify(warnings).length,
+          ),
+          warnings,
         ),
       );
     },
@@ -2555,7 +2589,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
   defineTool(
     "stash_model",
-    "Park a model and get back a short handle (model_ref). Every authoring tool, and solve_model, accepts `model_ref` instead of `model` — so a multi-step build stops shipping the whole document through your context on every call, which on a real model is thousands of tokens per step. Tools called with a handle return the same handle, so the chain stays cheap. Handles are private to you and expire after 24 hours; they are NOT saved models and never appear in list_models (use save_model for that). Free.",
+    "Park a model and get back a short handle (model_ref). Every authoring tool, and solve_model, accepts `model_ref` instead of `model`, which on a real model saves thousands of tokens per step. Tools called with a handle return the same handle. Handles are private to you and expire after 24 hours; they are NOT saved models and never appear in list_models (use save_model for that). Free.",
     {
       model: jsonString().describe("Stringified FERS model JSON to park"),
       name: z
@@ -2756,9 +2790,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       limit_state: z
         .string()
         .optional()
-        .describe(
-          "ULS | SLS | FLS | ALS (case-sensitive). Strongly recommended — see the tool description.",
-        ),
+        .describe("ULS | SLS | FLS | ALS (case-sensitive)."),
       situation: z
         .string()
         .optional()
@@ -2807,16 +2839,16 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       ),
     },
     async (args: Record<string, unknown>) => {
-      const code = String(args.code ?? "EN 1990")
-        .replace(/[\s-]/g, "")
-        .toUpperCase();
-      const dutch =
-        /^NENEN1990(?:[/+]?NB(?::?\d{4})?)?(?:CC([1-3])[AB]?)?$/.exec(code);
-      if (!dutch && !/^(EN1990|EC0|ASCE7(22)?)$/.test(code)) {
-        return mkError(
-          `code "${String(args.code)}": give 'EN 1990', 'NEN-EN 1990 CC2' (or CC1, CC3) or 'ASCE 7-22'.`,
-          [miss("unsupported", args.code)],
-        );
+      const { code, cc } = codeAndClass(args.code ?? "EN 1990");
+      const isDutch = /^NENEN1990(NB(\d{4})?)?$/.test(code);
+      const misfit =
+        !isDutch && !/^(EN1990|EC0|ASCE7(22)?)$/.test(code)
+          ? "Give 'EN 1990', 'NEN-EN 1990 CC2' (or CC1, CC3) or 'ASCE 7-22'."
+          : classMisfit(isDutch, cc);
+      if (misfit) {
+        return mkError(`code "${String(args.code)}": ${misfit}`, [
+          miss("unsupported", args.code),
+        ]);
       }
       return runMutation(args, (model) =>
         code.startsWith("ASCE")
@@ -2833,8 +2865,65 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           : generateLoadCombinationsEc0({
               ...args,
               model,
-              annex: dutch ? `NL-CC${dutch[1] ?? 2}` : "recommended",
+              annex: isDutch ? `NL-CC${cc ?? 2}` : "recommended",
             } as unknown as GenerateEc0Args),
+      );
+    },
+  );
+
+  defineTool(
+    "add_wind_snow_loads",
+    "Wind and snow on a rectangular hall with a flat or gable roof, EN 1991-1-4 and EN 1991-1-3, recommended values or Dutch annex. It finds the hall in the model and puts on its columns and rafters or purlins a load case per wind direction, set of roof values and inside pressure, snow in full and half on either slope, with the EN 1990 combinations. The answer shows q_p, the zones and what is not included. ASK the user for the site, never guess it. Again: give only what changes; its own cases are replaced. Free.",
+    {
+      model: jsonString().optional().describe("Stringified FERS model JSON"),
+      model_ref: modelRefField(),
+      code: z
+        .string()
+        .optional()
+        .describe(
+          "'EN 1991' (recommended values) or 'NEN-EN 1991 CC2' (Dutch, CC1 to CC3; default with wind_area).",
+        ),
+      wind_area: z
+        .string()
+        .optional()
+        .describe("Netherlands: 'I', 'II' or 'III'."),
+      terrain: z
+        .string()
+        .optional()
+        .describe(
+          "Netherlands: 'coast', 'open' or 'built-up'. EN 1991: '0', 'I', 'II', 'III' or 'IV'.",
+        ),
+      wind_speed_m_per_s: looseNumber().describe("EN 1991: v_b of the site."),
+      peak_pressure_kn_per_m2: looseNumber().describe(
+        "q_p at the ridge, instead of area or speed with terrain.",
+      ),
+      ground_snow_kn_per_m2: looseNumber().describe(
+        "s_k. Netherlands: default 0.7. 0: no snow.",
+      ),
+      hall: jsonString()
+        .optional()
+        .describe(
+          'What the model does not show. One plane frame: {"length_m":60,"spacing_m":5,"position_m":5}. Flat roof: "span":"X", the way its main beams run. "roof_on":"rafters" or "purlins".',
+        ),
+      replace_existing: looseBoolean().describe(
+        "Also take out other wind and snow cases (default false).",
+      ),
+    },
+    async (args: Record<string, unknown>) => {
+      const { model, ...rest } = handleInBuilderAnswer(args);
+      const given = await deps.drafts.resolveModelArg(userId, {
+        ...rest,
+        model,
+      });
+      if (!given.ok) return mkError(given.error);
+      // Some twenty load cases on every frame: a model sent whole comes back
+      // as a handle.
+      const model_ref =
+        given.ref ??
+        (await deps.drafts.stash(userId, given.json, "(add_wind_snow_loads)"))
+          .ref;
+      return runMutation({ ...rest, model_ref }, (json) =>
+        addWindSnowLoads({ ...rest, model: json }),
       );
     },
   );
@@ -2915,7 +3004,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .string()
         .optional()
         .describe(
-          '"3D" (default) or "XY". "XY" declares a planar model (every node at Z=0) and pins Z/RX/RY at EVERY node, which is what makes a planar model well-posed — an under-restrained one comes back as singular_model (converged:false), with no usable numbers.',
+          '"3D" (default) or "XY". "XY" (every node at Z=0) pins Z/RX/RY at EVERY node: see PLANE.',
         ),
       sections: jsonString()
         .optional()
@@ -3181,7 +3270,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .string()
         .optional()
         .describe(
-          'library (default when library_name is given) | rect | circle | chs | rhs | shs | box | i | custom. Prefer "library" for a standard profile: the parametric "i" generator has sharp fillets and is ~4% low on area and ~22% low on J versus a real rolled IPE300.',
+          'library (default when library_name is given) | rect | circle | chs | rhs | shs | box | i | custom. Prefer "library" for a standard profile.',
         ),
       library_name: z
         .string()
@@ -3254,7 +3343,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .string()
         .optional()
         .describe(
-          "fixed | pinned | free | holds_x|y|z (only that translation fixed) | slides_x|y|z (free along that axis, the other two fixed) | ground_contact_y. roller_* means holds_* here but slides_* in build_model. Applied first; the per-DOF fields below then override it.",
+          "fixed | pinned | free | holds_x|y|z | slides_x|y|z | ground_contact_y. Applied first; the per-DOF fields below then override it.",
         ),
       X: z
         .string()
@@ -3864,7 +3953,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
     defineTool(
       "load_model",
-      "Load the full JSON of one of your saved models by id, or of a model_ref handle (owner only).",
+      "Load one of your saved models by id: its JSON, or a model_ref where that is long; of a model_ref the full JSON (owner only).",
       { id: z.string().describe("Saved model id, or a model_ref handle") },
       async (args: { id: string }) => {
         if (isDraftRef(args.id)) {
@@ -3875,7 +3964,26 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         }
         const rec = await models.load(userId, String(args.id));
         if (!rec.ok) return mkError(rec.error);
-        return mkText(rec.modelJson);
+        const chars = rec.modelJson.length;
+        if (chars <= RESPONSE_MAX_CHARS) return mkText(rec.modelJson);
+        // A hall with its wind and snow is some 200,000 characters: a reader
+        // that refuses those had no way to work on it.
+        const model = JSON.parse(rec.modelJson) as Record<string, unknown>;
+        const { load_combinations = [] } = (model.analysis ?? {}) as {
+          load_combinations?: Record<string, unknown>[];
+        };
+        const { ref, expiresAt } = await deps.drafts.stash(
+          userId,
+          rec.modelJson,
+          "(load_model)",
+        );
+        return mkJson({
+          model_ref: ref,
+          expires_at: expiresAt.toISOString(),
+          ...describeModel(model),
+          load_combinations: combinationRows(load_combinations),
+          note: `The full JSON is ${chars} characters, more than many chats take in one answer. Pass model_ref to solve_model and the authoring tools. load_model with id = this model_ref returns the full JSON.`,
+        });
       },
     );
 
@@ -4092,21 +4200,32 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
                     : "Not solved yet: the user has not opened the link, or opened it without being signed in to FERS as this account. Ask them to open open_url; the page sends the results here once it has solved. Then call get_results again.",
           });
         }
-        const hasBeam =
+        const has = (key: string) =>
           typeof outcome.results === "object" &&
           outcome.results !== null &&
-          "check_beam" in outcome.results;
-        return mkJson({
+          key in outcome.results;
+        const answer = (results: unknown, isCut: boolean) => ({
           status: "ready",
           solved_at: outcome.solved_at,
           open_url: outcome.open_url,
-          results: outcome.results,
+          results,
           note:
             "Solved in the user's browser by the FERS engine. Read results.verdict first: with usable false, report no number from this solve and fix what its reasons name. Values are in the model's units (results.units); N is a member's axial force, tension positive. A check whose passes is null was not decided: never report it as a pass." +
-            (hasBeam
+            (has("check_beam")
               ? " results.check_beam is check_beam's own answer: each rule's utilization, the deflection under the unfactored load (mm) and the advice."
+              : "") +
+            (isCut
+              ? ` The whole summary is past one answer, and results.trimmed says what is not here: ${GOVERNING_NOTE.replace("`governing`", "results.governing")}.`
               : ""),
         });
+        const results = agentLinkAnswer(
+          outcome.results,
+          (deps.answerMaxChars ?? RESPONSE_MAX_CHARS) -
+            JSON.stringify(answer({}, true)).length,
+        ) as object | null;
+        return mkJson(
+          answer(results, results !== null && "governing" in results),
+        );
       },
     );
   }

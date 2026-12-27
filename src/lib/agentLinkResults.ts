@@ -36,7 +36,12 @@ export type BeamSummary =
   | AiscSummary
   | AciSummary;
 import { NO_RULE } from "~/lib/checkTrace";
-import { digestSolveResult } from "~/lib/mcpResults";
+import {
+  byteSize,
+  digestSolveResult,
+  digestWithin,
+  governingOverSets,
+} from "~/lib/mcpResults";
 import {
   checkPasses,
   failedSolveVerdict,
@@ -69,6 +74,8 @@ export interface AgentLinkSummary {
   verdict: ResultVerdict;
   units: { length: string; force: string };
   checks: LinkCheckSummary[];
+  /** Over more result sets than one: the largest of each, with the set it is in. */
+  governing?: Record<string, unknown>;
   /** Peak values per load case and combination, from digestSolveResult. */
   [key: string]: unknown;
 }
@@ -160,6 +167,7 @@ export function summarizeAgentLinkResults(
   opts: {
     units?: { length?: string; force?: string };
     combinationNames?: Record<string, string>;
+    loadCombinations?: unknown[];
   } & VerdictContext = {},
 ): AgentLinkSummary {
   const {
@@ -169,10 +177,22 @@ export function summarizeAgentLinkResults(
   } = digestSolveResult({ results }) as Record<string, unknown>;
   // The digest saw no model here, so it could not name a missing limit state.
   const verdict = resultVerdict(results, opts);
+  const setCount = [digest.load_combinations, digest.load_cases]
+    .map((sets) => Object.keys(sets ?? {}).length)
+    .find((n) => n > 0);
   const summary: AgentLinkSummary = {
     ...digest,
     detail: "summary",
     verdict,
+    // From the whole results: a summary that has to be cut has lost some sets.
+    ...(setCount && setCount > 1
+      ? {
+          governing: governingOverSets(digest, {
+            results,
+            analysis: { load_combinations: opts.loadCombinations },
+          }),
+        }
+      : {}),
     units: {
       length: opts.units?.length ?? "m",
       force: opts.units?.force ?? "N",
@@ -185,7 +205,25 @@ export function summarizeAgentLinkResults(
       opts.units?.length,
     ),
   };
-  return fitToSize(summary);
+  return digestWithin(summary, AGENT_RESULTS_MAX_BYTES, decidingSets(summary));
+}
+
+const decidingSets = ({ checks }: AgentLinkSummary) =>
+  (checks ?? []).flatMap((c) => c.governing_combination ?? []);
+
+/**
+ * A posted summary as get_results gives it: whole, or within `max` bytes with
+ * `governing` for the result sets it leaves out.
+ */
+export function agentLinkAnswer(posted: unknown, max: number): unknown {
+  if (!posted || typeof posted !== "object") return posted;
+  const { governing, ...whole } = posted as AgentLinkSummary;
+  if (byteSize(whole) <= max) return whole;
+  return digestWithin(
+    { ...whole, governing: governing ?? governingOverSets(whole, {}) },
+    max,
+    decidingSets(whole as AgentLinkSummary),
+  );
 }
 
 /**
@@ -211,46 +249,6 @@ export function failedSolveSummary(
     ...summarizeAgentLinkResults({}, { units }),
     verdict: failedSolveVerdict(message, hasChecks),
   };
-}
-
-const byteSize = (x: unknown) =>
-  new TextEncoder().encode(JSON.stringify(x)).length;
-
-// Hundreds of combinations make a summary too large to post or to read in one
-// breath: drop the load cases first (combinations are what a design reads),
-// then keep the combinations with the largest displacements.
-function fitToSize(s: AgentLinkSummary): AgentLinkSummary {
-  if (byteSize(s) <= AGENT_RESULTS_MAX_BYTES) return s;
-  const trimmed: AgentLinkSummary = {
-    ...s,
-    load_cases: {},
-    trimmed: "Load cases left out to fit; combinations kept.",
-  };
-  if (byteSize(trimmed) <= AGENT_RESULTS_MAX_BYTES) return trimmed;
-  const combos = Object.entries(
-    (s.load_combinations ?? {}) as Record<string, Record<string, unknown>>,
-  ).sort(([, a], [, b]) => peakDisplacement(b) - peakDisplacement(a));
-  // Measure each combination once: re-measuring the growing object is
-  // quadratic, and this runs on the share page's main thread.
-  let budget =
-    AGENT_RESULTS_MAX_BYTES -
-    byteSize({ ...trimmed, load_combinations: {}, trimmed: "x".repeat(160) });
-  const kept: Record<string, unknown> = {};
-  for (const [name, c] of combos) {
-    budget -= byteSize({ [name]: c });
-    if (budget < 0) break;
-    kept[name] = c;
-  }
-  return {
-    ...trimmed,
-    load_combinations: kept,
-    trimmed: `Load cases left out, and ${combos.length - Object.keys(kept).length} of ${combos.length} combinations (the ones with the smallest displacements).`,
-  };
-}
-
-function peakDisplacement(res: Record<string, unknown> | undefined): number {
-  const d = (res?.peak_node_displacements ?? {}) as Record<string, number>;
-  return Math.max(0, ...["dx", "dy", "dz"].map((k) => Math.abs(d[k] ?? 0)));
 }
 
 // ─── check_beam's own answer ─────────────────────────────────────────────────
@@ -467,6 +465,7 @@ export function displacementPlace(
 export function summaryContextOf(solveJson: string): {
   units: { length?: string; force?: string };
   combinationNames: Record<string, string>;
+  loadCombinations?: unknown[];
 } & VerdictContext {
   try {
     const doc = JSON.parse(solveJson) as {
@@ -487,6 +486,7 @@ export function summaryContextOf(solveJson: string): {
     return {
       units: { length: u?.lengthUnit, force: u?.forceUnit },
       combinationNames: names,
+      loadCombinations: doc.analysis?.load_combinations,
       ...verdictContextOf(doc),
     };
   } catch {

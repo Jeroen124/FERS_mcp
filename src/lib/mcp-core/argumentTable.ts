@@ -322,6 +322,40 @@ export const SAID: Record<string, Row[]> = {
     along("z"),
   ],
   add_load_combination: [["loads load_cases load_case_factors", "factors"]],
+  add_wind_snow_loads: [
+    ["annex national_annex country standard consequence_class cc", "code"],
+    ["area zone region wind_zone wind_region", "wind_area"],
+    ["terrain_category category roughness exposure", "terrain"],
+    [
+      "wind_speed wind_velocity basic_wind_velocity speed v_b v_b0 vb",
+      "wind_speed_m_per_s",
+    ],
+    ["wind_pressure velocity_pressure q_p qp", "peak_pressure_kn_per_m2"],
+    [
+      "snow snow_load snow_zone ground_snow_load characteristic_snow s_k sk",
+      "ground_snow_kn_per_m2",
+    ],
+    [
+      "length length_m spacing spacing_m frame_spacing bay_spacing position position_m span roof_on",
+      {
+        says: 'it goes inside `hall`: {"length_m":60,"spacing_m":5}, for what the model does not show.',
+      },
+    ],
+    [
+      "width height eaves_height ridge_height pitch roof_pitch",
+      { says: "it reads the sizes of the hall from the model." },
+    ],
+    [
+      "direction wind_direction directions",
+      { says: "it makes a load case for the wind each way." },
+    ],
+    [
+      "cpi c_pi internal_pressure openings",
+      {
+        says: "it takes an inside pressure of +0.2 and of -0.3, each in load cases of its own.",
+      },
+    ],
+  ],
   add_imperfection_case: [
     ["sway_ratio", "sway_ratio_denominator sway_magnitude_rad"],
     [

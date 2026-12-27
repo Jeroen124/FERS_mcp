@@ -44,7 +44,6 @@ import {
   automaticSetNotes,
   coerceNumber,
   combinationRows,
-  idRanges,
   listOf,
   nextId,
   parseJsonArg,
@@ -73,6 +72,7 @@ import {
   type MaterialChoice,
   type MaterialPreset,
 } from "~/lib/mcp-modelBuilders";
+import { idRanges } from "~/lib/idRanges";
 import { getLibrarySection } from "~/lib/librarySections";
 import { freeName } from "~/lib/resultNames";
 import {

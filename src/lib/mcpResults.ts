@@ -1124,22 +1124,45 @@ export function digestSolveResult(
   };
 }
 
+type Digests = Record<string, Record<string, unknown>>;
+
+interface Largest {
+  value: number;
+  in: string;
+  other_way?: Largest;
+  [where: string]: unknown;
+}
+
+/** `value` beside `most` where it is the largest of the other sign, and no round-off. */
+function putOtherWay(most: Largest | undefined, other: Largest) {
+  if (!most || other.value * most.value >= 0) return;
+  const least = Math.abs(most.other_way?.value ?? most.value * 1e-6);
+  if (Math.abs(other.value) > least) most.other_way = other;
+}
+
 /**
  * The largest of each peak over a digest's result sets, with the set it is in:
  * what there is to say of forty combinations when their extremes, set by set,
- * are past one answer.
+ * are past one answer. A reaction and an axial force have the largest the other
+ * way beside them: a column that lifts in the wind stood behind the snow that
+ * presses it down.
  */
 export function governingOverSets(
   digest: Record<string, unknown>,
+  solved: Record<string, unknown>,
+  resolved?: ResolvedSelection,
 ): Record<string, unknown> {
-  type Digests = Record<string, Record<string, unknown>>;
   const combos = Object.entries((digest.load_combinations ?? {}) as Digests);
   const cases = Object.entries((digest.load_cases ?? {}) as Digests);
   const sets = combos.length ? combos : cases;
-  const over = (peakKey: string, atKey: string, where: string) => {
-    const best: Record<string, Record<string, unknown> & { value: number }> =
-      {};
-    for (const [name, set] of sets) {
+  const over = (
+    peakKey: string,
+    atKey: string,
+    where: string,
+    among = sets,
+  ) => {
+    const best: Record<string, Largest> = {};
+    for (const [name, set] of among) {
       const at = (set[atKey] ?? {}) as Record<string, unknown>;
       for (const [component, value] of Object.entries(set[peakKey] ?? {})) {
         if (typeof value !== "number") continue;
@@ -1150,20 +1173,211 @@ export function governingOverSets(
     }
     return best;
   };
+  const memberForces = over(
+    "peak_member_forces",
+    "peak_member_forces_at_member",
+    "member",
+  );
+  type Axial = { N: number; member: string };
+  for (const [name, set] of sets) {
+    const { N } = (set.peak_member_forces ?? {}) as Record<string, number>;
+    const at = (set.peak_member_forces_at_member ?? {}) as { N?: string };
+    const ends = Object.values(
+      (set.axial_extremes ?? {}) as Record<string, Axial>,
+    );
+    for (const { N: value, member } of [{ N, member: at.N }, ...ends]) {
+      if (typeof value === "number")
+        putOtherWay(memberForces.N, { value, in: name, member });
+    }
+  }
+  const displacements = (among: typeof sets) => {
+    // A span sags between its nodes.
+    let inSpan: Record<string, unknown> | undefined;
+    for (const [name, { peak_member_displacement: peak }] of among) {
+      if (
+        peak &&
+        magnitude(peak as NumMap) > magnitude((inSpan ?? {}) as NumMap)
+      )
+        inSpan = { ...peak, in: name };
+    }
+    return {
+      node_displacements: over(
+        "peak_node_displacements",
+        "peak_node_displacements_at_node",
+        "node",
+        among,
+      ),
+      ...(inSpan ? { member_displacement: inSpan } : {}),
+    };
+  };
+  const reactions = over("peak_reactions", "peak_reactions_at_node", "node");
+  const raw = ((solved.results ?? {}) as Record<string, Digests | undefined>)[
+    combos.length ? "loadcombinations" : "loadcases"
+  ];
+  const nodes = pickOf(resolved?.applied).nodes;
+  for (const [name] of sets) {
+    for (const [node, forces] of reactionEntries(raw?.[name] ?? {}).filter(
+      inPick(nodes),
+    )) {
+      for (const [component, value] of Object.entries(forces)) {
+        if (typeof value === "number")
+          putOtherWay(reactions[component], { value, in: name, node });
+      }
+    }
+  }
+  // Where the ULS moves most, no deflection can be read.
+  const { load_combinations } = (solved.analysis ?? {}) as {
+    load_combinations?: { name?: string; limit_state?: string | null }[];
+  };
+  const isSls = new Set(
+    load_combinations
+      ?.filter((c) => c.limit_state === "SLS")
+      .map((c) => c.name),
+  );
+  const serviceable = combos.filter(([name]) => isSls.has(name));
   return {
     over: `${sets.length} ${combos.length ? "load combinations" : "load cases"}`,
-    member_forces: over(
-      "peak_member_forces",
-      "peak_member_forces_at_member",
-      "member",
-    ),
-    node_displacements: over(
-      "peak_node_displacements",
-      "peak_node_displacements_at_node",
-      "node",
-    ),
-    reactions: over("peak_reactions", "peak_reactions_at_node", "node"),
+    member_forces: memberForces,
+    ...displacements(sets),
+    reactions,
+    ...(serviceable.length && serviceable.length < sets.length
+      ? {
+          serviceability: {
+            over: `${serviceable.length} SLS combinations`,
+            ...displacements(serviceable),
+          },
+        }
+      : {}),
   };
+}
+
+/** What a part of an answer takes, in UTF-8. */
+export const byteSize = (x: unknown) =>
+  new TextEncoder().encode(JSON.stringify(x) ?? "").length;
+
+/** The lists of a digest that can run to one entry for each result set. */
+const PER_SET_LISTS = [
+  "errors",
+  "warnings",
+  "solve_failures",
+  "load_case_failures",
+  "buckling_runs",
+];
+const PER_SET_KEPT = 10;
+/** Never left out to fit: what the numbers are worth, and the largest of them. */
+const FIRST_PARTS = [
+  "detail",
+  "verdict",
+  "note",
+  "units",
+  "governing",
+  "checks",
+  "unity_checks",
+  "check_beam",
+  "errors",
+];
+
+type BucklingRun = { modes?: { alpha_cr?: unknown }[] };
+const lowestAlphaCr = ({ modes }: BucklingRun) =>
+  Math.min(
+    Infinity,
+    ...(modes ?? [])
+      .map((m) => m.alpha_cr)
+      .filter((a): a is number => typeof a === "number" && a > 0),
+  );
+
+function shortList(key: string, list: unknown[]): unknown[] {
+  if (key !== "buckling_runs") return list.slice(0, PER_SET_KEPT);
+  return [...(list as BucklingRun[])]
+    .sort((a, b) => lowestAlphaCr(a) - lowestAlphaCr(b))
+    .slice(0, PER_SET_KEPT);
+}
+
+const setsNamedIn = (x: unknown): string[] =>
+  x && typeof x === "object"
+    ? Object.entries(x).flatMap(([key, value]) =>
+        key === "in" && typeof value === "string"
+          ? [value]
+          : setsNamedIn(value),
+      )
+    : [];
+
+/**
+ * A digest within `max` bytes. The parts of the whole solve stay, their lists cut
+ * short. Then come the result sets that hold an extreme of `governing` or are named
+ * in `telling`, then the others, as many as fit: load cases beside combinations go
+ * first, as a design reads the combinations. `trimmed` says what is not there.
+ */
+export function digestWithin<T extends Record<string, unknown>>(
+  digest: T,
+  max: number,
+  telling: string[] = [],
+): T {
+  if (byteSize(digest) <= max) return digest;
+  const cases = Object.entries((digest.load_cases ?? {}) as Digests);
+  const combos = Object.entries((digest.load_combinations ?? {}) as Digests);
+  const sets = combos.length ? combos : cases;
+
+  const whole: Record<string, unknown> = {
+    ...digest,
+    ...("load_cases" in digest ? { load_cases: {} } : {}),
+    ...("load_combinations" in digest ? { load_combinations: {} } : {}),
+  };
+  const gone: string[] = [];
+  for (const key of PER_SET_LISTS) {
+    const list = whole[key];
+    if (!Array.isArray(list) || list.length <= PER_SET_KEPT) continue;
+    whole[key] = shortList(key, list);
+    gone.push(
+      `${list.length - PER_SET_KEPT} of the ${list.length} ${key}${key === "buckling_runs" ? " (those with the lowest alpha_cr are here)" : ""}`,
+    );
+  }
+  const about = (parts: string[]) =>
+    [digest.trimmed, `Left out to fit: ${parts.join(", ")}.`]
+      .filter(Boolean)
+      .join(" ");
+  // With room for the two parts that are named last.
+  const taken = () => byteSize({ ...whole, trimmed: about(gone) }) + 100;
+  while (taken() > max) {
+    const [longest] = Object.keys(whole)
+      .filter((key) => !FIRST_PARTS.includes(key) && key !== "trimmed")
+      .sort((a, b) => byteSize(whole[b]) - byteSize(whole[a]));
+    if (!longest || byteSize(whole[longest]) <= 2) break;
+    delete whole[longest];
+    gone.push(longest);
+  }
+
+  const first = new Set([...setsNamedIn(digest.governing), ...telling]);
+  // Each measured once: measuring the growing answer again is quadratic, and this
+  // runs on the share page's main thread.
+  let room = max - taken();
+  const kept = new Set(
+    [
+      ...sets.filter(([name]) => first.has(name)),
+      ...sets.filter(([name]) => !first.has(name)),
+    ]
+      .filter((set) => (room -= byteSize(Object.fromEntries([set]))) >= 0)
+      .map(([name]) => name),
+  );
+  const there = Object.fromEntries(sets.filter(([name]) => kept.has(name)));
+  const noun = combos.length ? "load combinations" : "load cases";
+  if (combos.length && cases.length) gone.unshift("the load cases");
+  if (kept.size < sets.length) {
+    const count = `${sets.length - kept.size} of the ${sets.length} ${noun}`;
+    const holdsOne = sets.some(([name]) => first.has(name) && !kept.has(name));
+    gone.unshift(
+      digest.governing && !holdsOne
+        ? `${count} (none holds an extreme)`
+        : count,
+    );
+  }
+  return {
+    ...whole,
+    ...(sets.length
+      ? { [combos.length ? "load_combinations" : "load_cases"]: there }
+      : {}),
+    trimmed: about(gone),
+  } as unknown as T;
 }
 
 export interface DigestOptions {

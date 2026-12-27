@@ -1,6 +1,6 @@
 # Tools and prompts
 
-What fers-mcp 2.175.0 offers an MCP client: 38 tools and 6 prompts,
+What fers-mcp 2.175.1 offers an MCP client: 39 tools and 6 prompts,
 listed from the server itself at each release. Each line is the first sentence of the description the
 client receives; the full descriptions say what each tool takes and returns.
 
@@ -18,6 +18,7 @@ client receives; the full descriptions say what each tool takes and returns.
 | `add_load` | Add ONE load to a load case. |
 | `add_load_combination` | Add ONE factored load combination — a weighted sum of load cases at a given limit state. |
 | `generate_load_combinations_ec0` | The whole combination set; each load case's action from `actions`, as saved, or by its name. |
+| `add_wind_snow_loads` | Wind and snow on a rectangular hall with a flat or gable roof, EN 1991-1-4 and EN 1991-1-3, recommended values or Dutch annex. |
 | `add_imperfection_case` | Add a geometric imperfection — a global sway (out-of-plumb lean, EN 1993-1-1 §5.3.2) and/or a member bow — to every ULS combination, or those you name. |
 | `build_model` | Build a complete, solver-ready FERS model from an arbitrary node/member graph: 3-D frames, trusses, pitched roofs, bracing, towers — anything create_beam/create_frame cannot express. |
 | `import_ifc` | Read an IFC file (IFC2x3 or IFC4, as a BIM program such as Tekla Structures or Revit exports it) from this computer and turn its beams, columns and braces into a FERS model. |
@@ -25,7 +26,7 @@ client receives; the full descriptions say what each tool takes and returns.
 | `create_section` | Add or replace a cross-section on an existing FERS model and optionally assign it to members. |
 | `set_support` | Write a nodal support (boundary condition) and point one or more nodes at it: creates or overwrites an entry in model.nodal_supports and sets node.nodal_support on every node you name. |
 | `set_member` | Set structural behaviour on one or more existing members: element type, end releases (hinges), rigid end offsets, cross-section rotation/mirroring and cable parameters. |
-| `set_scissor_hinge` | Let a continuous beam turn or slide on the members it crosses (a scissor hinge, engine 0.2.68), with no link member or extra node: a rail resting on beams, a bracing pair crossing at a bolt. |
+| `set_scissor_hinge` | Let a continuous beam turn or slide on the members it crosses (a scissor hinge), with no link member or extra node: a rail resting on beams, a bracing pair crossing at a bolt. |
 | `set_member_design` | Set the design (code-check) data that lives on a MemberSet — buckling restraints, buckling lengths, LTB length, effective-length factors — plus the per-member chi override. |
 | `add_plate_surface` | Add a meshed plate/shell surface (slab, wall, deck, panel) to a FERS model, or with `material` and no model start a plates-only one (no beam needed). |
 | `add_plate_opening` | Cut a hole (stairwell, duct, riser) in an existing PlateSurface: creates the hole's boundary nodes and appends a PlateOpening to that surface's `openings`. |
@@ -39,7 +40,7 @@ client receives; the full descriptions say what each tool takes and returns.
 | `get_check_schema` | Get the canonical schema for authoring unity (code) checks: the UnityCheckDefinition schema and everything it references, read straight from the solver's OpenAPI, plus a worked EN 1993 example. |
 | `add_unity_check` | Add a unity (code) check to analysis.unity_checks; one with the same id is replaced (answer: `replaced`). |
 | `save_model` | Save a model to this machine's FERS model folder. |
-| `load_model` | Load the full JSON of one of your saved models by id, or of a model_ref handle (owner only). |
+| `load_model` | Load one of your saved models by id: its JSON, or a model_ref where that is long; of a model_ref the full JSON (owner only). |
 | `list_models` | List your saved models (id, name, description, last-updated time). |
 | `list_templates` | List all available template structural models. |
 | `get_template` | Retrieve the full JSON of a template structural model by name. |

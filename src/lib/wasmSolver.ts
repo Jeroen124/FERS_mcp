@@ -1,3 +1,5 @@
+import { withoutRecords } from "~/lib/recordKeys";
+
 export type FERSWASM = {
   calculate_from_json: (json: string) => string;
   calculate_from_json_with_token?: (json: string, token: string) => string;
@@ -46,7 +48,8 @@ export type FERSWASM = {
  * authored narrative — its `report_template` — into `rendered_report` and that
  * report (`analysis.options.render_unity_reports = true`, solver ≥ 0.2.37), so
  * the UI can offer it. A no-op when the model has no `analysis.options` or isn't
- * valid JSON.
+ * valid JSON. Studio's own notes at the root stay behind: every solve on the main
+ * thread and in Node passes here.
  *
  * An EXPLICIT `false` is honoured. The editor and the EC3 calculator set both
  * to true themselves; any other caller gets the report by default; an MCP
@@ -55,13 +58,15 @@ export type FERSWASM = {
  */
 export function withReportRequested(jsonData: string): string {
   try {
-    const model = JSON.parse(jsonData);
+    const given = JSON.parse(jsonData);
+    const model = withoutRecords(given);
     const opts = model?.analysis?.options;
     if (opts && typeof opts === "object") {
       if (opts.include_report_html !== false) opts.include_report_html = true;
       if (opts.render_unity_reports !== false) opts.render_unity_reports = true;
       return JSON.stringify(model);
     }
+    if (model !== given) return JSON.stringify(model);
   } catch {
     /* fall through — leave the input untouched */
   }
