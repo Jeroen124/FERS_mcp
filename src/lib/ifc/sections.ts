@@ -31,7 +31,10 @@ export interface ResolvedSection {
   sizeDiffers: boolean;
   /** The catalogue's numbers, for "catalogue" and "override". */
   geometry: SteelSectionGeometry | null;
-  /** Numbers computed from the outline, and that outline in section axes. */
+  /**
+   * Numbers computed from the outline, and that outline in section axes. Its
+   * `profile` is for steel alone.
+   */
   patch: SectionPatch | null;
   commands: ShapeCommand[] | null;
   /** The catalogue's buckling curves, carried onto an outline section of the same name. */
@@ -83,7 +86,7 @@ function fromOutline(profile: IfcProfile) {
   }
   let out: { patch: SectionPatch; commands: ShapeCommand[] } | null = null;
   try {
-    const patch = toSectionPatch(computeFull(commands).props);
+    const patch = toSectionPatch(computeFull(commands).props, commands);
     if (patch.area > 0 && patch.j > 0) out = { patch, commands };
   } catch {
     out = null;

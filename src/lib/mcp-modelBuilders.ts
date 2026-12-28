@@ -24,6 +24,7 @@ import { reinforcementOfLayout } from "./section/reinforcement";
 import { usBarInches } from "./section/usBars";
 import { getSteelSection, type SteelSectionGeometry } from "./steelSections";
 import { libraryProfile } from "./section/profile";
+import { isSteelLike } from "./materialFamily";
 import type {
   LoadDuration,
   MaterialFamily,
@@ -716,6 +717,7 @@ export function rectangleSection(
   materialId: number,
   h: number,
   b: number,
+  steel = false,
 ) {
   const area = h * b;
   const i_z = (b * h ** 3) / 12;
@@ -734,6 +736,12 @@ export function rectangleSection(
     i_z,
     j,
     area,
+    // Without its moduli a check leaves bending out, and compression alone passes.
+    wel_y: (h * b ** 2) / 6,
+    wel_z: (b * h ** 2) / 6,
+    wpl_y: (h * b ** 2) / 4,
+    wpl_z: (b * h ** 2) / 4,
+    ...(steel ? { profile: { kind: "SolidRect" } } : {}),
     shape_path: null,
   };
 }
@@ -1193,7 +1201,7 @@ export function buildBeam(
     }
     beamSection = namedSection(1, 1, p.sectionName, geom);
   } else {
-    beamSection = rectangleSection(1, 1, h, b);
+    beamSection = rectangleSection(1, 1, h, b, isSteelLike(material(1, mat)));
   }
 
   const nodes = [];
@@ -1485,8 +1493,14 @@ export function buildFrame(p: FrameParams): Record<string, unknown> {
       ],
       materials,
       sections: [
-        rectangleSection(1, 1, colH, colB),
-        rectangleSection(2, sameMaterial ? 1 : 2, beamH, beamB),
+        rectangleSection(1, 1, colH, colB, isSteelLike(columnMaterial)),
+        rectangleSection(
+          2,
+          sameMaterial ? 1 : 2,
+          beamH,
+          beamB,
+          isSteelLike(beamMaterial),
+        ),
       ],
       nodal_supports,
       ...modelExtras(),

@@ -26,7 +26,7 @@ import openapiRaw from "~/types/openapi.json";
 import { schemaMisfits } from "~/lib/unityCheckAuthoring";
 import { frameProblem } from "~/lib/releaseAxes";
 import { aliasesForAllowedValues } from "~/lib/engineEnumAliases";
-import { plateMaterialProblem } from "~/lib/materialFamily";
+import { isSteelLike, plateMaterialProblem } from "~/lib/materialFamily";
 import { steelModulusProblem } from "~/lib/steelModulus";
 import { metresPerModelLength, sectionToSI } from "~/lib/section/modelUnits";
 import {
@@ -778,6 +778,64 @@ function warnSectionSize(doc: Doc, problems: ValidationProblem[]) {
   });
 }
 
+/** What each steel check does without plate thicknesses, and the way out. */
+const WITHOUT_PROFILE = {
+  Aisc360Steel:
+    "the AISC 360 check cannot classify them and reports their members as not checked. It covers I shapes, hollow sections and solid bars: take one from the library, or make it from its dimensions.",
+  Ec3Steel:
+    "the EN 1993-1-1 check assumes class 1 and leaves out shear buckling of the web. Take an I shape or a hollow section from the library, or make it from its dimensions; for another shape give ec3.section_class, and ec3.a_eff with class 4.",
+};
+
+function warnSectionsWithoutProfile(doc: Doc, problems: ValidationProblem[]) {
+  const list = (v: unknown) =>
+    (Array.isArray(v) ? v : []).filter(
+      (d) => d && typeof d === "object",
+    ) as Doc[];
+  const model: Doc = doc?.model ?? {};
+  const materials = list(model.materials);
+  const checks = list(doc?.analysis?.unity_checks);
+  const has = (ids: unknown, id: unknown) =>
+    Array.isArray(ids) && ids.includes(id);
+  const covers = ({ type, ids, value }: Doc, m: Doc) =>
+    type === "AllMembers" ||
+    (type === "Members" && has(ids, m.id)) ||
+    (type === "MemberClassification" && m.classification === value) ||
+    (type === "MemberSets" &&
+      list(model.member_sets).some(
+        (s) => has(ids, s.id) && has(s.member_ids, m.id),
+      ));
+
+  for (const [check, what] of Object.entries(WITHOUT_PROFILE)) {
+    const scopes = checks
+      .filter((c) => c.spec?.[check])
+      .map((c) => (c.applies_to ?? {}) as Doc);
+    const used = new Set(
+      list(model.members)
+        .filter((m) => m.member_type !== "Rigid")
+        .filter((m) => scopes.some((scope) => covers(scope, m)))
+        .map((m) => m.section),
+    );
+    const without = list(model.sections).filter((s) => {
+      const steel = materials.find((m) => m.id === s.material);
+      return (
+        used.has(s.id) &&
+        !s.profile &&
+        !(check === "Ec3Steel" && s.ec3?.section_class) &&
+        steel &&
+        isSteelLike(steel as Material)
+      );
+    });
+    if (!without.length) continue;
+    const names = without.slice(0, 3).map((s) => `"${s.name ?? s.id}"`);
+    const more = without.length > 3 ? ` and ${without.length - 3} more` : "";
+    problems.push({
+      path: `model.sections[${model.sections.indexOf(without[0])}].profile`,
+      message: `Section(s) ${names.join(", ")}${more} have no plate thicknesses (profile): ${what}`,
+      severity: "warning",
+    });
+  }
+}
+
 function validatePlateMaterials(doc: Doc, problems: ValidationProblem[]) {
   const { materials, plate_surfaces, plate_elements } = doc?.model ?? {};
   if (!Array.isArray(materials)) return;
@@ -893,6 +951,7 @@ export function validateModelDeep(jsonData: string): ValidationReport {
   validatePlateMaterials(doc as Doc, problems);
   warnSteelModulus(doc as Doc, problems);
   warnSectionSize(doc as Doc, problems);
+  warnSectionsWithoutProfile(doc as Doc, problems);
   warnPlateThickness(doc as Doc, problems);
   // These read the model as typed, so only once it is.
   if (!problems.some((p) => p.severity === "error")) {

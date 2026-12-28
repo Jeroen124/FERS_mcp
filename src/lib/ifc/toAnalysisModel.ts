@@ -16,6 +16,7 @@ import {
   support,
   type Dof,
 } from "~/lib/mcp-modelBuilders";
+import { isSteelLike } from "~/lib/materialFamily";
 import { PERMANENT_CASE_NAME } from "~/lib/selfWeight";
 import { expansionPerCelsius } from "~/lib/thermalExpansion";
 
@@ -571,6 +572,7 @@ export function toAnalysisModel(
         name: s.name,
         material,
         ...s.patch,
+        ...(isSteelLike(materials[material - 1]!) ? {} : { profile: null }),
         shape_path: path,
         ...(s.ec3 ? { ec3: s.ec3 } : {}),
       });

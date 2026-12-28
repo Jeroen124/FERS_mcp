@@ -19,11 +19,12 @@
  *    angle alone would make the solver rotate the section.
  */
 
-import type { Section } from "~/types";
+import type { Section, ShapeCommand } from "~/types";
 
 import type { FullProps } from "./computeSection";
 import type { ExactProps } from "./computeSection";
 import { PRINCIPAL_ANGLE_TOL_REL } from "./conventions";
+import { outlineProfile } from "./outlineProfile";
 
 function orNull(v: number | undefined): number | null {
   return v == null || !Number.isFinite(v) ? null : v;
@@ -36,9 +37,15 @@ export type SectionPatch = Omit<
 
 /**
  * Builds the geometric half of a `Section`. `id`, `material`, `name` and
- * `shape_path` stay with the caller, which owns model identity.
+ * `shape_path` stay with the caller, which owns model identity, and so does
+ * dropping `profile` for a material that is not steel.
+ *
+ * @param commands  The outline `p` was computed from.
  */
-export function toSectionPatch(p: ExactProps | FullProps): SectionPatch {
+export function toSectionPatch(
+  p: ExactProps | FullProps,
+  commands: readonly ShapeCommand[],
+): SectionPatch {
   const w = p as Partial<FullProps>;
   // Relative, as the solver tests it: an absolute floor sits barely below the
   // product of inertia of the smallest catalogue angle.
@@ -73,6 +80,7 @@ export function toSectionPatch(p: ExactProps | FullProps): SectionPatch {
     a_sy: legAxis(orNull(w.a_sy)),
     a_sz: legAxis(orNull(w.a_sz)),
     wagner_coeff: orNull(w.wagner_coeff),
+    profile: outlineProfile(commands),
   };
 }
 

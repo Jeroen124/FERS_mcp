@@ -11,9 +11,15 @@
  * dimension tables. Channels, angles and anything else get none: the AISC check
  * does not cover them, and the EN check assumes class 1, leaves shear buckling
  * out, and says so.
+ *
+ * A section of the user's own gets its profile from its dimensions
+ * (`dimensionsProfile`) or from its outline (`outlineProfile.ts`).
  */
 import type { SectionProfile } from "~/types";
-import { SECTION_DIMENSIONS } from "~/data/sectionDimensions";
+import {
+  SECTION_DIMENSIONS,
+  type SectionDimensions,
+} from "~/data/sectionDimensions";
 
 type Plates = {
   family?: string;
@@ -24,6 +30,20 @@ type Plates = {
 };
 
 const ROUND_US = new Set(["HSSR", "PIPE"]);
+
+/** In the unit of `dims`. An I without a root radius is welded from plates. */
+export function dimensionsProfile(
+  dims: SectionDimensions,
+): SectionProfile | null {
+  const { kind, t_f, t_w, t, r, r_out } = dims;
+  if (kind === "i" && t_f && t_w)
+    return { kind: "IShape", t_f, t_w, ...(r ? { r } : { welded: true }) };
+  if (kind === "rhs" && t)
+    return { kind: "RectHollow", t_w: t, ...(r_out ? { r: r_out } : {}) };
+  if (kind === "chs" && t) return { kind: "RoundHollow", t_w: t };
+  if (kind === "rect") return { kind: "SolidRect" };
+  return null;
+}
 
 export function libraryProfile(
   name: string,
@@ -43,21 +63,5 @@ export function libraryProfile(
       ...(geom.k_des ? { k_des: geom.k_des } : {}),
     };
   const dims = SECTION_DIMENSIONS[name];
-  if (!dims) return null;
-  if (dims.kind === "i" && dims.t_f && dims.t_w)
-    return {
-      kind: "IShape",
-      t_f: dims.t_f,
-      t_w: dims.t_w,
-      ...(dims.r ? { r: dims.r } : {}),
-    };
-  if (dims.kind === "rhs" && dims.t)
-    return {
-      kind: "RectHollow",
-      t_w: dims.t,
-      ...(dims.r_out ? { r: dims.r_out } : {}),
-    };
-  if (dims.kind === "chs" && dims.t)
-    return { kind: "RoundHollow", t_w: dims.t };
-  return null;
+  return dims ? dimensionsProfile(dims) : null;
 }

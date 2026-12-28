@@ -80,6 +80,8 @@ import {
   metresPerModelLength,
   sectionToModelUnits,
 } from "~/lib/section/modelUnits";
+import { codeShearAreas } from "~/lib/section/ec3Classification";
+import { dimensionsProfile } from "~/lib/section/profile";
 import { roundBar, sectionSize } from "~/lib/section/sectionSize";
 import {
   rectangleSides,
@@ -88,9 +90,12 @@ import {
 import { resolveMaterialValue } from "~/lib/beamParamAliases";
 import { miss, missedOption, type Miss } from "~/lib/mcp-core/miss";
 import { FREE_MEMBER_LIMIT, PRO_MEMBER_LIMIT } from "~/lib/limits";
+import { isSteelLike } from "~/lib/materialFamily";
 import { solveAssumptions } from "~/lib/solveAssumptions";
 import { springTexts } from "~/lib/springUnits";
 import { isSteel, steelModulusProblem } from "~/lib/steelModulus";
+import type { SectionDimensions } from "~/data/sectionDimensions";
+import type { Material } from "~/types";
 
 // The FERS document is an open JSON schema that grows with the engine; typing it
 // structurally here would only duplicate src/types/generated.ts and go stale.
@@ -477,6 +482,10 @@ function buildSection(
     const built = parametricSection(shape, spec, id, materialId, label, mm);
     if (!built.ok) return built;
     section = built.section;
+    if (!isSteelLike(mat as Material)) {
+      delete section.profile;
+      delete section.ec3;
+    }
     notes.push(...built.notes);
   }
 
@@ -540,6 +549,13 @@ function buildSection(
   return { ok: true, build: { section, shape, notes } };
 }
 
+/** What the steel checks read beside the moduli: the plates and the shear areas. */
+function steelCheckFields(dims: SectionDimensions, area: number): Doc {
+  const profile = dimensionsProfile(dims);
+  const made = profile?.welded ? "welded" : "hot_rolled";
+  return { profile, ec3: codeShearAreas(dims, made, area) };
+}
+
 /** Closed-form parametric shapes. rect/circle/chs are exact; see the notes. */
 function parametricSection(
   shape: Exclude<SectionShape, "library" | "custom">,
@@ -570,20 +586,9 @@ function parametricSection(
         error: `section "${label}": shape "rect" needs ${missing.join(" and ")}.`,
       };
     // Reuse the builders' rectangle so the Roark torsion constant cannot drift
-    // between create_beam and this tool; only the name and the moduli are added.
-    const r = rectangleSection(id, materialId, h as number, b as number) as Doc;
-    return {
-      ok: true,
-      notes,
-      section: {
-        ...r,
-        name: label,
-        wel_y: ((h as number) * (b as number) ** 2) / 6,
-        wel_z: ((b as number) * (h as number) ** 2) / 6,
-        wpl_y: ((h as number) * (b as number) ** 2) / 4,
-        wpl_z: ((b as number) * (h as number) ** 2) / 4,
-      },
-    };
+    // between create_beam and this tool; only the name differs.
+    const r = rectangleSection(id, materialId, h as number, b as number, true);
+    return { ok: true, notes, section: { ...r, name: label } };
   }
 
   if (shape === "circle") {
@@ -608,6 +613,7 @@ function parametricSection(
         wel_z: i / (d / 2),
         wpl_y: d ** 3 / 6,
         wpl_z: d ** 3 / 6,
+        profile: { kind: "SolidRound" },
       }),
     };
   }
@@ -627,6 +633,7 @@ function parametricSection(
         ok: false,
         error: `section "${label}": chs wall t_mm is too thick for d_mm (inner diameter would be ${(di * 1000).toFixed(1)} mm).`,
       };
+    const area = (Math.PI * ((d as number) ** 2 - di ** 2)) / 4;
     const i = (Math.PI * ((d as number) ** 4 - di ** 4)) / 64;
     return {
       ok: true,
@@ -634,7 +641,7 @@ function parametricSection(
       section: base({
         h: d,
         b: d,
-        area: (Math.PI * ((d as number) ** 2 - di ** 2)) / 4,
+        area,
         i_y: i,
         i_z: i,
         j: 2 * i,
@@ -642,6 +649,7 @@ function parametricSection(
         wel_z: i / ((d as number) / 2),
         wpl_y: ((d as number) ** 3 - di ** 3) / 6,
         wpl_z: ((d as number) ** 3 - di ** 3) / 6,
+        ...steelCheckFields({ kind: "chs", d, t }, area),
       }),
     };
   }
@@ -688,6 +696,7 @@ function parametricSection(
         wel_z: i_z / ((h as number) / 2),
         wpl_y: ((h as number) * (b as number) ** 2 - hi * bi ** 2) / 4,
         wpl_z: ((b as number) * (h as number) ** 2 - bi * hi ** 2) / 4,
+        ...steelCheckFields({ kind: "rhs", h, b, t }, area),
       }),
     };
   }
@@ -714,6 +723,12 @@ function parametricSection(
       ok: false,
       error: `section "${label}": flange thickness tf_mm is too large for h_mm.`,
     };
+  if ((tw as number) >= (b as number))
+    return {
+      ok: false,
+      error: `section "${label}": web thickness tw_mm must be less than the flange width b_mm.`,
+    };
+  const area = 2 * (b as number) * (tf as number) + hw * (tw as number);
   const i_z =
     ((b as number) * (h as number) ** 3 -
       ((b as number) - (tw as number)) * hw ** 3) /
@@ -729,7 +744,7 @@ function parametricSection(
     section: base({
       h,
       b,
-      area: 2 * (b as number) * (tf as number) + hw * (tw as number),
+      area,
       i_y,
       i_z,
       j:
@@ -745,6 +760,7 @@ function parametricSection(
       wpl_z:
         (b as number) * (tf as number) * ((h as number) - (tf as number)) +
         ((tw as number) * hw ** 2) / 4,
+      ...steelCheckFields({ kind: "i", h, b, t_f: tf, t_w: tw }, area),
     }),
   };
 }
