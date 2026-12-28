@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.175"
+    "version": "0.2.176"
   },
   "paths": {},
   "components": {
@@ -1618,7 +1618,7 @@
       },
       "Ec3SteelSpec": {
         "type": "object",
-        "description": "Built-in EN 1993-1-1 steel member check (§6.2 cross-section + §6.3 buckling).\n\nThe cross-section class is the section's `ec3.section_class`, else it is worked\nout from the section's `profile` for the forces of each combination (Table 5.2),\nwith the effective section of class 4 (EN 1993-1-5). A section with neither is\nassumed to be class 1, or 3 without plastic moduli, and the result says so.\n\nA slender web of an I or wall of a rectangular tube is also checked for shear\nbuckling (EN 1993-1-5 §5) and for the bending beside it (§7.1), whatever\n`include_buckling` says, from the `profile` and with no stiffeners between the\nsupports. Without a `profile` it is not, and the result says so.\n\nWithout a buckling length on its member set a member buckles over its own\nlength, or that of the set, between restraints, also where one end is free.\nIn a first-order solve a column that holds the frame against sway buckles\nover more, and the result says so.",
+        "description": "Built-in EN 1993-1-1 steel member check (§6.2 cross-section + §6.3 buckling).\n\nThe cross-section class is the section's `ec3.section_class`, else it is worked\nout from the section's `profile` for the forces of each combination (Table 5.2),\nwith the effective section of class 4 (EN 1993-1-5). A section with neither is\nassumed to be class 1, or 3 without plastic moduli, and the result says so.\n\nA slender web of an I or wall of a rectangular tube is also checked for shear\nbuckling (EN 1993-1-5 §5) and for the bending beside it (§7.1), whatever\n`include_buckling` says, from the `profile` and with no stiffeners between the\nsupports. Without a `profile` it is not, and the result says so.\n\nTorsion (§6.2.7) is checked in round and rectangular tubes, from the `profile`\ntoo. In any other section, and in a round wall of class 4, it is not: the result\nsays so of a torque that takes over 1 % of the yield stress, and has no verdict\nwhere that is all there is.\n\nWithout a buckling length on its member set a member buckles over its own\nlength, or that of the set, between restraints, also where one end is free.\nIn a first-order solve a column that holds the frame against sway buckles\nover more, and the result says so.",
         "properties": {
           "c1": {
             "type": [
@@ -6933,7 +6933,7 @@
               },
               {
                 "$ref": "#/components/schemas/SectionProfile",
-                "description": "Plate dimensions of a steel profile, which an `Ec3Steel` or\n`Aisc360Steel` unity check classifies the section from. Without them the\nfirst assumes a class and says so, the second gives no verdict."
+                "description": "Plate dimensions of a steel profile, which an `Ec3Steel` or\n`Aisc360Steel` unity check classifies the section from. Without them the\nfirst assumes a class, checks no torsion and says so, the second gives no\nverdict."
               }
             ]
           },
@@ -7039,7 +7039,7 @@
       },
       "SectionProfile": {
         "type": "object",
-        "description": "The plate dimensions of a steel profile, which the code checks classify its\nparts from (EN 1993-1-1 Table 5.2, AISC 360 Table B4.1) and tell from whether\nits web buckles in shear (EN 1993-1-5 §5). The overall sizes are the section's\n`h` and `b`: `h` the depth along an I's web or the outside diameter of a round,\n`b` the flange width; of a rectangular hollow the two outside sizes, in either\norder. In the model's length unit.",
+        "description": "The plate dimensions of a steel profile, which the code checks classify its\nparts from (EN 1993-1-1 Table 5.2, AISC 360 Table B4.1), tell from whether its\nweb buckles in shear (EN 1993-1-5 §5) and take the torsion of a tube from\n(EN 1993-1-1 §6.2.7). The overall sizes are the section's `h` and `b`: `h` the\ndepth along an I's web or the outside diameter of a round, `b` the flange width;\nof a rectangular hollow the two outside sizes, in either order. In the model's\nlength unit.",
         "required": [
           "kind"
         ],

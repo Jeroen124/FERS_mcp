@@ -182,8 +182,7 @@ export interface DetailSolve {
  * {@link loadResultSet} the way from one start to the other.
  *
  * Cases or combinations that share a name stay together: the engine keys
- * results by name, and decides itself which of them a name stands for (in
- * second order the last one; in first order it numbers them, "ULS (2)").
+ * results by name, and numbers the ones that repeat it itself, "ULS (2)".
  */
 export function detailModel<T extends DetailSource>(
   model: T,

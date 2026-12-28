@@ -709,7 +709,7 @@ function warnSharedNames(doc: Doc, problems: ValidationProblem[]) {
     const more = changed.length > 3 ? ` and ${changed.length - 3} more` : "";
     problems.push({
       path: `analysis.${key}[${changed[0]!.i}].name`,
-      message: `Results are kept by name, so of two ${what} with one name, or none, a check or a result is missed. Give each its own. solve_model and run_unity_checks solve ${changed
+      message: `Results are kept by name, so two ${what} with one name, or none, cannot be told apart in them. Give each its own. solve_model and run_unity_checks solve ${changed
         .slice(0, 3)
         .map((c) => c.text)
         .join(", ")}${more}.`,

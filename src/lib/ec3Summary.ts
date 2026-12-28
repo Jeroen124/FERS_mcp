@@ -214,10 +214,11 @@ interface Ec3Entry {
 }
 
 // The solver's trace labels the governing rule with one of (ec3.rs):
-// "Axial (6.2.3/4)", "Bending y/z (6.2.5)", "Shear z/y (6.2.6)",
-// "Combined N+M (6.2.1)", "Shear buckling y/z (EN 1993-1-5 5.2)", "Combined
-// N+M+Vy/Vz (EN 1993-1-5 7.1)", "Flexural buckling (6.3.1)", "Torsional-flexural
-// buckling (6.3.1.4)", "LTB (6.3.2)", "Buckling interaction (6.3.3)". Match
+// "Axial (6.2.3/4)", "Bending y/z (6.2.5)", "Shear z/y (6.2.6)" ("(6.2.7)" beside
+// a torque), "Torsion (6.2.7)", "Combined N+M (6.2.1)", "Combined N+M+T (6.2.1)",
+// "Shear buckling y/z (EN 1993-1-5 5.2)", "Combined N+M+Vy/Vz (EN 1993-1-5 7.1)",
+// "Flexural buckling (6.3.1)", "Torsional-flexural buckling (6.3.1.4)",
+// "LTB (6.3.2)", "Buckling interaction (6.3.3)". Match
 // by substring so a wording tweak degrades to generic advice instead of
 // breaking.
 //
@@ -285,7 +286,7 @@ function buildAdvice(
         text: `Bending beside the shear in a slender web governs (UC ${util}). The shear takes so much of the web that little is left for the moment — reduce the loads or increase the section.`,
       };
     }
-    if (g.includes("Combined N+M")) {
+    if (g.includes("Combined N+M (")) {
       return {
         code: "failCombinedNM",
         text: `Combined axial force and bending governs the cross-section (UC ${util}). Reduce the loads or increase the cross-section.`,

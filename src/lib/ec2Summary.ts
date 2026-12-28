@@ -240,6 +240,9 @@ const LENGTH_ON_TRUST = "No buckling length is given about ";
 /** And the one on a steel section it could not classify. */
 const CLASS_ASSUMED = /^Class \d assumed, not checked: /;
 
+/** And the one on a torque in a steel section that is no tube. */
+const TORSION_LEFT_OUT = /^Torsion \(.*\) is not checked: /;
+
 /**
  * A slab's sentence without the nodes of its support: each element along a wall
  * names its own, which made a line of every one of them. Its row keeps them.
@@ -253,8 +256,9 @@ const withoutNodes = (text: string) =>
  * What results with a verdict leave open or take on trust, each sentence once
  * with the results it holds for: a column can read OK on a buckling length its
  * reader has to confirm. A result without a verdict says why in its own row.
- * The message of a steel or timber result holds the factors of its rows too:
- * of that only the buckling length and an assumed section class are such.
+ * The message of a steel or timber result holds the factors of its rows too: of
+ * that only the buckling length, an assumed section class and a torque that is
+ * not checked are such.
  */
 export function concreteNotes(checks: unknown): ConcreteNote[] {
   const found = new Map<string, EntityRef[]>();
@@ -276,7 +280,9 @@ export function concreteNotes(checks: unknown): ConcreteNote[] {
             .split("; ")
             .filter(
               (text) =>
-                text.startsWith(LENGTH_ON_TRUST) || CLASS_ASSUMED.test(text),
+                text.startsWith(LENGTH_ON_TRUST) ||
+                CLASS_ASSUMED.test(text) ||
+                TORSION_LEFT_OUT.test(text),
             );
       for (const note of said.map(withoutNodes)) {
         const at = found.get(note);
@@ -330,8 +336,9 @@ const METRES: Record<string, number> = {
 
 /**
  * What an agent reads of a concrete check beside its verdict; of a check of
- * another code only the buckling lengths and section classes it took on trust,
- * or {}. `lengthUnit` is the model's (`unit_settings.lengthUnit`).
+ * another code only the buckling lengths and section classes it took on trust
+ * and a torque it left out, or {}. `lengthUnit` is the model's
+ * (`unit_settings.lengthUnit`).
  */
 export function concreteDigest(
   check: unknown,
