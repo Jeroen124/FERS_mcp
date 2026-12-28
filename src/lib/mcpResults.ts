@@ -17,7 +17,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { BucklingRef } from "./bucklingReferences";
-import { bucklingRunLabel, type NamedLoads } from "./bucklingRuns";
+import { bucklingLengthRows } from "./bucklingLengths";
+import {
+  bucklingRunLabel,
+  bucklingRunsOf,
+  runResultKey,
+  type NamedLoads,
+} from "./bucklingRuns";
 import { concreteDigest } from "./ec2Summary";
 import { planResults } from "./resultPlan";
 import {
@@ -27,7 +33,7 @@ import {
 } from "./resultVerdict";
 import { solveAssumptions } from "./solveAssumptions";
 import { isMeanOfPeaks } from "./timeHistoryResults";
-import type { TimeHistoryResults } from "~/types";
+import type { ResultsBundle, TimeHistoryResults } from "~/types";
 
 /**
  * `ResultBlock` — the solver's whitelist vocabulary (analysis.options.result_filter).
@@ -278,6 +284,13 @@ const setId = (res: Record<string, unknown>, kind: string): unknown =>
 
 type SetKeys = { loadcases: string[]; loadcombinations: string[] };
 
+/** Ids read as combinations that load cases have as well. */
+interface SharedIds {
+  ids: string[];
+  /** The load case with the first of them. */
+  example: string;
+}
+
 /**
  * The result sets `wanted` names. A combination first: by its name (exactly,
  * then without regard to case), then by its id; else a load case the same way.
@@ -288,12 +301,13 @@ function pickSets(
   cases: Entry[],
   combos: Entry[],
   wanted: string[],
-): SetKeys & { notFound: string[] } {
+): SetKeys & { notFound: string[]; shared?: SharedIds } {
   const kept = {
     loadcombinations: new Set<string>(),
     loadcases: new Set<string>(),
   };
   const notFound: string[] = [];
+  const shared: [id: string, loadCase: string][] = [];
   for (const raw of wanted) {
     const token = raw.trim();
     const id = /^\d+$/.test(token) ? Number(token) : undefined;
@@ -307,17 +321,21 @@ function pickSets(
       id === undefined
         ? []
         : entries.filter(([, res]) => setId(res, kind) === id);
+    const combosById = byId(combos, "Loadcombination");
+    const casesById = byId(cases, "Loadcase");
     const tiers: [keyof typeof kept, Entry[]][] = [
       ["loadcombinations", exact(combos)],
       ["loadcombinations", loose(combos)],
-      ["loadcombinations", byId(combos, "Loadcombination")],
+      ["loadcombinations", combosById],
       ["loadcases", exact(cases)],
       ["loadcases", loose(cases)],
-      ["loadcases", byId(cases, "Loadcase")],
+      ["loadcases", casesById],
     ];
     const hit = tiers.find(([, entries]) => entries.length);
     if (!hit) notFound.push(token);
     else hit[1].forEach(([key]) => kept[hit[0]].add(key));
+    if (hit?.[1] === combosById && casesById.length)
+      shared.push([token, casesById[0]![0]]);
   }
   return {
     loadcases: cases.map(([key]) => key).filter((k) => kept.loadcases.has(k)),
@@ -325,6 +343,9 @@ function pickSets(
       .map(([key]) => key)
       .filter((k) => kept.loadcombinations.has(k)),
     notFound,
+    ...(shared.length
+      ? { shared: { ids: shared.map(([id]) => id), example: shared[0]![1] } }
+      : {}),
   };
 }
 
@@ -372,6 +393,7 @@ export interface ResolvedSelection {
   failed: string[];
   /** A kind of which nothing asked for exists: an answer would be empty. */
   empty: boolean;
+  shared?: SharedIds;
 }
 
 /** `selection` held against a solved document. */
@@ -388,10 +410,12 @@ export function resolveSelection(
   let sets = [...combos, ...cases];
   let keys: SetKeys | undefined;
   let failed: string[] = [];
+  let shared: SharedIds | undefined;
 
   if (selection.combinations?.length) {
     const picked = pickSets(cases, combos, selection.combinations);
     applied.combinations = [...picked.loadcombinations, ...picked.loadcases];
+    shared = picked.shared;
     // A combination that failed has no result set: "not in the results" would
     // send the reader to the ones that did solve.
     const failures = [
@@ -453,7 +477,14 @@ export function resolveSelection(
   };
   ids("nodes", ["displacement_nodes", "reaction_nodes"], selection.nodes);
   ids("members", ["member_results"], selection.members);
-  return { applied, ...(keys ? { sets: keys } : {}), notFound, failed, empty };
+  return {
+    applied,
+    ...(keys ? { sets: keys } : {}),
+    notFound,
+    failed,
+    empty,
+    ...(shared ? { shared } : {}),
+  };
 }
 
 // ─── Digest ──────────────────────────────────────────────────────────────────
@@ -1045,6 +1076,15 @@ export function digestSolveResult(
     bucklingRuns.length > 1
       ? undefined
       : (results.buckling as Record<string, unknown> | undefined);
+  const lengths = pick.tablesOfMembers
+    ? effectiveLengths(
+        results,
+        loadNamesOf(result),
+        sets,
+        pick,
+        Math.min(LENGTHS_MAX_ROWS, Math.max(LENGTHS_MIN_ROWS, maxRows)),
+      )
+    : undefined;
   const loadCaseFailures = results.load_case_failures;
   const assumptions = solveAssumptions(result);
   const caseDigests = digestMap(cases, sets ? true : combos.length === 0);
@@ -1060,6 +1100,13 @@ export function digestSolveResult(
           ),
           ...(selected.notFound.length
             ? { not_found: selected.notFound.map(selectionMissText) }
+            : {}),
+          // An agent passed the load case ids it had just been given and got
+          // twenty combinations (eval 2026-12-28, G-wind-shed).
+          ...(selected.shared
+            ? {
+                read_as_combinations: `${listed(selected.shared.ids)}: load cases have these ids too. For a load case give its name, e.g. "${selected.shared.example}".`,
+              }
             : {}),
           covers:
             "The extremes and tables below, and `results`, are of this selection only; nodes named without members leave the member tables out, and the other way round. verdict, errors, warnings, counts and reaction_sum are the whole model's. `results` has no checks, modes or plate mesh under a selection.",
@@ -1102,6 +1149,7 @@ export function digestSolveResult(
     ...(modal ? { modal: summarizeModal(modal) } : {}),
     ...(buckling ? { buckling: summarizeBuckling(buckling) } : {}),
     ...(bucklingRuns.length ? { buckling_runs: bucklingRuns } : {}),
+    ...(lengths ? { member_effective_lengths: lengths } : {}),
     ...(results.seismic
       ? {
           seismic: summarizeSeismic(
@@ -1421,6 +1469,86 @@ function summarizeBuckling(buckling: Record<string, unknown>) {
     ...(buckling.reference ? { reference: buckling.reference } : {}),
     modes,
     ...(Array.isArray(warnings) && warnings.length ? { warnings } : {}),
+  };
+}
+
+const LENGTHS_MAX_ROWS = 40;
+const LENGTHS_MIN_ROWS = 10;
+
+/**
+ * Each member's effective length, where the buckling analysis was asked for
+ * them. Without it two agents had alpha_cr and worked L_cr out by hand (eval
+ * 2026-12-28, S02). A part of its own: digestWithin leaves out the longest one,
+ * and inside `buckling` the table would take alpha_cr with it.
+ */
+function effectiveLengths(
+  results: Record<string, unknown>,
+  loads: NamedLoads,
+  sets: SetKeys | undefined,
+  pick: RowPick,
+  maxRows: number,
+) {
+  const bundle = results as unknown as ResultsBundle;
+  const runs = bucklingRunsOf(bundle).filter(
+    (run) => run.results?.member_effective_lengths,
+  );
+  if (!runs.length) return undefined;
+  const named = runs.filter((run) => {
+    const key = runResultKey(bundle, run.reference, loads);
+    return (
+      key &&
+      sets?.[
+        key.type === "loadcase" ? "loadcases" : "loadcombinations"
+      ].includes(key.id)
+    );
+  });
+  const among = named.length ? named : runs;
+  const factor = (run: (typeof runs)[number]) =>
+    lowestAlphaCr(
+      summarizeBuckling(
+        run.results as unknown as Record<string, unknown>,
+      ) as BucklingRun,
+    );
+  const run = among.reduce((a, b) => (factor(b) < factor(a) ? b : a));
+
+  const members = bucklingLengthRows(run.results).filter(
+    (row) => !pick.members || pick.members.has(String(row.memberId)),
+  );
+  const rows = members
+    .filter((row) => row.lengthY != null || row.lengthZ != null)
+    .sort((a, b) => (b.axialForce ?? 0) - (a.axialForce ?? 0));
+  const about = (length: number | null, mode: number | null) =>
+    length == null ? null : { L_cr: Number(length.toPrecision(6)), mode };
+  return {
+    run: bucklingRunLabel(run.reference, loads),
+    members: Object.fromEntries(
+      rows.slice(0, maxRows).map((row) => [
+        row.memberId,
+        {
+          // The engine's reference force is compression positive.
+          N: Number((-(row.axialForce ?? 0)).toPrecision(6)),
+          about_y: about(row.lengthY, row.modeY),
+          about_z: about(row.lengthZ, row.modeZ),
+        },
+      ]),
+    ),
+    note: [
+      ...(among.length > 1
+        ? [`Of ${among.length} runs, the one with the lowest alpha_cr.`]
+        : []),
+      ...(rows.length > maxRows
+        ? [
+            `The ${maxRows} most compressed of the ${rows.length} members with a length.`,
+          ]
+        : []),
+      "L_cr = π·√(E·I/(alpha_cr·|N|)) of the lowest computed mode that bends the member about that local axis, not cut to the member's own length.",
+      ...(rows.length < members.length
+        ? [
+            `Without one: ${members.length - rows.length} of ${members.length} members (not in compression, or bent by no computed mode).`,
+          ]
+        : []),
+      "null: no computed mode bends it that way; a larger num_modes can find one, unless the model is held there.",
+    ].join(" "),
   };
 }
 

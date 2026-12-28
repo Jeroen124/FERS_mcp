@@ -254,7 +254,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.177.0";
+export const SERVER_VERSION = "2.177.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -414,7 +414,7 @@ const idList = () =>
 // solve_model only: the other solve tools answer with checks, not result sets.
 const selectionFields = () => ({
   combinations: idList().describe(
-    'Only these load combinations, by name or id (["C5"], [5]); a load case by name.',
+    'Only these combinations (name or id: ["C5"], [5]) or load cases (name only).',
   ),
   nodes: idList().describe(
     "Only these node ids; the summary lists their displacements.",

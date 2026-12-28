@@ -27,7 +27,7 @@
  */
 
 import type { SectionDimensions, SectionKind } from "~/data/sectionDimensions";
-import type { SectionProfile } from "~/types";
+import type { Section, SectionProfile } from "~/types";
 
 export type Fabrication =
   | "hot_rolled"
@@ -539,6 +539,10 @@ export function curveFields(
   const [y, z, lt] = bucklingCurves(...section);
   return { buckling_curve_y: y, buckling_curve_z: z, buckling_curve_lt: lt };
 }
+
+/** The solver then takes curve b, which is too favourable for many shapes. */
+export const lacksBucklingCurves = ({ ec3 }: Pick<Section, "ec3">): boolean =>
+  !ec3?.buckling_curve_y || !ec3.buckling_curve_z;
 
 /** Those of a solid bar, rectangular or round, in any steel. */
 export const SOLID_BAR_CURVES = curveFields("rect", "hot_rolled", 235e6);
