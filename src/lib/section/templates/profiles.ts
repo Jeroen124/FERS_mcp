@@ -163,6 +163,11 @@ export function createChsProfile({ d, t }: { d: number; t: number }): Cmd[] {
   ];
 }
 
+/** A solid round bar. */
+export function createRoundProfile({ d }: { d: number }): Cmd[] {
+  return [moveTo(d / 2, 0), ...arc(0, 0, d / 2, 0, 2 * Math.PI)];
+}
+
 /** One rounded rectangle traced with increasing θ (see the header note). */
 function roundedRect(halfH: number, halfB: number, rad: number): Cmd[] {
   if (!(rad > 0)) {

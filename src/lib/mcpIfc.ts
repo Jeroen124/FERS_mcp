@@ -333,6 +333,13 @@ export function notes(
     out.push(
       "A profile marked size_differs has a library name with another size than the file draws, so the outline in the file is used.",
     );
+  const assumed = report.profiles
+    .filter((p) => p.assumedCurve)
+    .map((p) => `${p.sectionName}: ${p.assumedCurve}`);
+  if (assumed.length)
+    out.push(
+      `An outline does not say how a steel section was made, which sets its EN 1993-1-1 buckling curve. Assumed: ${assumed.slice(0, 20).join(", ")}${assumed.length > 20 ? ", …" : ""}. A tube is a (a0 in S460) hot-finished, b welded from plates, c cold-formed. An I without root radii is taken as welded: b/c, or c/d with flanges over 40 mm. Where one is wrong, write the section again under its name with create_section, from the library or with the curves in ec3.`,
+    );
   if (report.hasStructuralAnalysisModel)
     out.push(
       "The file also holds an analysis model. This version reads the physical model only.",

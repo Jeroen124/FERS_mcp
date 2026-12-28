@@ -17,6 +17,7 @@ import {
   type Dof,
 } from "~/lib/mcp-modelBuilders";
 import { isSteelLike } from "~/lib/materialFamily";
+import { outlineCurves } from "~/lib/section/ec3Classification";
 import { PERMANENT_CASE_NAME } from "~/lib/selfWeight";
 import { expansionPerCelsius } from "~/lib/thermalExpansion";
 
@@ -552,6 +553,7 @@ export function toAnalysisModel(
   const shapePaths: Doc[] = [];
   const pathOf = new Map<string, number>();
   const sectionIds = new Map<string, number>();
+  const assumedCurves = new Map<string, Set<string>>();
   const sectionId = (profileKey: string, material: number): number => {
     const key = `${profileKey}|${material}`;
     const known = sectionIds.get(key);
@@ -567,14 +569,27 @@ export function toAnalysisModel(
         pathOf.set(profileKey, path);
         shapePaths.push({ id: path, name: s.name, shape_commands: s.commands });
       }
+      const mat = materials[material - 1]!;
+      const steel = isSteelLike(mat);
+      const profile = steel ? (s.patch?.profile ?? null) : null;
+      const curves = steel
+        ? outlineCurves(profile, s.patch!, mat.yield_stress)
+        : null;
+      if (curves && (profile?.welded || /Hollow$/.test(profile?.kind ?? ""))) {
+        const assumed = assumedCurves.get(profileKey) ?? new Set();
+        assumed.add(curves.buckling_curve_z.toLowerCase());
+        assumed.add(curves.buckling_curve_y.toLowerCase());
+        assumedCurves.set(profileKey, assumed);
+      }
+      const ec3 = s.ec3 ?? curves;
       sections.push({
         id,
         name: s.name,
         material,
         ...s.patch,
-        ...(isSteelLike(materials[material - 1]!) ? {} : { profile: null }),
+        profile,
         shape_path: path,
-        ...(s.ec3 ? { ec3: s.ec3 } : {}),
+        ...(ec3 ? { ec3 } : {}),
       });
     }
     sectionIds.set(key, id);
@@ -758,6 +773,7 @@ export function toAnalysisModel(
         source: s.source,
         sectionName: s.source === "unmatched" ? null : s.name,
         sizeDiffers: s.sizeDiffers,
+        assumedCurve: [...(assumedCurves.get(p.key) ?? [])].join("/") || null,
         members: usedBy.get(p.key) ?? 0,
       };
     }),

@@ -20,6 +20,7 @@ import {
   type Strength,
 } from "./ownMaterial";
 import { idRanges } from "./idRanges";
+import { SOLID_BAR_CURVES } from "./section/ec3Classification";
 import { reinforcementOfLayout } from "./section/reinforcement";
 import { usBarInches } from "./section/usBars";
 import { getSteelSection, type SteelSectionGeometry } from "./steelSections";
@@ -741,7 +742,9 @@ export function rectangleSection(
     wel_z: (b * h ** 2) / 6,
     wpl_y: (h * b ** 2) / 4,
     wpl_z: (b * h ** 2) / 4,
-    ...(steel ? { profile: { kind: "SolidRect" } } : {}),
+    ...(steel
+      ? { profile: { kind: "SolidRect" }, ec3: { ...SOLID_BAR_CURVES } }
+      : {}),
     shape_path: null,
   };
 }

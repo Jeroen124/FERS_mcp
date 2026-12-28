@@ -79,8 +79,9 @@ import {
   materialToModelUnits,
   metresPerModelLength,
   sectionToModelUnits,
+  yieldStressSI,
 } from "~/lib/section/modelUnits";
-import { codeShearAreas } from "~/lib/section/ec3Classification";
+import { sectionEc3, SOLID_BAR_CURVES } from "~/lib/section/ec3Classification";
 import { dimensionsProfile } from "~/lib/section/profile";
 import { roundBar, sectionSize } from "~/lib/section/sectionSize";
 import {
@@ -429,6 +430,7 @@ function buildSection(
   };
 
   let section: Doc;
+  const steel = isSteelLike(mat as Material);
   const lookup = libName ?? name ?? "";
   const notInLibrary = (): Failed => ({
     ok: false,
@@ -479,10 +481,11 @@ function buildSection(
       shape_path: null,
     };
   } else {
-    const built = parametricSection(shape, spec, id, materialId, label, mm);
+    const fy = yieldStressSI(mat, doc);
+    const built = parametricSection(shape, spec, id, materialId, label, mm, fy);
     if (!built.ok) return built;
     section = built.section;
-    if (!isSteelLike(mat as Material)) {
+    if (!steel) {
       delete section.profile;
       delete section.ec3;
     }
@@ -504,8 +507,12 @@ function buildSection(
   }
   // A caller's ec3 refines the catalogue's (a library section already carries
   // its buckling curves); it does not wipe the curves it leaves out.
+  const given: Doc = ec3.ec3 ?? {};
   if (ec3.ec3)
-    section.ec3 = { ...((section.ec3 as Doc | undefined) ?? {}), ...ec3.ec3 };
+    section.ec3 = { ...((section.ec3 as Doc | undefined) ?? {}), ...given };
+  const make = MAKE_NOTE[shape];
+  if (steel && make && !(given.buckling_curve_y && given.buckling_curve_z))
+    notes.push(`Section "${label}": ${make}`);
 
   const si = numbersNotSi(section, mat, doc);
   if (si.error) return { ok: false, error: si.error };
@@ -529,10 +536,7 @@ function buildSection(
   }
 
   // The steel moduli say nothing about a reinforced section.
-  if (
-    !withBars &&
-    (section.wel_y == null || section.wpl_y == null || section.i_w == null)
-  ) {
+  if (!withBars && (section.wel_y == null || section.wpl_y == null)) {
     notes.push(
       `Section "${label}" has no ${[
         section.wel_y == null ? "wel_y" : null,
@@ -544,17 +548,41 @@ function buildSection(
           "/",
         )}. An EC3 check on it does NOT fail — it reports utilization 0.0, status Green and an explanatory message, which reads as a clean pass. Use shape "library" for a rolled profile, or supply the moduli.`,
     );
+  } else if (!withBars && section.i_w == null) {
+    notes.push(
+      `Section "${label}" has no i_w: an EC3 check on it leaves out lateral-torsional buckling, and says so in its message.`,
+    );
   }
 
   return { ok: true, build: { section, shape, notes } };
 }
 
-/** What the steel checks read beside the moduli: the plates and the shear areas. */
-function steelCheckFields(dims: SectionDimensions, area: number): Doc {
+/**
+ * What the steel checks read beside the moduli: the plates, the shear areas and
+ * the buckling curves.
+ */
+function steelCheckFields(
+  dims: SectionDimensions,
+  area: number,
+  fy: number,
+  box = false,
+): Doc {
   const profile = dimensionsProfile(dims);
-  const made = profile?.welded ? "welded" : "hot_rolled";
-  return { profile, ec3: codeShearAreas(dims, made, area) };
+  if (profile && box) profile.welded = true;
+  const fabrication = profile?.welded ? "welded" : "hot_rolled";
+  return { profile, ec3: sectionEc3(dims, fy, area, { fabrication }).ec3 };
 }
+
+const HOT_FINISHED =
+  'buckling curve a (a0 in S460), that of a hot-finished tube (EN 10210). A cold-formed one (EN 10219) takes c: give ec3 {"buckling_curve_y":"C","buckling_curve_z":"C"}.';
+
+/** Its sizes do not say how a hollow section was made, and its curve hangs on it. */
+const MAKE_NOTE: Partial<Record<SectionShape, string>> = {
+  chs: HOT_FINISHED,
+  rhs: HOT_FINISHED,
+  shs: HOT_FINISHED,
+  box: 'buckling curve b, that of a box welded from plates. A tube is shape "rhs".',
+};
 
 /** Closed-form parametric shapes. rect/circle/chs are exact; see the notes. */
 function parametricSection(
@@ -564,6 +592,7 @@ function parametricSection(
   materialId: number,
   label: string,
   mm: (v: unknown) => number | undefined,
+  fy: number,
 ): { ok: true; section: Doc; notes: string[] } | { ok: false; error: string } {
   const need = (v: number | undefined, what: string) =>
     v === undefined ? `${what} (mm, > 0)` : null;
@@ -614,6 +643,7 @@ function parametricSection(
         wpl_y: d ** 3 / 6,
         wpl_z: d ** 3 / 6,
         profile: { kind: "SolidRound" },
+        ec3: { ...SOLID_BAR_CURVES },
       }),
     };
   }
@@ -649,7 +679,7 @@ function parametricSection(
         wel_z: i / ((d as number) / 2),
         wpl_y: ((d as number) ** 3 - di ** 3) / 6,
         wpl_z: ((d as number) ** 3 - di ** 3) / 6,
-        ...steelCheckFields({ kind: "chs", d, t }, area),
+        ...steelCheckFields({ kind: "chs", d, t }, area, fy),
       }),
     };
   }
@@ -696,7 +726,12 @@ function parametricSection(
         wel_z: i_z / ((h as number) / 2),
         wpl_y: ((h as number) * (b as number) ** 2 - hi * bi ** 2) / 4,
         wpl_z: ((b as number) * (h as number) ** 2 - bi * hi ** 2) / 4,
-        ...steelCheckFields({ kind: "rhs", h, b, t }, area),
+        ...steelCheckFields(
+          { kind: "rhs", h, b, t },
+          area,
+          fy,
+          shape === "box",
+        ),
       }),
     };
   }
@@ -736,7 +771,7 @@ function parametricSection(
   const i_y =
     (2 * (tf as number) * (b as number) ** 3 + hw * (tw as number) ** 3) / 12;
   notes.push(
-    `Section "${label}": the parametric "i" generator assumes SHARP fillets. Against the rolled IPE300 it is 3.6% low on area, 4.3% low on i_z and 22% low on J — use it for WELDED plate girders and shape:"library" for a rolled profile.`,
+    `Section "${label}": the parametric "i" generator assumes SHARP fillets. Against the rolled IPE300 it is 3.6% low on area, 4.3% low on i_z and 22% low on J — use it for WELDED plate girders, whose buckling curves it has, and shape:"library" for a rolled profile.`,
   );
   return {
     ok: true,
@@ -760,7 +795,7 @@ function parametricSection(
       wpl_z:
         (b as number) * (tf as number) * ((h as number) - (tf as number)) +
         ((tw as number) * hw ** 2) / 4,
-      ...steelCheckFields({ kind: "i", h, b, t_f: tf, t_w: tw }, area),
+      ...steelCheckFields({ kind: "i", h, b, t_f: tf, t_w: tw }, area, fy),
     }),
   };
 }
@@ -778,7 +813,7 @@ THREE WAYS TO DEFINE IT:
 
 AXIS CONVENTION: local z is the STRONG axis. For depth h and width b, i_z = b·h³/12 (strong, resists gravity on a horizontal member) and i_y = h·b³/12 (weak). Getting these the wrong way round is the most common authoring error and the solver cannot detect it.
 
-EC3 CHECKS NEED MORE THAN STIFFNESS. An Ec3Steel check on a section lacking wel_y/wpl_y/i_w does not fail — it returns utilization 0.0, status Green and an explanatory message, which reads as a clean pass. So also give wel_y, wel_z, wpl_y, wpl_z and i_w (warping constant, m⁶); the parametric shapes compute these for you. Optionally add ec3 {"buckling_curve_y":"B","buckling_curve_z":"C","buckling_curve_lt":"B"} — curves A0/A/B/C/D (alpha 0.13/0.21/0.34/0.49/0.76); omitting the block silently uses curve b. No section_class: 1 assumed. Unlike the rest of the section, the ec3 block DOES reject unknown keys, so a typo there is a hard solve-time error.
+EC3 CHECKS NEED MORE THAN STIFFNESS. An Ec3Steel check on a section lacking wel_y/wpl_y does not fail — it returns utilization 0.0, status Green and an explanatory message, which reads as a clean pass. So also give wel_y, wel_z, wpl_y, wpl_z and i_w (warping constant, m⁶); the parametric shapes compute these for you, i_w for "i" only: without it LTB is left out. In steel they also carry their EN 1993-1-1 buckling curves ("i" and "box" as welded, tubes as hot-finished) and are classed from their plates. "custom" carries neither: without ec3 {"buckling_curve_y":"C","buckling_curve_z":"B","buckling_curve_lt":"C","section_class":2} curve b and class 1 are assumed. Curves A0/A/B/C/D (alpha 0.13/0.21/0.34/0.49/0.76). ec3 overrides these, e.g. C for a cold-formed tube.
 
 ASSIGNMENT: apply_to "all" reassigns every member, a JSON array of member ids reassigns those, a classification string reassigns every member in that group. A section whose name already exists is overwritten IN PLACE, keeping its id and all existing member references.`;
 

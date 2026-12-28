@@ -189,6 +189,12 @@ export interface ProfileReport {
   sectionName: string | null;
   /** The catalogue has this name, but with another size than the file. */
   sizeDiffers: boolean;
+  /**
+   * The buckling curve of a steel tube or a welded I that is an outline alone,
+   * which does not say how it was made: "a", "a/a0" in two steels, "b/c" for the
+   * strong and the weak axis of an I. Null for any other profile.
+   */
+  assumedCurve: string | null;
   members: number;
 }
 

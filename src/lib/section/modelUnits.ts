@@ -242,3 +242,12 @@ export function stressToSI(value: number, data: WithUnits): number {
     getPressureScaleFactor(data?.settings?.unit_settings?.pressureUnit ?? "Pa")
   );
 }
+
+/** The f_y [Pa] of a steel the model stores; S235's when it gives none. */
+export function yieldStressSI(
+  steel: Partial<Pick<Material, "yield_stress">> | undefined,
+  data: WithUnits,
+): number {
+  const stored = steel?.yield_stress;
+  return stored && stored > 0 ? stressToSI(stored, data) : 235e6;
+}

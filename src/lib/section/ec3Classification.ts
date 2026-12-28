@@ -27,6 +27,7 @@
  */
 
 import type { SectionDimensions, SectionKind } from "~/data/sectionDimensions";
+import type { SectionProfile } from "~/types";
 
 export type Fabrication =
   | "hot_rolled"
@@ -462,13 +463,20 @@ export function bucklingCurves(
   fy: number,
   dims: { h?: number; b?: number; t_f?: number } = {},
 ): [BucklingCurve, BucklingCurve, BucklingCurve] {
-  const highGrade = fy >= 420e6; // the S460 row
+  // S460's column. S420 is in the other; S450 (440 MPa) is in neither, and thick
+  // S460 (430 MPa) looks the same: both take the other one, the safe side.
+  const highGrade = fy > 450e6;
   const { h, b, t_f: tF } = dims;
 
   if (kind === "chs" || kind === "rhs") {
-    if (fabrication === "cold_formed") return ["C", "C", "C"];
-    const c: BucklingCurve = highGrade ? "A0" : "A";
-    return [c, c, c];
+    let c: BucklingCurve = highGrade ? "A0" : "A";
+    if (fabrication === "cold_formed") c = "C";
+    // A box of plates. Thick welds on stocky plates make it c.
+    else if (kind === "rhs" && fabrication === "welded") c = "B";
+    // A round or square one does not buckle sideways (6.3.2.1(2)). The solver
+    // checks it all the same, so it keeps the milder curve.
+    const even = kind === "chs" || (!!h && !!b && Math.abs(h - b) < 0.01 * h);
+    return [c, c, even ? c : "D"];
   }
   // "U, T and solid sections"
   if (kind === "channel" || kind === "rect") return ["C", "C", "D"];
@@ -518,6 +526,62 @@ export interface Ec3Block {
   a_v_y?: number;
   /** §6.2.6(3) shear area for V_z (m²). */
   a_v_z?: number;
+}
+
+type Curves = Required<
+  Pick<Ec3Block, "buckling_curve_y" | "buckling_curve_z" | "buckling_curve_lt">
+>;
+
+/** `bucklingCurves` as the fields the solver reads. */
+export function curveFields(
+  ...section: Parameters<typeof bucklingCurves>
+): Curves {
+  const [y, z, lt] = bucklingCurves(...section);
+  return { buckling_curve_y: y, buckling_curve_z: z, buckling_curve_lt: lt };
+}
+
+/** Those of a solid bar, rectangular or round, in any steel. */
+export const SOLID_BAR_CURVES = curveFields("rect", "hot_rolled", 235e6);
+
+/**
+ * How a steel section known by its outline alone is taken to be made. The
+ * corners of a tube tell: EN 10219-2 rounds a cold-formed one to 2·t or more,
+ * EN 10210-2 a hot-finished one to 1.5·t, and a box of plates has sharp ones. A
+ * round tube shows nothing, and is taken as hot-finished.
+ */
+export function outlineMake(profile: SectionProfile): Fabrication {
+  const { kind, t_w, r, welded } = profile;
+  if (kind === "RoundHollow") return "hot_finished";
+  if (kind === "RectHollow" && t_w) {
+    if (!r) return "welded";
+    return r < 1.75 * t_w ? "hot_finished" : "cold_formed";
+  }
+  return welded ? "welded" : "hot_rolled";
+}
+
+const KIND_OF: Record<SectionProfile["kind"], SectionKind> = {
+  IShape: "i",
+  RectHollow: "rhs",
+  RoundHollow: "chs",
+  SolidRect: "rect",
+  SolidRound: "rect",
+};
+
+/**
+ * The curves of a steel section known by its outline alone. One without a
+ * `profile` is a channel, a tee or a shape of its own: c, and d for LTB.
+ */
+export function outlineCurves(
+  profile: SectionProfile | null,
+  { h, b }: { h?: number | null; b?: number | null },
+  fy: number,
+): Curves {
+  if (!profile) return curveFields("other", "hot_rolled", fy);
+  return curveFields(KIND_OF[profile.kind], outlineMake(profile), fy, {
+    h: h ?? undefined,
+    b: b ?? undefined,
+    t_f: profile.t_f ?? undefined,
+  });
 }
 
 // EN 1993-1-1 §6.2.6(3) leaves η to EN 1993-1-5 and allows 1.0 as the
@@ -599,12 +663,7 @@ export function sectionEc3(
   const { fabrication = "hot_rolled", classifyFor } = opts;
   const classify = classifyFor === "compression";
   const kind: SectionKind = dim.kind;
-  const [curveY, curveZ, curveLt] = bucklingCurves(kind, fabrication, fy, dim);
-  const base: Ec3Block = {
-    buckling_curve_y: curveY,
-    buckling_curve_z: curveZ,
-    buckling_curve_lt: curveLt,
-  };
+  const base: Ec3Block = curveFields(kind, fabrication, fy, dim);
   /** Curves only, unless the caller said how the member is loaded. */
   const classed = (block: Ec3Block, cls: number) =>
     classify ? { ...block, section_class: cls } : block;

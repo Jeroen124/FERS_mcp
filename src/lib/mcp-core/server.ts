@@ -254,7 +254,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.176.0";
+export const SERVER_VERSION = "2.176.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -3302,7 +3302,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       ec3: jsonString()
         .optional()
         .describe(
-          'EN 1993-1-1 design parameters: {"buckling_curve_y":"a","buckling_curve_z":"b","buckling_curve_lt":"c"}. Unlike the rest of Section, a typo here IS a hard error.',
+          "EN 1993-1-1 design parameters, as in the description. Unlike the rest of Section, a typo here IS a hard error.",
         ),
       reinforcement: jsonString()
         .optional()
