@@ -42,6 +42,7 @@ export function dimensionsProfile(
     return { kind: "RectHollow", t_w: t, ...(r_out ? { r: r_out } : {}) };
   if (kind === "chs" && t) return { kind: "RoundHollow", t_w: t };
   if (kind === "rect") return { kind: "SolidRect" };
+  if (kind === "round") return { kind: "SolidRound" };
   return null;
 }
 

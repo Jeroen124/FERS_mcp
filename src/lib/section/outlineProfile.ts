@@ -80,7 +80,7 @@ function cornerRadius(
   return r > 0.05 * plate ? r : 0;
 }
 
-function measured(region: Region): SectionDimensions | "round" | null {
+function measured(region: Region): SectionDimensions | null {
   const outer = region.loops.filter((l) => l.role === "solid");
   const holes = region.loops.filter((l) => l.role === "hole");
   if (outer.length !== 1 || holes.length > 1) return null;
@@ -111,7 +111,7 @@ function measured(region: Region): SectionDimensions | "round" | null {
 
   const area = Math.abs(loopSignedArea(loops[0]!.segs));
   if (near(area, h * b)) return { kind: "rect", h, b };
-  if (r) return "round";
+  if (r) return { kind: "round", d: 2 * r };
 
   const web = crossings(polygons, "y", y);
   // Close to the flange tips, clear of the root fillets.
@@ -130,8 +130,9 @@ export function outlineProfile(
 ): SectionProfile | null {
   const region = regionFromCommands(commands);
   const dims = measured(region);
-  if (dims === "round") return { kind: "SolidRound" };
   if (!dims) return null;
+  // A drawn circle's own area is too far off to compare: 2 % each way.
+  if (dims.kind === "round") return dimensionsProfile(dims);
   try {
     const drawn = computeGeometric(region);
     const made = computeGeometric(

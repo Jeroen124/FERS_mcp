@@ -479,7 +479,8 @@ export function bucklingCurves(
     return [c, c, even ? c : "D"];
   }
   // "U, T and solid sections"
-  if (kind === "channel" || kind === "rect") return ["C", "C", "D"];
+  if (["channel", "rect", "round", "tee"].includes(kind))
+    return ["C", "C", "D"];
   if (kind === "angle") return ["B", "B", "B"];
 
   if (kind === "i") {
@@ -568,7 +569,7 @@ const KIND_OF: Record<SectionProfile["kind"], SectionKind> = {
   RectHollow: "rhs",
   RoundHollow: "chs",
   SolidRect: "rect",
-  SolidRound: "rect",
+  SolidRound: "round",
 };
 
 /**
@@ -685,6 +686,9 @@ export function sectionEc3(
     if (dim.d == null || dim.t == null) return done(base, null);
     return done(classed(base, tubeClass(dim.d, dim.t, fy)), null);
   }
+
+  // No plates to class a solid bar or a T from here.
+  if (kind === "round" || kind === "tee") return done(base, null);
 
   if (kind === "angle") {
     if (dim.h == null || dim.b == null || dim.t == null)

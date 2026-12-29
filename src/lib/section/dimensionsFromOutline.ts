@@ -109,7 +109,10 @@ function candidates(cmds: readonly Cmd[]): SectionDimensions[] {
   }
 
   const pts = vertices(cmds);
-  if (pts.length < 3) return out;
+  if (pts.length < 3) {
+    if (arcs.length === 1) out.push({ kind: "round", d: 2 * arcs[0]!.r! });
+    return out;
+  }
   const { yMin, yMax, zMin, zMax } = bounds(pts);
   const h = yMax - yMin;
   const b = zMax - zMin;
@@ -157,6 +160,10 @@ function candidates(cmds: readonly Cmd[]): SectionDimensions[] {
   );
   if (ys.length >= 2) {
     out.push({ kind: "angle", h, b, t: ys[1]! - yMin, r_root: r });
+  }
+  if (tip.length === 2) {
+    const t_w = 2 * Math.min(...pts.map((p) => Math.abs(p.z)));
+    out.push({ kind: "tee", h, b, t_f: yMax - tip[0]!, t_w });
   }
   return out;
 }

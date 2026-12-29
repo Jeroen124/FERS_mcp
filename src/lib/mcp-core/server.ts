@@ -254,7 +254,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.178.1";
+export const SERVER_VERSION = "2.179.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -3270,7 +3270,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .string()
         .optional()
         .describe(
-          'library (default when library_name is given) | rect | circle | chs | rhs | shs | box | i | custom. Prefer "library" for a standard profile.',
+          'library (default when library_name is given) | rect | circle | chs | rhs | shs | box | i | t | custom. Prefer "library" for a standard profile.',
         ),
       library_name: z
         .string()
@@ -3307,7 +3307,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       reinforcement: jsonString()
         .optional()
         .describe(
-          'Concrete, shape "rect": {"cover_mm":30,"bottom":"4ø20","top":"2ø12","sides":"1ø12","links":"ø8-200","link_legs":2,"f_yk_MPa":500}. Count and diameter in mm per face (US: "4 #8", "#3@8"), cover to the links; bottom is the −y face (the underside of a horizontal member).',
+          'Concrete rect, t, box: {"cover_mm":30,"bottom":"4ø20","top":"2ø12","sides":"1ø12","links":"ø8-200","link_legs":2,"f_yk_MPa":500}; circle: "bars":"8ø16" for the faces. Count and diameter in mm per face (US: "4 #8", "#3@8"), cover to the links; bottom is the −y face (the underside of a horizontal member).',
         ),
       material: jsonString()
         .optional()

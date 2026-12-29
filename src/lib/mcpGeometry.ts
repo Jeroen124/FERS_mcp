@@ -76,6 +76,7 @@ import { idRanges } from "~/lib/idRanges";
 import { getLibrarySection } from "~/lib/librarySections";
 import { freeName } from "~/lib/resultNames";
 import {
+  commandsToModelUnits,
   materialToModelUnits,
   metresPerModelLength,
   sectionToModelUnits,
@@ -84,10 +85,20 @@ import {
 import { sectionEc3, SOLID_BAR_CURVES } from "~/lib/section/ec3Classification";
 import { dimensionsProfile } from "~/lib/section/profile";
 import { roundBar, sectionSize } from "~/lib/section/sectionSize";
+import { computeFull, MESH_PRESETS } from "~/lib/section/computeSection";
 import {
-  rectangleSides,
+  barsOfOutline,
+  barsOfRing,
+  concreteShape,
+  rowInOutline,
+  type ConcreteShape,
+} from "~/lib/section/outlineReinforcement";
+import {
+  reinforcementOfBars,
   reinforcementOfLayout,
 } from "~/lib/section/reinforcement";
+import { buildFromDimensions } from "~/lib/section/templates";
+import { toSectionPatch } from "~/lib/section/toSection";
 import { resolveMaterialValue } from "~/lib/beamParamAliases";
 import { miss, missedOption, type Miss } from "~/lib/mcp-core/miss";
 import { FREE_MEMBER_LIMIT, PRO_MEMBER_LIMIT } from "~/lib/limits";
@@ -96,7 +107,7 @@ import { solveAssumptions } from "~/lib/solveAssumptions";
 import { springTexts } from "~/lib/springUnits";
 import { isSteel, steelModulusProblem } from "~/lib/steelModulus";
 import type { SectionDimensions } from "~/data/sectionDimensions";
-import type { Material } from "~/types";
+import type { Material, Section, ShapeCommand } from "~/types";
 
 // The FERS document is an open JSON schema that grows with the engine; typing it
 // structurally here would only duplicate src/types/generated.ts and go stale.
@@ -136,6 +147,7 @@ const SECTION_SHAPES = [
   "shs",
   "box",
   "i",
+  "t",
   "custom",
 ] as const;
 type SectionShape = (typeof SECTION_SHAPES)[number];
@@ -173,6 +185,7 @@ const SECTION_KEYS = new Set([
 
 const REINFORCEMENT_KEYS = new Set([
   "cover_mm",
+  "bars",
   "bottom",
   "top",
   "sides",
@@ -183,24 +196,27 @@ const REINFORCEMENT_KEYS = new Set([
 
 const REINFORCEMENT_EXAMPLE =
   '{"cover_mm":30,"bottom":"4ø20","top":"2ø12","links":"ø8-200"}';
+const RING_EXAMPLE = '{"cover_mm":30,"bars":"8ø16","links":"ø8-200"}';
 
 /**
- * `reinforcement` of a rectangle: bars per face ("4ø20"), cover and links in
- * mm, placed as `Section.reinforcement` in metres. `dy` is the depth along
- * local y, whose −y face `bottom` names.
+ * `reinforcement` of a section: bars per face ("4ø20") or in a ring, cover and
+ * links in mm, placed as `Section.reinforcement` in metres. `bottom` is the −y
+ * face, for a T the foot of its web.
  */
 function reinforcementBlock(
   raw: unknown,
-  dy: number,
-  dz: number,
+  shape: "rect" | "circle" | "t" | "box",
+  on: ConcreteShape,
 ): { ok: true; reinforcement?: Doc } | { ok: false; error: string } {
+  const ring = on.kind === "circle";
+  const example = ring ? RING_EXAMPLE : REINFORCEMENT_EXAMPLE;
   const parsed = parseJsonArg(raw, "reinforcement");
   if (!parsed.ok) return { ok: false, error: parsed.error };
   if (parsed.value == null) return { ok: true };
   if (typeof parsed.value !== "object" || Array.isArray(parsed.value)) {
     return {
       ok: false,
-      error: `reinforcement must be a JSON object, e.g. ${REINFORCEMENT_EXAMPLE}.`,
+      error: `reinforcement must be a JSON object, e.g. ${example}.`,
     };
   }
   const src = parsed.value as Doc;
@@ -211,7 +227,26 @@ function reinforcementBlock(
       error: `reinforcement: unknown field(s) ${bad.join(", ")}. Valid keys: ${[...REINFORCEMENT_KEYS].join(", ")}.`,
     };
   }
-  const face = (key: "bottom" | "top" | "sides") => {
+  const misplaced = (
+    ring
+      ? ["bottom", "top", "sides"]
+      : shape === "t"
+        ? ["bars", "sides"]
+        : ["bars"]
+  ).filter((k) => src[k] != null && src[k] !== "");
+  if (misplaced.length) {
+    return {
+      ok: false,
+      error: `reinforcement.${misplaced.join(", ")}: ${
+        ring
+          ? `the bars of shape "circle" are one ring, e.g. ${example}.`
+          : shape === "t"
+            ? `shape "t" takes bottom (the foot of the web) and top (the flange), e.g. ${example}.`
+            : `"bars" is the ring of shape "circle". Shape "${shape}" takes bottom, top and sides, e.g. ${example}.`
+      }`,
+    };
+  }
+  const face = (key: "bottom" | "top" | "sides" | "bars") => {
     const v = src[key];
     if (v == null || v === "") return { ok: true as const, value: null };
     const read = parseBars(String(v));
@@ -231,6 +266,8 @@ function reinforcementBlock(
   if (!top.ok) return top;
   const sides = face("sides");
   if (!sides.ok) return sides;
+  const round = face("bars");
+  if (!round.ok) return round;
   let links = null;
   if (src.links != null && src.links !== "") {
     const read = parseLinks(String(src.links));
@@ -261,27 +298,65 @@ function reinforcementBlock(
   const fyk = num(src.f_yk_MPa);
   if (fyk !== undefined && !(fyk > 0))
     return { ok: false, error: "reinforcement.f_yk_MPa is above zero." };
-  if (!bottom.value && !top.value && !sides.value) {
+  if (!bottom.value && !top.value && !sides.value && !round.value) {
     return {
       ok: false,
-      error: `reinforcement names no bars: give bottom, top and/or sides, e.g. ${REINFORCEMENT_EXAMPLE}.`,
+      error: `reinforcement names no bars: give ${ring ? "bars" : shape === "t" ? "bottom and/or top" : "bottom, top and/or sides"}, e.g. ${example}.`,
     };
   }
-  const built = reinforcementOfLayout(dy, dz, {
-    cover: cover / 1000,
-    bottom: bottom.value,
-    top: top.value,
-    sides: sides.value,
-    links,
-    fYk: fyk !== undefined ? fyk * 1e6 : null,
+  const noRoom = (what: string) => ({
+    ok: false as const,
+    error: `reinforcement: the cover, the links and the bars leave no ${what === "noWidth" ? "width" : "depth"} in this section.`,
   });
-  if ("error" in built) {
-    return {
-      ok: false,
-      error: `reinforcement: the cover, the links and the bars leave no ${built.error === "noWidth" ? "width" : "depth"} in this section.`,
-    };
+  const fYk = fyk !== undefined ? fyk * 1e6 : null;
+  if (on.kind === "rectangle") {
+    const built = reinforcementOfLayout(on.dy, on.dz, {
+      cover: cover / 1000,
+      bottom: bottom.value,
+      top: top.value,
+      sides: sides.value,
+      links,
+      fYk,
+    });
+    return "error" in built
+      ? noRoom(built.error)
+      : { ok: true, reinforcement: built as unknown as Doc };
   }
-  return { ok: true, reinforcement: built as unknown as Doc };
+  let bars;
+  if (on.kind === "circle") {
+    bars = barsOfRing(on.d, { cover: cover / 1000, bars: round.value!, links });
+  } else {
+    // Bars beside the ones in the corners, as `sides` of a rectangle counts them.
+    const others = [];
+    for (const side of sides.value ? (["left", "right"] as const) : []) {
+      const { count, diameter } = sides.value!;
+      const row = rowInOutline(
+        on.outline,
+        side,
+        { count: count + 2, diameter },
+        cover / 1000 + (links?.diameter ?? 0),
+      );
+      if ("error" in row) return noRoom(row.error);
+      others.push(...row.slice(1, -1));
+    }
+    bars = barsOfOutline(on.outline, {
+      cover: cover / 1000,
+      rows: {
+        ...(bottom.value ? { bottom: bottom.value } : {}),
+        ...(top.value ? { top: top.value } : {}),
+      },
+      others,
+      links,
+    });
+  }
+  if ("error" in bars) return noRoom(bars.error);
+  return {
+    ok: true,
+    reinforcement: reinforcementOfBars(bars, {
+      links: links && { ...links, legsZ: 2 },
+      fYk,
+    }) as unknown as Doc,
+  };
 }
 
 /** Ec3SectionParams DOES carry serde(deny_unknown_fields) — a typo is a hard error. */
@@ -301,6 +376,8 @@ const EC3_CURVES = new Set(["A0", "A", "B", "C", "D"]);
 
 interface SectionBuild {
   section: Doc;
+  /** In metres, for a section whose check reads it. */
+  outline?: ShapeCommand[];
   shape: SectionShape;
   notes: string[];
 }
@@ -406,7 +483,8 @@ function buildSection(
   // Default: a library profile if the name looks up, otherwise custom numbers.
   let shape: SectionShape;
   if (spec.shape != null && String(spec.shape).trim() !== "") {
-    const s = String(spec.shape).trim().toLowerCase();
+    const said = String(spec.shape).trim().toLowerCase();
+    const s = said === "tee" ? "t" : said;
     if (!(SECTION_SHAPES as readonly string[]).includes(s)) {
       return {
         ok: false,
@@ -430,6 +508,7 @@ function buildSection(
   };
 
   let section: Doc;
+  let outline: ShapeCommand[] | undefined;
   const steel = isSteelLike(mat as Material);
   const lookup = libName ?? name ?? "";
   const notInLibrary = (): Failed => ({
@@ -485,6 +564,8 @@ function buildSection(
     const built = parametricSection(shape, spec, id, materialId, label, mm, fy);
     if (!built.ok) return built;
     section = built.section;
+    // The concrete check reads the outline; steel is checked by its plates.
+    if (shape === "t" || !steel) outline = built.outline;
     if (!steel) {
       delete section.profile;
       delete section.ec3;
@@ -520,19 +601,32 @@ function buildSection(
 
   const withBars = spec.reinforcement != null && spec.reinforcement !== "";
   if (withBars) {
-    const sides = rectangleSides(
-      section as { area: number; i_y: number; i_z: number },
+    const on = concreteShape(
+      { ...section, shape_path: outline ? 0 : null } as unknown as Section,
+      outline ? [{ id: 0, name: label, shape_commands: outline }] : [],
     );
-    if (shape !== "rect" || !sides) {
+    if (
+      !on ||
+      !(
+        shape === "rect" ||
+        shape === "circle" ||
+        shape === "t" ||
+        shape === "box"
+      )
+    ) {
       return {
         ok: false,
-        error: `section "${label}": reinforcement goes on shape "rect" (h_mm, b_mm): the EN 1992-1-1 and ACI 318-19 checks cover solid rectangles.`,
+        error: `section "${label}": reinforcement goes on shape "rect" (h_mm, b_mm), "t" (h_mm, b_mm, tf_mm, tw_mm), "box" (h_mm, b_mm, t_mm) or "circle" (d_mm)${steel ? ", in concrete" : ""}.`,
       };
     }
-    const bars = reinforcementBlock(spec.reinforcement, sides.dy, sides.dz);
+    const bars = reinforcementBlock(spec.reinforcement, shape, on);
     if (!bars.ok)
       return { ok: false, error: `section "${label}": ${bars.error}` };
     if (bars.reinforcement) section.reinforcement = bars.reinforcement;
+    if (on.kind !== "rectangle")
+      notes.push(
+        `Section "${label}": Ec2Concrete checks this shape; Aci318Concrete covers solid rectangles only.${shape === "t" ? " All of b_mm counts as flange: give the effective width (EN 1992-1-1 5.3.2.1), which depends on the span." : ""}`,
+      );
   }
 
   // The steel moduli say nothing about a reinforced section.
@@ -554,7 +648,34 @@ function buildSection(
     );
   }
 
-  return { ok: true, build: { section, shape, notes } };
+  return { ok: true, build: { section, outline, shape, notes } };
+}
+
+/**
+ * Adds a section's outline to the model, in the place of that of the section it
+ * replaces unless another section is drawn with it too.
+ */
+function storeOutline(
+  modelBlock: Doc,
+  section: Doc,
+  outline: ShapeCommand[],
+  replaced?: Doc,
+) {
+  const paths = listOf(modelBlock, "shape_paths");
+  const own =
+    replaced?.shape_path != null &&
+    !listOf(modelBlock, "sections").some(
+      (s) => s !== replaced && s.shape_path === replaced.shape_path,
+    );
+  const at = own ? paths.findIndex((p) => p.id === replaced.shape_path) : -1;
+  const path = {
+    id: at >= 0 ? paths[at]!.id : nextId(paths),
+    name: section.name,
+    shape_commands: outline,
+  };
+  if (at >= 0) paths[at] = path;
+  else paths.push(path);
+  section.shape_path = path.id;
 }
 
 /**
@@ -593,7 +714,9 @@ function parametricSection(
   label: string,
   mm: (v: unknown) => number | undefined,
   fy: number,
-): { ok: true; section: Doc; notes: string[] } | { ok: false; error: string } {
+):
+  | { ok: true; section: Doc; outline?: ShapeCommand[]; notes: string[] }
+  | { ok: false; error: string } {
   const need = (v: number | undefined, what: string) =>
     v === undefined ? `${what} (mm, > 0)` : null;
   const notes: string[] = [];
@@ -715,6 +838,10 @@ function parametricSection(
     return {
       ok: true,
       notes,
+      outline:
+        shape === "box"
+          ? buildFromDimensions({ kind: "rhs", h, b, t })
+          : undefined,
       section: base({
         h,
         b,
@@ -736,7 +863,7 @@ function parametricSection(
     };
   }
 
-  // shape === "i"
+  // shape === "i" or "t"
   const h = mm(spec.h_mm);
   const b = mm(spec.b_mm);
   const tf = mm(spec.tf_mm);
@@ -750,9 +877,9 @@ function parametricSection(
   if (missing.length)
     return {
       ok: false,
-      error: `section "${label}": shape "i" needs ${missing.join(", ")}.`,
+      error: `section "${label}": shape "${shape}" needs ${missing.join(", ")}.`,
     };
-  const hw = (h as number) - 2 * (tf as number);
+  const hw = (h as number) - (shape === "t" ? 1 : 2) * (tf as number);
   if (hw <= 0)
     return {
       ok: false,
@@ -763,6 +890,20 @@ function parametricSection(
       ok: false,
       error: `section "${label}": web thickness tw_mm must be less than the flange width b_mm.`,
     };
+  if (shape === "t") {
+    const dims = { kind: "tee" as const, h, b, t_f: tf, t_w: tw };
+    const outline = buildFromDimensions(dims);
+    const { props } = computeFull(outline, { elements: MESH_PRESETS.coarse });
+    return {
+      ok: true,
+      notes,
+      outline,
+      section: base({
+        ...toSectionPatch(props, outline),
+        ...steelCheckFields(dims, props.area, fy),
+      }),
+    };
+  }
   const area = 2 * (b as number) * (tf as number) + hw * (tw as number);
   const i_z =
     ((b as number) * (h as number) ** 3 -
@@ -808,7 +949,7 @@ export const CREATE_SECTION_TOOL_DOC = `Add or replace a cross-section on an exi
 
 THREE WAYS TO DEFINE IT:
 1) LIBRARY — shape:"library" with library_name (or just \`name\`) set to a library profile — European IPE/HEA/HEB/HEM/UPE/RHS/SHS/CHS/L or UK UB/UC/PFC, e.g. "IPE300", "HEB240", "CHS 114.3x5", "RHS 100x50x5", "UB 457x191x67". This is the ONLY way to get exact rolled-profile properties (root fillets included) and it carries every EC3 modulus. Prefer it whenever a standard profile fits.
-2) PARAMETRIC — shape:"rect" (h_mm, b_mm), "circle" (d_mm), "chs" (d_mm, t_mm), "rhs"/"shs"/"box" (h_mm, b_mm, t_mm) or "i" (h_mm, b_mm, tf_mm, tw_mm), dimensions in MILLIMETRES. rect/circle/chs are exact and rhs area+inertias are exact (its Bredt torsion J is ~2% low), but the "i" generator assumes SHARP fillets: against a real rolled IPE300 it is 3.6% low on area, 4.3% low on i_z and 22% low on J. Use "i" for WELDED plate girders, not for rolled profiles.
+2) PARAMETRIC — shape:"rect" (h_mm, b_mm), "circle" (d_mm), "chs" (d_mm, t_mm), "rhs"/"shs"/"box" (h_mm, b_mm, t_mm) or "i"/"t" (h_mm, b_mm, tf_mm, tw_mm; a t has its flange at +y), dimensions in MILLIMETRES. All are exact but for the torsion J of rhs (Bredt, ~2% low) and the SHARP fillets of "i": against a rolled IPE300 3.6% low on area, 4.3% on i_z and 22% on J. Use "i" for WELDED plate girders, not for rolled profiles.
 3) CUSTOM — shape:"custom" with your own SI numbers. area, i_y, i_z and j are MANDATORY and strictly positive, h_mm and b_mm too in a model not in metres; a MISTYPED one is silently ignored, giving a wrong answer that still solves.
 
 AXIS CONVENTION: local z is the STRONG axis. For depth h and width b, i_z = b·h³/12 (strong, resists gravity on a horizontal member) and i_y = h·b³/12 (weak). Getting these the wrong way round is the most common authoring error and the solver cannot detect it.
@@ -1065,6 +1206,13 @@ export function createSection(args: CreateSectionArgs): MutationResult {
   const section = sectionToModelUnits(built.build.section, doc);
   const units = unitsNote(doc);
 
+  if (built.build.outline)
+    storeOutline(
+      modelBlock,
+      section,
+      commandsToModelUnits(built.build.outline, doc),
+      sections[existingIdx],
+    );
   if (existingIdx >= 0) sections[existingIdx] = section;
   else sections.push(section);
 
@@ -1756,6 +1904,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
   const sectionsArg = parseJsonArg(args.sections, "sections");
   if (!sectionsArg.ok) return fail(sectionsArg.error);
   const sections: Doc[] = [];
+  const drawn: Doc = { sections, shape_paths: [] };
   const byName = new Map<string, number>();
   const notes: string[] = [];
 
@@ -1796,6 +1945,8 @@ export function buildModel(args: BuildModelArgs): MutationResult {
         );
       byName.set(key, built.build.section.id as number);
       sections.push(built.build.section);
+      if (built.build.outline)
+        storeOutline(drawn, built.build.section, built.build.outline);
       notes.push(...built.build.notes);
     }
   }
@@ -2565,6 +2716,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
       sections,
       nodal_supports,
       ...modelExtras(),
+      shape_paths: drawn.shape_paths,
       member_hinges,
     },
     analysis: {

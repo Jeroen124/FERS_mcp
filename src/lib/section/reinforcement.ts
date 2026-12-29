@@ -119,8 +119,14 @@ export function reinforcementOfLayout(
   layout: RebarLayout,
 ): SectionReinforcement | { error: LayoutError } {
   const bars = barsOfLayout(dy, dz, layout);
-  if ("error" in bars) return bars;
-  const links = layout.links;
+  return "error" in bars ? bars : reinforcementOfBars(bars, layout);
+}
+
+/** Bars with the links and the strength of their layout, as a section stores them. */
+export function reinforcementOfBars(
+  bars: ReinforcingBar[],
+  { links, fYk }: Pick<RebarLayout, "links" | "fYk">,
+): SectionReinforcement {
   return {
     bars,
     ...(links && links.diameter > 0 && links.spacing > 0
@@ -133,7 +139,7 @@ export function reinforcementOfLayout(
           },
         }
       : {}),
-    ...(layout.fYk != null ? { f_yk: layout.fYk } : {}),
+    ...(fYk != null ? { f_yk: fYk } : {}),
   };
 }
 

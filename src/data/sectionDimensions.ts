@@ -10,7 +10,15 @@
  * cold-formed CHS/RHS/SHS). UK: fers_core/sections/british_steel.py.
  */
 
-export type SectionKind = "i" | "channel" | "chs" | "rhs" | "angle" | "rect";
+export type SectionKind =
+  | "i"
+  | "channel"
+  | "chs"
+  | "rhs"
+  | "angle"
+  | "rect"
+  | "round"
+  | "tee";
 
 export interface SectionDimensions {
   kind: SectionKind;

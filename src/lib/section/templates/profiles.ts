@@ -168,6 +168,39 @@ export function createRoundProfile({ d }: { d: number }): Cmd[] {
   return [moveTo(d / 2, 0), ...arc(0, 0, d / 2, 0, 2 * Math.PI)];
 }
 
+/** Sharp-cornered T, its flange at +y, centred on the centroid. */
+export function createTeeProfile({
+  h,
+  b,
+  t_f,
+  t_w,
+}: {
+  h: number;
+  b: number;
+  t_f: number;
+  t_w: number;
+}): Cmd[] {
+  if (!(t_f < h && t_w < b)) {
+    throw new Error(`A T's flange ${t_f} or web ${t_w} fills its h × b.`);
+  }
+  const web = h - t_f;
+  const area = b * t_f + t_w * web;
+  const foot = -((t_w * web * web) / 2 + b * t_f * (h - t_f / 2)) / area;
+  const top = foot + h;
+  const under = foot + web;
+  return [
+    moveTo(top, -b / 2),
+    lineTo(top, b / 2),
+    lineTo(under, b / 2),
+    lineTo(under, t_w / 2),
+    lineTo(foot, t_w / 2),
+    lineTo(foot, -t_w / 2),
+    lineTo(under, -t_w / 2),
+    lineTo(under, -b / 2),
+    CLOSE,
+  ];
+}
+
 /** One rounded rectangle traced with increasing θ (see the header note). */
 function roundedRect(halfH: number, halfB: number, rad: number): Cmd[] {
   if (!(rad > 0)) {

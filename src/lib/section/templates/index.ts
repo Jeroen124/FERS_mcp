@@ -24,6 +24,8 @@ import {
   createIProfile,
   createRectProfile,
   createRhsProfile,
+  createRoundProfile,
+  createTeeProfile,
 } from "./profiles";
 
 export interface TemplateParam {
@@ -119,6 +121,23 @@ export const TEMPLATES: Record<SectionKind, TemplateDef> = {
     hint: "Depth h along y, width b along z: a timber joist or glulam beam, or a steel flat bar.",
     params: [MM("h", "Depth h", 225), MM("b", "Width b", 75)],
   },
+  round: {
+    kind: "round",
+    label: "Solid circle",
+    hint: "A round concrete column or pile, a timber pole or a steel bar.",
+    params: [MM("d", "Diameter d", 400)],
+  },
+  tee: {
+    kind: "tee",
+    label: "T-section",
+    hint: "Flange at the top (+y): a concrete floor beam with its strip of slab, or a steel T. For concrete, b is the effective width of the flange.",
+    params: [
+      MM("h", "Depth h", 500),
+      MM("b", "Flange width b", 1000),
+      MM("t_f", "Flange thickness", 150),
+      MM("t_w", "Web width", 300),
+    ],
+  },
 };
 
 /** An RHS's inner corner radius: r_in, or left out, the concentric r_out − t. */
@@ -169,6 +188,15 @@ export function buildFromDimensions(dim: SectionDimensions): ShapeCommand[] {
       });
     case "rect":
       return createRectProfile({ h: dim.h!, b: dim.b! });
+    case "round":
+      return createRoundProfile({ d: dim.d! });
+    case "tee":
+      return createTeeProfile({
+        h: dim.h!,
+        b: dim.b!,
+        t_f: dim.t_f!,
+        t_w: dim.t_w!,
+      });
     default:
       throw new Error(`Unknown section kind: ${String(dim.kind)}`);
   }

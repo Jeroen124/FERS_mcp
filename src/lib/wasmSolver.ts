@@ -40,6 +40,8 @@ export type FERSWASM = {
     listener?: (done: number, total: number) => void,
   ) => void;
   load_fers_from_file?: (path: string) => string;
+  /** Engine ≥ 0.2.179: one concrete section without a model; see concreteSection.ts. */
+  concrete_section_resistance?: (json: string) => string;
 };
 
 /**
