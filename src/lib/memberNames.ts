@@ -3,7 +3,12 @@
  * checks, the result requests, the groups and a temperature of a set. When
  * members make way for others, or go, the names have to follow.
  */
-import type { EntitySelector, MemberSet, TemperatureLoad } from "~/types";
+import type {
+  EntitySelector,
+  MemberEndRef,
+  MemberSet,
+  TemperatureLoad,
+} from "~/types";
 import type FERS from "~/types/extendedFERS";
 import {
   getEntityGroups,
@@ -68,6 +73,27 @@ function inChecks(data: FERS, selected: Selected): FERS {
       applies_to: selected(c.applies_to),
     })),
   });
+}
+
+/**
+ * The joints without the ends of members that go: the next member could take
+ * the number, and the joint with it.
+ */
+export function withoutJointsOn(data: FERS, removed: Set<number>): FERS {
+  return inChecks(data, (selector) =>
+    selector.type === "MemberEnds"
+      ? {
+          ...selector,
+          ends: (selector.ends as MemberEndRef[])
+            .filter((e) => !removed.has(e.member_id))
+            .map((e) =>
+              e.supporting_member != null && removed.has(e.supporting_member)
+                ? { ...e, supporting_member: null }
+                : e,
+            ),
+        }
+      : selector,
+  );
 }
 
 /** The result requests with their names replaced. */

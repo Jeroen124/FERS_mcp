@@ -69,18 +69,36 @@ function collectFrom(
   }
 }
 
+/** The errors on the result sets of the seismic analysis, each message once. */
+export function seismicErrors(
+  bundle: ResultsBundle | null | undefined,
+): SolverMessage[] {
+  const { lateral_force, modal_response_spectrum } = bundle?.seismic ?? {};
+  const errors = [lateral_force, modal_response_spectrum]
+    .flatMap((method) => [
+      ...(method?.per_direction ?? []).map((d) => d.combined),
+      method?.combined,
+    ])
+    .flatMap((set) => set?.errors_and_warnings?.errors ?? []);
+  return errors.filter(
+    (e, i) => errors.findIndex((o) => o.message === e.message) === i,
+  );
+}
+
 /**
  * The warnings on the seismic or the time-history analysis, without those in
  * `shown`: the engine puts some on its result sets, the load cases and the
- * combinations as well.
+ * combinations as well. It repeats the errors of the seismic result sets here.
  */
 export function analysisWarnings(
   analysis: Shaken,
   bundle: ResultsBundle | null | undefined,
   shown: SolverMessage[] = [],
 ): SolverMessage[] {
+  const said =
+    analysis === "seismic" ? [...shown, ...seismicErrors(bundle)] : shown;
   return (bundle?.[analysis]?.warnings ?? []).filter(
-    (m) => !shown.some((s) => s.message === m.message),
+    (m) => !said.some((s) => s.message === m.message),
   );
 }
 
@@ -98,17 +116,18 @@ export function collectDiagnostics(
     collectFrom(bundle.loadcases, "loadcase", results);
     collectFrom(bundle.loadcombinations, "loadcombination", results);
     for (const kind of Object.keys(SHAKEN) as Shaken[]) {
+      const errors = kind === "seismic" ? seismicErrors(bundle) : [];
       const warnings = analysisWarnings(
         kind,
         bundle,
         results.flatMap((r) => r.warnings),
       );
-      if (warnings.length > 0) {
+      if (errors.length + warnings.length > 0) {
         results.push({
           key: kind,
           name: SHAKEN[kind],
           kind,
-          errors: [],
+          errors,
           warnings,
         });
       }

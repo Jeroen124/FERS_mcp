@@ -784,6 +784,8 @@ const WITHOUT_PROFILE = {
     "the AISC 360 check cannot classify them and reports their members as not checked. It covers I shapes, hollow sections and solid bars: take one from the library, or make it from its dimensions.",
   Ec3Steel:
     "the EN 1993-1-1 check assumes class 1 and leaves out shear buckling of the web. Take an I shape or a hollow section from the library, or make it from its dimensions; for another shape give ec3.section_class, and ec3.a_eff with class 4.",
+  Ec3Joint:
+    "the EN 1993-1-8 joint check cannot find the web and the flanges that the bolts, plates and welds hold, and gives no verdict. Take an I shape from the library, or make it from its dimensions.",
 };
 
 function warnSectionsWithoutProfile(doc: Doc, problems: ValidationProblem[]) {
@@ -796,8 +798,9 @@ function warnSectionsWithoutProfile(doc: Doc, problems: ValidationProblem[]) {
   const checks = list(doc?.analysis?.unity_checks);
   const has = (ids: unknown, id: unknown) =>
     Array.isArray(ids) && ids.includes(id);
-  const covers = ({ type, ids, value }: Doc, m: Doc) =>
+  const covers = ({ type, ids, value, ends }: Doc, m: Doc) =>
     type === "AllMembers" ||
+    (type === "MemberEnds" && list(ends).some((e) => e.member_id === m.id)) ||
     (type === "Members" && has(ids, m.id)) ||
     (type === "MemberClassification" && m.classification === value) ||
     (type === "MemberSets" &&
@@ -807,7 +810,8 @@ function warnSectionsWithoutProfile(doc: Doc, problems: ValidationProblem[]) {
 
   for (const [check, what] of Object.entries(WITHOUT_PROFILE)) {
     const scopes = checks
-      .filter((c) => c.spec?.[check])
+      // A gusset's brace needs no profile: the joint gives what is bolted.
+      .filter((c) => c.spec?.[check] && !c.spec[check].joint?.Gusset)
       .map((c) => (c.applies_to ?? {}) as Doc);
     const used = new Set(
       list(model.members)

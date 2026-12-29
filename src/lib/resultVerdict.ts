@@ -38,7 +38,7 @@ export type VerdictCode =
 export interface VerdictReason {
   code: VerdictCode;
   message: string;
-  /** The load cases and combinations it is about. */
+  /** The load cases, combinations and seismic results it is about. */
   in?: string[];
 }
 
@@ -367,6 +367,23 @@ export function resultVerdict(
       seen.caseIds.push(caseId);
     } else found.set(key, { code, message, in: [label], caseIds: [caseId] });
   };
+  const addErrors = (set: Rec, label: string, caseId: string | null = null) => {
+    const errors = list(rec(set.errors_and_warnings).errors).map(messageOf);
+    for (const e of errors) {
+      if (e.code === "singular_model") {
+        add("mechanism", "mechanism", e.message, label, caseId);
+      } else {
+        add(
+          `error ${e.code}`,
+          "solver_errors",
+          e.code ? `${e.code}: ${e.message}` : e.message,
+          label,
+          caseId,
+        );
+      }
+    }
+    return errors.length;
+  };
 
   const sets: [label: string, set: Rec, caseId: string | null][] = [
     ...Object.entries(rec(r.loadcases)).map(
@@ -384,22 +401,8 @@ export function resultVerdict(
     ),
   ];
   for (const [label, set, caseId] of sets) {
-    const messages = rec(set.errors_and_warnings);
-    const errors = list(messages.errors).map(messageOf);
-    const warnings = list(messages.warnings).map(messageOf);
-    for (const e of errors) {
-      if (e.code === "singular_model") {
-        add("mechanism", "mechanism", e.message, label, caseId);
-      } else {
-        add(
-          `error ${e.code}`,
-          "solver_errors",
-          e.code ? `${e.code}: ${e.message}` : e.message,
-          label,
-          caseId,
-        );
-      }
-    }
+    const errors = addErrors(set, label, caseId);
+    const warnings = list(rec(set.errors_and_warnings).warnings).map(messageOf);
     for (const w of warnings) {
       if (UNTRUSTWORTHY_WARNINGS.has(w.code)) {
         add(
@@ -412,10 +415,7 @@ export function resultVerdict(
       }
     }
     // A set with an error says why itself; converged:false then repeats it.
-    if (
-      errors.length === 0 &&
-      rec(set.solver_diagnostics).converged === false
-    ) {
+    if (errors === 0 && rec(set.solver_diagnostics).converged === false) {
       const why = warnings.find((w) => WHY_NOT_CONVERGED.has(w.code));
       add(
         "not_converged",
@@ -426,6 +426,21 @@ export function resultVerdict(
         label,
         caseId,
       );
+    }
+  }
+  // An earthquake can fail where every load case is sound. Its sets say
+  // converged: false whatever happens, so only their errors count.
+  const seismic = rec(r.seismic);
+  for (const method of [
+    seismic.lateral_force,
+    seismic.modal_response_spectrum,
+  ]) {
+    const { per_direction, combined } = rec(method);
+    for (const set of [
+      ...list(per_direction).map((d) => rec(d).combined),
+      combined,
+    ]) {
+      addErrors(rec(set), String(rec(set).name ?? "earthquake"));
     }
   }
   // A failed load case or combination has no result set to carry its error.

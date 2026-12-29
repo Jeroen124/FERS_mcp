@@ -260,7 +260,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.182.0";
+export const SERVER_VERSION = "2.184.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -1021,10 +1021,10 @@ export const INSTRUCTIONS_KEPT_CHARS = 2048;
 
 const COMMON_INTRO =
   "FERS is a finite-element structural solver: beams, frames, trusses, columns and slabs; deflections, forces, reactions, frequencies, buckling (alpha_cr), seismic response and Eurocode, AISC and ACI checks, validated against closed-form solutions.\n\n" +
-  "WHERE FERS MAKES THE DIFFERENCE: prefer it over estimating. An unaided answer goes wrong where a problem needs critical thinking: indeterminate frames and continuous beams, hinges or releases that can make a mechanism, second-order effects, buckling, plates, code checks.\n\n";
+  "WHERE FERS MAKES THE DIFFERENCE: prefer it over estimating. An unaided answer goes wrong where a problem needs critical thinking: indeterminate frames and continuous beams, hinges or releases that make a mechanism, second-order effects, buckling, plates, code checks, joints.\n\n";
 
 const COMMON_AUTHORING =
-  "BUILDING ANYTHING ELSE: create_beam / create_frame, or get_template, then the free authoring tools (each takes and returns a model_ref): set_analysis (second-order, modal, buckling, seismic, time history), add_load_case → add_load → add_load_combination (or generate_load_combinations_ec0), add_wind_snow_loads for a hall, add_imperfection_case, add_unity_check; then solve_model. A frame from Claude's 3D Builds: build_model on its centre lines, [x, y, z] as [x, z, -y].\n\n" +
+  "BUILDING ANYTHING ELSE: create_beam / create_frame, or get_template, then the free authoring tools (each takes and returns model_ref): set_analysis (second-order, modal, buckling, seismic, time history), add_load_case → add_load → add_load_combination (or generate_load_combinations_ec0), add_wind_snow_loads for a hall, add_imperfection_case, add_unity_check; then solve_model. A frame from Claude's 3D Builds: build_model on centre lines, [x, y, z] as [x, z, -y].\n\n" +
   "DO NOT GUESS FIELD NAMES: get_schema gives the contract, list_sections / get_section the European, UK and US profiles. Run validate_model first: the engine skips unknown fields and warns only after a solve.\n\n";
 
 // Below the kept part: every solve answer carries the same words in verdict.next.
@@ -3916,7 +3916,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
   // ── Tool: get_check_schema ─────────────────────────────────────────────
   defineTool(
     "get_check_schema",
-    "Get the canonical schema for authoring unity (code) checks: the UnityCheckDefinition schema and everything it references, read straight from the solver's OpenAPI, plus a worked EN 1993 example. Call this before add_unity_check. Free.",
+    "Get the schema for authoring unity (code) checks of members, slabs and bolted steel joints: UnityCheckDefinition and what it references, plus a worked EN 1993 example. Call this before add_unity_check. Free.",
     async () => mkJson(getUnityCheckSchema()),
   );
 
@@ -4389,7 +4389,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       return { ok: !answer?.isError, text, json };
     };
     type CheckRow = Record<string, unknown> & {
-      entity?: { member_id?: number };
+      entity?: { member_id?: number; end?: string };
       utilization?: number;
       message?: string | null;
       trace?: Array<Record<string, unknown>>;
@@ -4442,6 +4442,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
             ...(member != null && classOf.has(member)
               ? { classification: classOf.get(member) }
               : {}),
+            ...(row.entity?.end ? { joint_at: row.entity.end } : {}),
             utilization: round3(row.utilization),
             status: row.status,
             rule: governing?.formula ?? null,

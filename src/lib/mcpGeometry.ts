@@ -2118,9 +2118,9 @@ export function buildModel(args: BuildModelArgs): MutationResult {
   }
 
   // Moment releases can leave a node with NO rotational stiffness at all. The
-  // engine solves that where the structure stands (since 0.2.60), except beyond
-  // first order in 3D, where a beam can spin on hinged column heads. With the
-  // column's end continuous it is the same hinge and solves in every analysis.
+  // engine solves that where the structure stands (beyond first order since
+  // 0.2.183), but members in one line that are hinged at their far ends too are
+  // a mechanism. With one end continuous it is the same hinge.
   //
   // The test is a RANK test, not a member count. The shared hinge record keeps
   // rotational_release_mx rigid, so a released end still restrains rotation
@@ -2189,7 +2189,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
       }, and its support leaves the rotation free. ${
         alone
           ? `That end turns freely already, so the hinge changes nothing: drop it, or fix the rotations at node ${node} in \`supports\` if they are held there.`
-          : `Then nothing holds the joint itself, and members in one line that are hinged at their far ends too are a mechanism. Leave ONE member end at node ${node} continuous: a joint only needs the hinge on one side, and the forces are the same. In 3D leave the column's end continuous, not the beam's: a beam on hinged column heads can spin, and a second-order or buckling analysis refuses that. Or fix the rotations at node ${node} in \`supports\`.`
+          : `Then nothing holds the joint itself, and members in one line that are hinged at their far ends too are a mechanism. Leave ONE member end at node ${node} continuous: a joint only needs the hinge on one side, and the forces are the same. Or fix the rotations at node ${node} in \`supports\`.`
       } A pin-jointed bar should use type "Truss" instead.`,
     );
   }

@@ -1,6 +1,6 @@
 # Tools and prompts
 
-What fers-mcp 2.182.0 offers an MCP client: 39 tools and 6 prompts,
+What fers-mcp 2.184.0 offers an MCP client: 39 tools and 6 prompts,
 listed from the server itself at each release. Each line is the first sentence of the description the
 client receives; the full descriptions say what each tool takes and returns.
 
@@ -37,7 +37,7 @@ client receives; the full descriptions say what each tool takes and returns.
 | `get_section` | Get a named section's full properties in SI units (m, m², m⁴): area, second moments i_y/i_z, torsion constant j, warping constant i_w, shear areas, and the elastic/plastic moduli wel_y/wel_z/wpl_y/wpl_z that an EN 1993-1-1 check needs. |
 | `list_materials` | List the material presets the builders accept: family, E, G, density, yield stress (SI). |
 | `get_schema` | Look up the FERS model input contract — the authoritative JSON Schema the solver itself is generated from. |
-| `get_check_schema` | Get the canonical schema for authoring unity (code) checks: the UnityCheckDefinition schema and everything it references, read straight from the solver's OpenAPI, plus a worked EN 1993 example. |
+| `get_check_schema` | Get the schema for authoring unity (code) checks of members, slabs and bolted steel joints: UnityCheckDefinition and what it references, plus a worked EN 1993 example. |
 | `add_unity_check` | Add a unity (code) check to analysis.unity_checks; one with the same id is replaced (answer: `replaced`). |
 | `save_model` | Save a model to this machine's FERS model folder. |
 | `load_model` | Load one of your saved models by id: its JSON, or a model_ref where that is long; of a model_ref the full JSON (owner only). |

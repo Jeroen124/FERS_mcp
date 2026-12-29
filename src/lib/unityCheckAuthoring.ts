@@ -11,6 +11,7 @@
 // model. Zero hand-maintained duplication of the contract.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { JOINT_EXAMPLES } from "~/lib/joints/examples";
 import { miss, type Miss } from "~/lib/mcp-core/miss";
 import openapiRaw from "~/types/openapi.json";
 import { instanceOfUnityCheckDefinition } from "~/types/models/UnityCheckDefinition";
@@ -43,13 +44,16 @@ function collectRefs(node: unknown, out: Set<string>): void {
   }
 }
 
-/** Transitive closure of every schema reachable from `root` via `$ref`. */
-function schemaClosure(root: string): SchemaMap {
+/** The schemas of joints, 16 KB that only a check of a joint needs. */
+const JOINT_ROOT = "JointDesign";
+
+/** Transitive closure of every schema reachable from `root` via `$ref`, but for `without`. */
+function schemaClosure(root: string, without?: string): SchemaMap {
   const seen = new Set<string>();
   const queue = [root];
   while (queue.length) {
     const name = queue.pop() as string;
-    if (seen.has(name) || !(name in ALL_SCHEMAS)) continue;
+    if (seen.has(name) || name === without || !(name in ALL_SCHEMAS)) continue;
     seen.add(name);
     const refs = new Set<string>();
     collectRefs(ALL_SCHEMAS[name], refs);
@@ -114,8 +118,8 @@ export function getUnityCheckSchema() {
   if (!cachedSchema) {
     cachedSchema = {
       root: ROOT,
-      note: 'Author a UnityCheckDefinition against schemas.UnityCheckDefinition (and its referenced schemas), then pass it to add_unity_check. spec is an externally-tagged union: {"Generic": {...}}, {"Ec3Steel": {...}} (EN 1993-1-1), {"Ec5Timber": {...}} (EN 1995-1-1, timber rectangles) or {"Ec2Concrete": {...}} (EN 1992-1-1: concrete rectangles, circles and other outlines with Section.reinforcement, and with applies_to {"type":"AllPlates"} slabs with the plate\'s reinforcement, punching at each column and point support included; one check per limit state, ULS and SLS), {"Aci318Concrete": {...}} (ACI 318-19: rectangles and the same slabs, f\'c from the material\'s concrete.fc_prime or its class, one check per limit state; give the permanent load cases action "Dead", for the deflection of live load; mesh a slab with two or more elements between walls and six or more from column to column, or it reads NotChecked or low) or {"Aisc360Steel": {...}} (AISC 360-22, design_method Lrfd or Asd; the section needs a profile with its plate thicknesses, which library sections and those made from dimensions carry; Lrfd reads ULS combinations, Asd those with design_basis AllowableStress, so leave limit_state out). applies_to is internally tagged, e.g. {"type":"AllMembers"}.',
-      schemas: schemaClosure(ROOT),
+      note: 'Author a UnityCheckDefinition against schemas.UnityCheckDefinition (and its referenced schemas), then pass it to add_unity_check. spec is an externally-tagged union: {"Generic": {...}}, {"Ec3Steel": {...}} (EN 1993-1-1), {"Ec5Timber": {...}} (EN 1995-1-1, timber rectangles) or {"Ec2Concrete": {...}} (EN 1992-1-1: concrete rectangles, circles and other outlines with Section.reinforcement, and with applies_to {"type":"AllPlates"} slabs with the plate\'s reinforcement, punching at each column and point support included; one check per limit state, ULS and SLS), {"Aci318Concrete": {...}} (ACI 318-19: rectangles and the same slabs, f\'c from the material\'s concrete.fc_prime or its class, one check per limit state; give the permanent load cases action "Dead", for the deflection of live load; mesh a slab with two or more elements between walls and six or more from column to column, or it reads NotChecked or low) or {"Aisc360Steel": {...}} (AISC 360-22, design_method Lrfd or Asd; the section needs a profile with its plate thicknesses, which library sections and those made from dimensions carry; Lrfd reads ULS combinations, Asd those with design_basis AllowableStress, so leave limit_state out) or {"Ec3Joint": {"joint": {...}}} (EN 1993-1-8: bolts, plates and welds of an end plate, fin plate, angle cleats, gusset or base plate, with applies_to {"type":"MemberEnds"}; call get_schema with root "JointDesign" for its fields and one example of each). applies_to is internally tagged, e.g. {"type":"AllMembers"}.',
+      schemas: schemaClosure(ROOT, JOINT_ROOT),
       example: UNITY_CHECK_EXAMPLE,
     };
   }
@@ -238,13 +242,18 @@ const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
   {
     root: "UnityCheckDefinition",
     topic: "checks",
-    what: "Code checks (EC3 or AISC 360 steel, EC5 timber, EC2 or ACI 318 concrete, or a Generic formula). Prefer get_check_schema, which adds a worked example.",
+    what: "Code checks (EC3 or AISC 360 steel, EC5 timber, EC2 or ACI 318 concrete, EN 1993-1-8 joints, or a Generic formula). Prefer get_check_schema, which adds a worked example.",
+  },
+  {
+    root: JOINT_ROOT,
+    topic: "checks",
+    what: "Steel joints to EN 1993-1-8, the `joint` of an Ec3Joint check: bolted end plate, fin plate, angle cleats, gusset, column base plate. With an example of each.",
   },
 ];
 
 /** Conventions the JSON Schema cannot express but that an author will trip on. */
 const WIRE_NOTES = [
-  'Rust enums are EXTERNALLY TAGGED on the wire: a variant with data is {"VariantName": {...}}. e.g. EigenLoadRef is {"LoadCase": 1} or {"LoadCombination": 1}; CheckSpec is {"Generic": {...}}, {"Ec3Steel": {...}}, {"Ec5Timber": {...}}, {"Ec2Concrete": {...}}, {"Aci318Concrete": {...}} or {"Aisc360Steel": {...}}.',
+  'Rust enums are EXTERNALLY TAGGED on the wire: a variant with data is {"VariantName": {...}}. e.g. EigenLoadRef is {"LoadCase": 1} or {"LoadCombination": 1}; CheckSpec is {"Generic": {...}}, {"Ec3Steel": {...}}, {"Ec5Timber": {...}}, {"Ec2Concrete": {...}}, {"Aci318Concrete": {...}}, {"Aisc360Steel": {...}} or {"Ec3Joint": {...}}.',
   'Some unions are INTERNALLY tagged with a `type` field instead, e.g. applies_to: {"type":"AllMembers"}.',
   "The engine does NOT reject unknown fields on analysis.* — a mistyped key is skipped and you get a default, with only a warning (ignored_input_fields) after the solve. Validate with validate_model before spending a solve.",
   "Numbers are in the model's units (settings.unit_settings), SI base by default: metres, newtons, pascals, kg/m3.",
@@ -427,6 +436,9 @@ export function getSchema(
       root,
       conventions: WIRE_NOTES,
       where: SCHEMA_GUIDE.find((g) => g.root === root)?.what ?? null,
+      ...(root === JOINT_ROOT || root === "Ec3JointSpec"
+        ? { examples: JOINT_EXAMPLES }
+        : {}),
       schemas,
     },
   };

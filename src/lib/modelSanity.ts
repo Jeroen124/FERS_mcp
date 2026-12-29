@@ -69,6 +69,8 @@ export function findMechanism(bundle: ResultsBundle | null | undefined): {
   sheetSags?: true;
 } | null {
   for (const r of collectDiagnostics(bundle).results) {
+    // The load cases stand where only an earthquake drives a mechanism.
+    if (r.kind === "seismic") continue;
     const hit = r.errors.find((e) => e.code === "singular_model");
     if (hit) {
       const results =

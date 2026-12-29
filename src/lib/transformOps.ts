@@ -10,7 +10,12 @@
 import type FERS from "~/types/extendedFERS";
 import { type Member, type MemberSet, type Node, MemberType } from "~/types";
 import { onOneLine } from "./geometry";
-import { nameNewSets, renameInRequests, renameMembers } from "./memberNames";
+import {
+  nameNewSets,
+  renameInRequests,
+  renameMembers,
+  withoutJointsOn,
+} from "./memberNames";
 import { closeNodeGaps, mapNodeNumbers } from "./nodeNumbers";
 import { withoutTargets } from "./temperatureLoads";
 import {
@@ -312,7 +317,7 @@ export function setWithout(
  * Remove members and every reference to them, so nothing points at a member
  * that is gone: the loads on them go with them, sets and groups drop their
  * ids (a set left empty goes too, as do the `setIds` given), so do the result
- * requests, a restraint goes when no member of its set is left at its node, and
+ * requests and the joints at their ends, a restraint goes when no member of its set is left at its node, and
  * a member that took its orientation from one of them no longer names it.
  */
 function withoutMembers(
@@ -344,7 +349,10 @@ function withoutMembers(
       ),
     member_sets,
   });
-  next = renameInRequests(next, unless(removed), unless(goneSets));
+  next = withoutJointsOn(
+    renameInRequests(next, unless(removed), unless(goneSets)),
+    removed,
+  );
   const cases = data.analysis?.load_cases;
   if (cases?.length) {
     next = withAnalysis(next, {

@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.182"
+    "version": "0.2.184"
   },
   "paths": {},
   "components": {
@@ -551,6 +551,89 @@
           "NONLINEAR"
         ]
       },
+      "AngleCleatsJoint": {
+        "type": "object",
+        "description": "Two angles, one on each side of the beam's web, bolted to the web and to the support.",
+        "required": [
+          "bolts",
+          "rows",
+          "row_pitch",
+          "cleat_height",
+          "cleat_thickness",
+          "leg_on_beam",
+          "leg_on_support",
+          "gauge_on_beam",
+          "gauge_on_support",
+          "beam_end_distance"
+        ],
+        "properties": {
+          "beam_end_distance": {
+            "type": "number",
+            "format": "double",
+            "description": "From the end of the beam to its bolts.",
+            "exclusiveMinimum": 0
+          },
+          "bolts": {
+            "$ref": "#/components/schemas/Bolts"
+          },
+          "cleat_height": {
+            "type": "number",
+            "format": "double",
+            "description": "Height of the angles, along the beam's depth. The rows stand in their middle.",
+            "exclusiveMinimum": 0
+          },
+          "cleat_material": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Omitted: that of the beam.",
+            "minimum": 0
+          },
+          "cleat_thickness": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "gauge_on_beam": {
+            "type": "number",
+            "format": "double",
+            "description": "From the face of the support to the bolts in the web.",
+            "exclusiveMinimum": 0
+          },
+          "gauge_on_support": {
+            "type": "number",
+            "format": "double",
+            "description": "From the beam's web to the bolts in the support.",
+            "exclusiveMinimum": 0
+          },
+          "leg_on_beam": {
+            "type": "number",
+            "format": "double",
+            "description": "Width of the leg on the beam's web.",
+            "exclusiveMinimum": 0
+          },
+          "leg_on_support": {
+            "type": "number",
+            "format": "double",
+            "description": "Width of the leg on the support.",
+            "exclusiveMinimum": 0
+          },
+          "row_pitch": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Bolts above each other, in the web and in each leg on the support alike.",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "Attribution": {
         "type": "object",
         "description": "Free-tier provenance stamp, attached to every result the free solver\nproduces and absent from Premium results.\n\nWhy it lives in the engine rather than in a JS wrapper: the tier is decided\ninside the WASM module, by Ed25519-verifying a solve token against a public\nkey compiled into the binary (`wasm_bindings::verify_solve_token`). Anything\ndownstream of that boundary — a bundler config, a React component, a JSON\npost-processing step — can be edited by whoever ships the page. Minting the\nattribution here means the branded path is the default one, and removing it\nmeans either holding the server's private key or patching and rebuilding a\nWebAssembly binary.\n\nIt is not, and cannot be, an absolute guarantee: anything shipped to a\nbrowser can ultimately be modified. It raises the cost of stripping\nattribution from \"delete a div\" to \"rebuild the engine\", and the licence\ncarries the rest.\n\n`html` and `text` are pre-rendered so a consumer can display the credit\nwithout knowing anything about our brand. `fersAttributionHtml()` in\n`@ferscloud/fers-calculation-web/badge` simply returns `attribution.html`,\nand returns \"\" when the field is absent — so upgrading to Pro white-labels\nwith no code change.",
@@ -598,6 +681,219 @@
           "Z"
         ]
       },
+      "BasePlateJoint": {
+        "type": "object",
+        "description": "A base plate under an I or H column, on concrete.",
+        "required": [
+          "anchors",
+          "anchor_rows",
+          "gauge",
+          "plate_length",
+          "plate_width",
+          "plate_thickness",
+          "flange_weld_throat",
+          "web_weld_throat",
+          "f_ck"
+        ],
+        "properties": {
+          "alpha_cc": {
+            "type": "number",
+            "format": "double",
+            "default": 1.0,
+            "maximum": 1,
+            "exclusiveMinimum": 0
+          },
+          "anchor_rows": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Where the rows of anchors stand, from the column's axis along its depth (local y).",
+            "minItems": 1
+          },
+          "anchors": {
+            "$ref": "#/components/schemas/Bolts"
+          },
+          "anchors_per_row": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Anchors in a row.",
+            "default": 2,
+            "maximum": 2,
+            "minimum": 2
+          },
+          "anchors_take_shear": {
+            "type": "boolean",
+            "description": "Whether the anchors take shear beside the friction. In oversized holes they never do\n(§6.2.2(5)).",
+            "default": true
+          },
+          "e_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Its modulus E_cm, for the stiffness of the base. Omitted: from f_ck (EN 1992-1-1 Table 3.1).",
+            "exclusiveMinimum": 0
+          },
+          "f_ck": {
+            "type": "number",
+            "format": "double",
+            "description": "Cylinder strength of the foundation's concrete, in the model's stress unit.",
+            "exclusiveMinimum": 0
+          },
+          "flange_weld_throat": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "foundation_depth": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "foundation_length": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Size of the foundation, the column in its middle, for the spread of the pressure\n(EN 1992-1-1 §6.7). Without all three the pressure does not spread.",
+            "exclusiveMinimum": 0
+          },
+          "foundation_width": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "friction_coefficient": {
+            "type": "number",
+            "format": "double",
+            "description": "C_f,d between plate and grout, §6.2.2(6).",
+            "default": 0.2,
+            "minimum": 0
+          },
+          "gamma_c": {
+            "type": "number",
+            "format": "double",
+            "default": 1.5,
+            "exclusiveMinimum": 0
+          },
+          "gauge": {
+            "type": "number",
+            "format": "double",
+            "description": "Between the two anchors of a row.",
+            "exclusiveMinimum": 0
+          },
+          "grout_thickness": {
+            "type": "number",
+            "format": "double",
+            "default": 0.0,
+            "minimum": 0
+          },
+          "joint_coefficient": {
+            "type": "number",
+            "format": "double",
+            "description": "β_j of §6.2.5(7).",
+            "default": 0.6666666666666666,
+            "maximum": 1,
+            "exclusiveMinimum": 0
+          },
+          "plate_length": {
+            "type": "number",
+            "format": "double",
+            "description": "Along the column's depth. The column stands in the middle of the plate.",
+            "exclusiveMinimum": 0
+          },
+          "plate_material": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Omitted: that of the column.",
+            "minimum": 0
+          },
+          "plate_thickness": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "plate_width": {
+            "type": "number",
+            "format": "double",
+            "description": "Along its flanges.",
+            "exclusiveMinimum": 0
+          },
+          "web_weld_throat": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "BoltGrade": {
+        "type": "string",
+        "description": "Property class of a bolt or an anchor (EN 1993-1-8 Table 3.1).",
+        "enum": [
+          "4.6",
+          "4.8",
+          "5.6",
+          "5.8",
+          "6.8",
+          "8.8",
+          "10.9"
+        ]
+      },
+      "Bolts": {
+        "type": "object",
+        "description": "Bolts of one size, not preloaded (category A in shear, D in tension).",
+        "required": [
+          "diameter"
+        ],
+        "properties": {
+          "diameter": {
+            "type": "number",
+            "format": "double",
+            "description": "Nominal diameter: 0.020 for an M20 in a model in metres. M12, M14, M16, M18, M20,\nM22, M24, M27, M30 or M36.",
+            "exclusiveMinimum": 0
+          },
+          "grade": {
+            "$ref": "#/components/schemas/BoltGrade"
+          },
+          "hole_diameter": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Omitted: a normal round hole, 1 mm larger up to M14, 2 mm up to M24, 3 mm above.",
+            "exclusiveMinimum": 0
+          },
+          "threads_in_shear_plane": {
+            "type": "boolean",
+            "description": "Whether the thread, and not the shank, lies in the shear plane.",
+            "default": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "BraceEnd": {
+        "type": "string",
+        "description": "How a brace is bolted to its gusset.",
+        "enum": [
+          "AngleLeg",
+          "Plate"
+        ]
+      },
       "BucklingAnalysisSettings": {
         "type": "object",
         "description": "Request for a linear (eigenvalue) buckling analysis: solve\n`K·φ = λ·(−K_g)·φ` where `K_g` is the geometric stiffness from the\nreference load's first-order stress state. Reports the lowest positive\ncritical load factors `α_cr = λ` and their buckling mode shapes.\n\nExactly one reference form must be given: `reference` (single),\n`references` (explicit list), or `all_combinations: true` (every load\ncombination in the model). With more than one effective reference, each\nruns as its own analysis — its own StiffnessCurve support/hinge\nlinearization and its own geometric stiffness — and the per-reference\nresults are reported in `results.buckling_runs` (with\n`results.buckling` carrying the first successful run for backward\ncompatibility).\n\n**The eigenvalue is mesh-sensitive, unlike the rest of the bundle.**\nReactions and the internal forces recovered along a member come out exact on\none element for a straight prismatic member; α_cr does not. A buckling\nhalf-wave cannot form on a single cubic element — its consistent geometric\nstiffness gives `12EI/L²` against Euler's `π²EI/L²`, so α_cr comes out about\n**21 % high, which is unconservative**. Two elements per member are within\n0.75 %, four within 0.05 %. Mesh compressed members into at least four\nelements, or set `elements_per_member` to have this analysis do it; the solve\nstays in the millisecond range. A run left on one element\nraises `buckling_unrefined_mesh` in [`crate::models::results::modalresult::BucklingResults::warnings`].\n\n`K_g` holds each beam's axial force, bending moments and torque, so a beam\nin bending buckles sideways with a twist (lateral torsional buckling) where\nnothing holds it. That mode needs more elements than a column's: about 1.5 %\nhigh on six, 0.4 % on twelve, and a beam left as one element between\nsupports that hold its twist does not show it at all\n(`buckling_bending_unrefined`). A distributed load or member point load\nwith an `offset` counts with its height above the shear centre, along the\nload: on a top flange it lowers the factor, on a bottom flange it raises\nit. Any other load counts as acting at the shear centre. The monosymmetry\nterm of a section bent in its plane of symmetry is not included.\n\nA beam in bending whose twist the model does not hold has no lateral\ntorsional strength: it turns about its own axis as a whole, at a factor\nthat can lie far below the frame's, and those modes then come first.\n`buckling_twist_unheld` names such members. They lie on a straight line of\nmembers that the supports, members and release springs joined to it hold\nagainst turning with less than 10 % of the line's own torsional stiffness\nbetween them, `G·J` over their spacing: the line then turns at a tenth or\nless of the factor it reaches with its twist held there. A line whose\nturn, with the height of its loads counted, would come above ten times the\nlowest factor found is left out. What holds\na line is read with the parts joined to it held themselves, so a line on\nparts that turn with it can go unnamed. A caller that reads the lowest\nfactor as the frame's holds the twist in the model, picks the mode by\n`participation_by_member_set`, or sets `include_moment_terms` to false.",
@@ -627,7 +923,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether `K_g` holds each beam's bending moments and torque beside its\naxial force. Omitted or true: it does, and a beam in bending buckles\nsideways with a twist. false: axial forces only, as before 0.2.138. No\nlateral torsional buckling is found then, the height of a load with an\n`offset` does not count, and a beam in bending whose twist the model\ndoes not hold (`buckling_twist_unheld`) does not give the lowest\nfactor. A section's shear-centre offset counts either way."
+            "description": "Whether `K_g` holds each beam's bending moments and torque beside its\naxial force. Omitted or true: it does, and a beam in bending buckles\nsideways with a twist, but for one that can spin about its own axis with\nthe joints at its ends (`buckling_twist_free`): its bending would turn it\nover under any load, so it is left out. false: axial forces only, as\nbefore 0.2.138. No lateral torsional buckling is found then, the height of\na load with an `offset` does not count, and a beam in bending whose twist\nthe model does not hold (`buckling_twist_unheld`) does not give the lowest\nfactor. A section's shear-centre offset counts either way."
           },
           "max_iterations": {
             "type": [
@@ -1157,9 +1453,46 @@
               }
             },
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "Ec3Joint"
+            ],
+            "properties": {
+              "Ec3Joint": {
+                "$ref": "#/components/schemas/Ec3JointSpec"
+              }
+            },
+            "additionalProperties": false
           }
         ],
         "description": "The evaluator kind. Open union — new codes add variants; the\nresult/report/colour layer is identical for every variant."
+      },
+      "ColumnStiffeners": {
+        "type": "object",
+        "description": "Transverse stiffeners between the column's flanges, a pair at a level.",
+        "required": [
+          "thickness"
+        ],
+        "properties": {
+          "at_bottom_flange": {
+            "type": "boolean",
+            "description": "At the beam's flange, or the haunch's, on the side of its local −y.",
+            "default": true
+          },
+          "at_top_flange": {
+            "type": "boolean",
+            "description": "At the beam's flange on the side of its local +y.",
+            "default": true
+          },
+          "thickness": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "ConcreteProperties": {
         "type": "object",
@@ -1524,6 +1857,34 @@
         },
         "additionalProperties": false
       },
+      "Ec3JointSpec": {
+        "type": "object",
+        "description": "Built-in EN 1993-1-8 check of a joint, at the member ends that `applies_to` names\n(`MemberEnds`): bolts, plates, welds and the member that carries the end, from the forces at\nthat end in each combination.\n\nA force that the joint is not made for (bending about the weak axis, torsion) gives no\nverdict where it is not negligible. The solve does not read the joint: an end plate and a base\nplate report their stiffness S_j,ini, for the member's hinge. Not covered: preloaded bolts that\nmay not slip, fatigue, hollow sections as the support (§7).",
+        "required": [
+          "joint"
+        ],
+        "properties": {
+          "gamma_m0": {
+            "type": "number",
+            "format": "double",
+            "default": 1.0
+          },
+          "gamma_m1": {
+            "type": "number",
+            "format": "double",
+            "default": 1.0
+          },
+          "gamma_m2": {
+            "type": "number",
+            "format": "double",
+            "default": 1.25
+          },
+          "joint": {
+            "$ref": "#/components/schemas/JointDesign"
+          }
+        },
+        "additionalProperties": false
+      },
       "Ec3SectionParams": {
         "type": "object",
         "description": "EN 1993-1-1 (steel) design parameters for a section, as the engineer gives them.",
@@ -1842,6 +2203,124 @@
         ],
         "description": "Which load drives the reference stress state for a linear buckling analysis.\nIts first-order member axial forces scale linearly with the load, so the\nreturned eigenvalue is the critical load factor `α_cr` directly."
       },
+      "EndPlateJoint": {
+        "type": "object",
+        "description": "An end plate, flush or extended, with two bolts in each row. Levels count from the outer\nface of the beam's flange on the side of its local +y (the top of a beam drawn with Y up),\ndownwards.",
+        "required": [
+          "bolts",
+          "row_levels",
+          "gauge",
+          "plate_width",
+          "plate_thickness",
+          "flange_weld_throat",
+          "web_weld_throat"
+        ],
+        "properties": {
+          "bolts": {
+            "$ref": "#/components/schemas/Bolts"
+          },
+          "column_beyond_top": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "From the beam's top flange to the end of the column above it. Omitted: a column that\nstops at the node ends level with the end plate."
+          },
+          "column_stiffeners": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ColumnStiffeners"
+              }
+            ]
+          },
+          "connects_to": {
+            "$ref": "#/components/schemas/EndPlateSupport"
+          },
+          "extension_bottom": {
+            "type": "number",
+            "format": "double",
+            "description": "What it stands out below the bottom flange, or below the haunch.",
+            "default": 0.0,
+            "minimum": 0
+          },
+          "extension_top": {
+            "type": "number",
+            "format": "double",
+            "description": "What the plate stands out above the top flange.",
+            "default": 0.0,
+            "minimum": 0
+          },
+          "flange_weld_throat": {
+            "type": "number",
+            "format": "double",
+            "description": "Throat of the fillet welds along the flanges.",
+            "exclusiveMinimum": 0
+          },
+          "gauge": {
+            "type": "number",
+            "format": "double",
+            "description": "Between the two bolts of a row.",
+            "exclusiveMinimum": 0
+          },
+          "haunch": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Haunch"
+              }
+            ]
+          },
+          "plate_material": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Omitted: that of the beam.",
+            "minimum": 0
+          },
+          "plate_thickness": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "plate_width": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "row_levels": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "The level of each row, from the top. Negative: above the top flange, where one row can be.",
+            "minItems": 1
+          },
+          "web_weld_throat": {
+            "type": "number",
+            "format": "double",
+            "description": "Throat of the fillet welds along the web.",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "EndPlateSupport": {
+        "type": "string",
+        "description": "What an end plate is bolted to.",
+        "enum": [
+          "ColumnFlange",
+          "EndPlate"
+        ]
+      },
       "EntityGroup": {
         "type": "object",
         "description": "Generic, calculation-agnostic grouping of model entities for UI /\nvisualization.  Metadata only — ignored by the solver, surfaced in the\nOpenAPI schema for consumers (mirrors `WorkPlane`/`WorkAxis`).  A group may\nreference any mix of entity kinds via the typed id lists below; each list\ndefaults to empty.",
@@ -1975,6 +2454,32 @@
                 "type": "string",
                 "enum": [
                   "MemberSet"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "The joint at one end of a member.",
+            "required": [
+              "member_id",
+              "end",
+              "type"
+            ],
+            "properties": {
+              "end": {
+                "$ref": "#/components/schemas/MemberEnd"
+              },
+              "member_id": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "MemberEnd"
                 ]
               }
             },
@@ -2130,6 +2635,30 @@
               },
               "value": {
                 "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "The ends of members, for a joint check (`Ec3Joint`) and for that alone.",
+            "required": [
+              "ends",
+              "type"
+            ],
+            "properties": {
+              "ends": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/MemberEndRef"
+                },
+                "minItems": 1
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "MemberEnds"
+                ]
               }
             },
             "additionalProperties": false
@@ -2572,6 +3101,214 @@
           "E"
         ]
       },
+      "GussetJoint": {
+        "type": "object",
+        "description": "A brace bolted to a gusset plate that is welded along one edge.",
+        "required": [
+          "bolts",
+          "rows",
+          "brace_end",
+          "connected_width",
+          "connected_thickness",
+          "brace_end_distance",
+          "brace_edge_distance",
+          "gusset_thickness",
+          "gusset_end_distance",
+          "gusset_edge_distance",
+          "gusset_free_length",
+          "weld_length",
+          "weld_throat"
+        ],
+        "properties": {
+          "bolts": {
+            "$ref": "#/components/schemas/Bolts"
+          },
+          "brace_edge_distance": {
+            "type": "number",
+            "format": "double",
+            "description": "Across the brace, from the bolts to the nearest edge of the connected part.",
+            "exclusiveMinimum": 0
+          },
+          "brace_end": {
+            "$ref": "#/components/schemas/BraceEnd"
+          },
+          "brace_end_distance": {
+            "type": "number",
+            "format": "double",
+            "description": "Along the brace, from its end to the first bolt.",
+            "exclusiveMinimum": 0
+          },
+          "brace_free_length": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Along a `Plate` from its last bolt to the brace: what buckles. Needed where the brace is\npushed.",
+            "exclusiveMinimum": 0
+          },
+          "connected_thickness": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "connected_width": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "gusset_edge_distance": {
+            "type": "number",
+            "format": "double",
+            "description": "Across the brace, from the bolts to the gusset's nearest edge.",
+            "exclusiveMinimum": 0
+          },
+          "gusset_end_distance": {
+            "type": "number",
+            "format": "double",
+            "description": "Along the brace, from the last bolt to the gusset's edge.",
+            "exclusiveMinimum": 0
+          },
+          "gusset_free_length": {
+            "type": "number",
+            "format": "double",
+            "description": "Along the brace, from the bolt nearest the weld to the weld: what buckles.",
+            "exclusiveMinimum": 0
+          },
+          "gusset_material": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Omitted: that of the brace.",
+            "minimum": 0
+          },
+          "gusset_thickness": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "line_pitch": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Distance across the brace; needed with more than one line.",
+            "exclusiveMinimum": 0
+          },
+          "lines": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Bolts beside each other, across the brace.",
+            "default": 1,
+            "minimum": 1
+          },
+          "row_pitch": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Distance along the brace; needed with more than one row.",
+            "exclusiveMinimum": 0
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Bolts behind each other, along the brace.",
+            "minimum": 1
+          },
+          "shear_planes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "2 where the brace is two parts, one on each side of the gusset, or a fork.",
+            "default": 1,
+            "maximum": 2,
+            "minimum": 1
+          },
+          "weld_angle": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Between the brace and the welded edge, in degrees: 90 where the brace stands square on it.\nOmitted: the angle that is worst for the weld.",
+            "maximum": 90,
+            "minimum": 0
+          },
+          "weld_eccentricity": {
+            "type": "number",
+            "format": "double",
+            "description": "Along the welded edge, from its middle to where the brace's axis meets it.",
+            "default": 0.0,
+            "minimum": 0
+          },
+          "weld_length": {
+            "type": "number",
+            "format": "double",
+            "description": "Length of the welded edge.",
+            "exclusiveMinimum": 0
+          },
+          "weld_throat": {
+            "type": "number",
+            "format": "double",
+            "description": "Throat of the fillet weld on each side of the gusset.",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "Haunch": {
+        "type": "object",
+        "description": "A deeper end of the beam: a flange and a web below its bottom flange (or above its top one).",
+        "required": [
+          "depth",
+          "length",
+          "flange_thickness",
+          "web_thickness"
+        ],
+        "properties": {
+          "depth": {
+            "type": "number",
+            "format": "double",
+            "description": "What it adds to the beam's depth at the end plate, its flange included.",
+            "exclusiveMinimum": 0
+          },
+          "flange_thickness": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "flange_width": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Omitted: the beam's flange width.",
+            "exclusiveMinimum": 0
+          },
+          "length": {
+            "type": "number",
+            "format": "double",
+            "description": "Along the beam.",
+            "exclusiveMinimum": 0
+          },
+          "on_top": {
+            "type": "boolean",
+            "description": "On the side of the beam's local +y instead of −y.",
+            "default": false
+          },
+          "web_thickness": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "HingeDofLabel": {
         "type": "string",
         "description": "Local member-hinge DOF label (member local axes).",
@@ -2629,9 +3366,74 @@
           "AnnexB"
         ]
       },
+      "JointDesign": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "ShearPlate"
+            ],
+            "properties": {
+              "ShearPlate": {
+                "$ref": "#/components/schemas/ShearPlateJoint"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "AngleCleats"
+            ],
+            "properties": {
+              "AngleCleats": {
+                "$ref": "#/components/schemas/AngleCleatsJoint"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "Gusset"
+            ],
+            "properties": {
+              "Gusset": {
+                "$ref": "#/components/schemas/GussetJoint"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "EndPlate"
+            ],
+            "properties": {
+              "EndPlate": {
+                "$ref": "#/components/schemas/EndPlateJoint"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "BasePlate"
+            ],
+            "properties": {
+              "BasePlate": {
+                "$ref": "#/components/schemas/BasePlateJoint"
+              }
+            },
+            "additionalProperties": false
+          }
+        ],
+        "description": "The joint: exactly one kind."
+      },
       "LateralForceResults": {
         "type": "object",
-        "description": "Lateral-force (equivalent static) method results (§4.3.3.2). Without a\n`stiffness_reference` they are what the earthquake adds to the structure at\nrest under the pretension of its ties and struts.",
+        "description": "Lateral-force (equivalent static) method results (§4.3.3.2). Without a\n`stiffness_reference` they are what the earthquake adds to the structure at\nrest under the pretension of its ties and struts. A set whose forces drive a\nmechanism carries the error `singular_model`, and one whose reactions miss a part\nof its forces `reactions_miss_load`; `warnings` repeats both.",
         "required": [
           "per_direction",
           "combined"
@@ -3393,7 +4195,7 @@
       },
       "MemberEnd": {
         "type": "string",
-        "description": "One end of a member, for the blocks that report a value at each end.",
+        "description": "One end of a member: for the blocks that report a value at each end, and for a joint.",
         "enum": [
           "start",
           "end"
@@ -3422,6 +4224,35 @@
           "Z": {
             "type": "number",
             "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MemberEndRef": {
+        "type": "object",
+        "description": "The end of a member that a joint check looks at.",
+        "required": [
+          "member_id",
+          "end"
+        ],
+        "properties": {
+          "end": {
+            "$ref": "#/components/schemas/MemberEnd",
+            "description": "`start` at the member's `start_node_id`, `end` at its `end_node_id`."
+          },
+          "member_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "supporting_member": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The column or beam that carries this end. Without it the check takes the one\nline of members that crosses the end at its node, and says so when there are more.",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -7542,6 +8373,99 @@
             }
           }
         }
+      },
+      "ShearPlateJoint": {
+        "type": "object",
+        "description": "A fin plate: welded to the support, bolted to the web of the beam, for shear.",
+        "required": [
+          "bolts",
+          "rows",
+          "row_pitch",
+          "plate_height",
+          "plate_width",
+          "plate_thickness",
+          "plate_edge_distance",
+          "beam_end_distance",
+          "weld_throat"
+        ],
+        "properties": {
+          "beam_end_distance": {
+            "type": "number",
+            "format": "double",
+            "description": "From the end of the beam to its first line of bolts.",
+            "exclusiveMinimum": 0
+          },
+          "bolts": {
+            "$ref": "#/components/schemas/Bolts"
+          },
+          "column_pitch": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Distance between the vertical lines; needed with more than one.",
+            "exclusiveMinimum": 0
+          },
+          "columns": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Vertical lines of bolts.",
+            "default": 1,
+            "minimum": 1
+          },
+          "plate_edge_distance": {
+            "type": "number",
+            "format": "double",
+            "description": "From the last line of bolts to the plate's free edge.",
+            "exclusiveMinimum": 0
+          },
+          "plate_height": {
+            "type": "number",
+            "format": "double",
+            "description": "Height of the plate, along the beam's depth. The rows stand in its middle.",
+            "exclusiveMinimum": 0
+          },
+          "plate_material": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Omitted: that of the beam.",
+            "minimum": 0
+          },
+          "plate_thickness": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "plate_width": {
+            "type": "number",
+            "format": "double",
+            "description": "From the face of the support to the plate's free edge.",
+            "exclusiveMinimum": 0
+          },
+          "row_pitch": {
+            "type": "number",
+            "format": "double",
+            "description": "Their distance from each other.",
+            "exclusiveMinimum": 0
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Bolts above each other.",
+            "minimum": 1
+          },
+          "weld_throat": {
+            "type": "number",
+            "format": "double",
+            "description": "Throat of the fillet weld on each side of the plate.",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "SolveFailure": {
         "type": "object",
