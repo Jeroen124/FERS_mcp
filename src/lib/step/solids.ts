@@ -14,6 +14,7 @@ import type {
   V3,
 } from "~/lib/ifc/types";
 
+import type { StepMaterial } from "./assembly";
 import type { BodyRead } from "./brep";
 import { bodiesTouched, joinByContact, type JointBody } from "./joints";
 import { APPROX, flatName, roundName, tubeName } from "./outlineName";
@@ -26,6 +27,7 @@ export type { StepBody };
 export interface ReadSolid {
   name: string;
   read: BodyRead;
+  material?: StepMaterial;
   /** Points on its edges: what it touches, when it is not a member. */
   points?: () => V3[];
   /** Its vertices and points along its curved edges: its convex hull. */
@@ -316,7 +318,7 @@ export function solidsToExtract(
       end: madd(centre, d, t1),
       depthDir: Y,
       profileKey: profile.key,
-      materialName: null,
+      materialName: solids[index]!.material?.name ?? null,
     });
     bodies.push({
       name,
@@ -413,6 +415,10 @@ export function solidsToExtract(
     });
   }
 
+  const densities: Record<string, number[]> = {};
+  for (const { material: m } of solids)
+    if (m?.density) (densities[m.name] ??= []).push(m.density);
+
   const skippedList: IfcSkipped[] = [...skipped].map(([reason, count]) => ({
     ifcClass: "Solid",
     reason,
@@ -427,6 +433,7 @@ export function solidsToExtract(
       skipped: skippedList,
       hasStructuralAnalysisModel: false,
       links,
+      densities,
     },
     bodies,
     contactEnds: contacts.length,

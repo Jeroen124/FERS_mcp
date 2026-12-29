@@ -6,7 +6,7 @@
 // in mcpStepTool.ts.
 
 import { toAnalysisModel } from "~/lib/ifc/toAnalysisModel";
-import type { ImportOptions } from "~/lib/ifc/types";
+import type { ImportOptions, ImportReport } from "~/lib/ifc/types";
 import { describeModel } from "~/lib/mcp-modelBuilders";
 import {
   fail,
@@ -31,12 +31,12 @@ import {
   nearestCatalogueName,
 } from "~/lib/step/catalogueMatch";
 import { Part21Error } from "~/lib/step/part21";
-import { readStep } from "~/lib/step/readStep";
+import { extractStep, loadStep, upAxisOf } from "~/lib/step/readStep";
 
 import { stepReadOptions, type ImportStepArgs } from "./mcpStepTool";
 
 type StepFileOutcome =
-  | { ok: true; fileName: string; step: StepExtract }
+  | { ok: true; fileName: string; step: StepExtract; up: UpAxis }
   | { ok: false; error: string };
 
 const BODY_REASON: Record<
@@ -53,6 +53,49 @@ const BODY_REASON: Record<
   "ends-differ": "its two ends have different sections",
   unreadable: "could not be read",
 };
+
+/** Height, and the two sides in plan, of the members as read [m]. */
+function sizeOf({ members }: StepExtract["extract"]) {
+  const side = (axis: 0 | 1 | 2) => {
+    const at = members.flatMap((m) => [m.start[axis], m.end[axis]]);
+    return mm(Math.max(...at) - Math.min(...at)) / 1000;
+  };
+  return { height: side(2), plan: [side(0), side(1)] };
+}
+
+function linkedParts(report: ImportReport): string {
+  const counts = new Map<string, number>();
+  for (const { parts } of report.links)
+    for (const p of parts)
+      counts.set(p.name, (counts.get(p.name) ?? 0) + p.count);
+  const rows = [...counts].map(([name, n]) => `${n} × ${name.slice(0, 40)}`);
+  return rows.slice(0, 10).join(", ") + (rows.length > 10 ? ", …" : "");
+}
+
+function materialNotes({ materials }: ImportReport): string[] {
+  const out: string[] = [];
+  const short = (name: string | null) => (name ?? "").slice(0, 40);
+  const unnamed = materials.find((m) => !m.name);
+  if (unnamed) {
+    const bars = materials.reduce((n, m) => n + m.members, 0);
+    out.push(
+      `The file names no material for ${unnamed.members} of ${bars} bars: ${unnamed.used} is assumed.`,
+    );
+  }
+  const other = materials.filter((m) => m.otherDensity);
+  if (other.length)
+    out.push(
+      `Another material than the file's: ${other.map((m) => `${short(m.name)} (${Math.round(m.otherDensity!)} kg/m³) is read as ${m.used}`).join("; ")}. Weight, stiffness and strength are then wrong: give those members their own material before you use a result.`,
+    );
+  const graded = materials.filter(
+    (m) => m.name && m.assumed && !m.otherDensity,
+  );
+  if (graded.length)
+    out.push(
+      `No grade could be read from ${graded.map((m) => `${short(m.name)} (${m.used} is used)`).join(", ")}: the strength is an assumption, and can be too high.`,
+    );
+  return out;
+}
 
 function bodiesLeftOut(bodies: StepBody[]) {
   const counts = new Map<string, number>();
@@ -118,7 +161,18 @@ export async function importStep(
 
   const groups = connectedGroups(step, model, report);
   const loose = groups.filter((g) => !g.held).length;
-  const stepNotes = notes(report, options, "exclude_profiles brings");
+  const size = sizeOf(extract);
+  const assumedMaterials = report.materials
+    .filter((m) => m.assumed)
+    .map((m) => ({ in_file: m.name, used: m.used, bars: m.members }));
+  const stepNotes = [
+    ...materialNotes(report),
+    ...notes(report, options, "exclude_profiles brings"),
+  ];
+  if (!args.up_axis)
+    stepNotes.unshift(
+      `${up} is taken as up${up === "Z" ? ", as 3D Builds draws" : ""}: the frame stands ${size.height} m tall on ${size.plan.join(" × ")} m. If it lies on its side, import again with up_axis '${up === "Z" ? "Y" : "Z"}'.`,
+    );
   if (loose)
     stepNotes.push(
       `${loose} of ${groups.length} welded groups have no support, directly or through rigid links: the model is a mechanism until they are connected (build_model or set_support).${welded ? " A frame drawn on centre lines whose members do not touch, such as a building, joins with welded false." : ""}`,
@@ -129,7 +183,7 @@ export async function importStep(
     );
   if (report.links.length)
     stepNotes.push(
-      "Rigid links stand in for parts that join welded groups (bolts, pins, bearings). Where one turns, release the link's end with set_member.",
+      `Rigid links stand in for parts that join welded groups: ${linkedParts(report)}. Where one turns, release the link's end with set_member. Where one carries load itself, such as a shelf board, put a member in the link's place.`,
     );
 
   return {
@@ -147,6 +201,7 @@ export async function importStep(
         solids_in_file: step.bodies.length,
         assumed: {
           up_axis: up,
+          height_m: size.height,
           joints: welded
             ? "welded: on the drawn lines, joined where members touch"
             : "building rules: ends this close meet, braces reach their joints",
@@ -161,6 +216,9 @@ export async function importStep(
           joint_gap_mm: mm(options.gap),
           loads:
             "self weight only: load case 1, an SLS combination at 1.0 and a ULS combination at 1.5",
+          ...(assumedMaterials.length
+            ? { material_grades: assumedMaterials }
+            : {}),
         },
         moved: {
           member_ends_to_joints: report.movedEnds,
@@ -196,7 +254,7 @@ export async function importStep(
 function readStepBytes(
   bytes: Uint8Array,
   fileName: string,
-  read: { up: "Y" | "Z"; roundBars: boolean },
+  read: { up?: UpAxis; roundBars: boolean },
 ): StepFileOutcome {
   const kind = sniff(bytes);
   if (kind === "ifc")
@@ -214,11 +272,14 @@ function readStepBytes(
   try {
     // Part 21 is ASCII; names may carry Latin-1 or UTF-8.
     const text = new TextDecoder("utf-8").decode(bytes);
+    const file = loadStep(text);
+    const up = upAxisOf(file, read.up);
     return {
       ok: true,
       fileName,
-      step: readStep(text, {
-        up: read.up,
+      up,
+      step: extractStep(file, {
+        up,
         match: nearestCatalogueName,
         near: nearbyCatalogueName,
         roundBars: read.roundBars,
@@ -254,7 +315,7 @@ export async function importStepFile(
     result: await importStep(
       read.step,
       read.fileName,
-      how.up,
+      read.up,
       args as ImportStepArgs,
     ),
   };

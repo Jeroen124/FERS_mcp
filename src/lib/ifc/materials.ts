@@ -139,7 +139,10 @@ export function resolveMaterial(raw: string | null): ResolvedMaterial {
     return concrete(30, 37, true);
 
   if (
-    /TIMBER|WOOD|HOUT|HOLZ|BOIS|GLULAM|\bGL\s?\d\d|\bC(16|18|24)\b/.test(name)
+    !/STEEL|STAHL|STAAL|ACIER/.test(name) &&
+    /TIMBER|WOOD|HOUT|HOLZ|BOIS|GLULAM|\bGL\s?\d\d|\bC(16|18|24)\b|\b(PINE|SPRUCE|FIR|LARCH|CEDAR|OAK|BEECH)\b/.test(
+      name,
+    )
   )
     return {
       name: "Timber C24",
@@ -151,7 +154,8 @@ export function resolveMaterial(raw: string | null): ResolvedMaterial {
       assumed: !/\bC24\b/.test(name),
     };
 
-  if (/ALU/.test(name))
+  // "6061-T6" is a whole material name in a CAD file.
+  if (/ALU|\b[67]\d{3}\s?-?\s?T\d/.test(name))
     return {
       name: "Aluminium 6061-T6",
       e_mod: 69e9,

@@ -13,7 +13,7 @@ const STEP_RETURNS =
 
 const STEP_READ_ASSUMED = `READ: straight solids of one section (tubes, beams, angles, channels, flats) become members, with the section from the end face's exact outline, matched to the library where the size agrees. Plates, lugs, bolts, curved and tapered parts are left out and counted. Units become m and N, the model is moved to the origin.
 
-ASSUMED, unless the options say otherwise: Y is up in the file (SolidWorks and Inventor draw so; up_axis 'Z' otherwise); welded joints: members stay on their drawn lines, joined where they touch or within 5 mm, with rigid offsets where axes miss; the lowest ends hinged; parts the import leaves out that join two welded groups become rigid links. ${IMPORT_ASSUMED}`;
+ASSUMED, unless the options say otherwise: Y is up in the file, or Z in one from Claude's 3D Builds (else set up_axis); welded joints: members stay on their drawn lines, joined where they touch or within 5 mm, with rigid offsets where axes miss; the lowest ends hinged; parts the import leaves out that join two welded groups become rigid links. ${IMPORT_ASSUMED}`;
 
 /** The local server's import_step: a file on this computer. */
 export const importStepToolDoc = (maxMb: number) =>
@@ -40,7 +40,9 @@ export interface ImportStepArgs {
 /** The read options, which the host needs before it reads the file. */
 export function stepReadOptions(
   args: ImportStepArgs,
-): { ok: true; up: UpAxis; roundBars: boolean } | { ok: false; error: string } {
+):
+  | { ok: true; up?: UpAxis; roundBars: boolean }
+  | { ok: false; error: string } {
   const raw =
     typeof args.up_axis === "string" ? args.up_axis.trim().toUpperCase() : "";
   if (raw && raw !== "Y" && raw !== "Z")
@@ -50,7 +52,7 @@ export function stepReadOptions(
     };
   return {
     ok: true,
-    up: raw === "Z" ? "Z" : "Y",
+    up: raw === "Y" || raw === "Z" ? raw : undefined,
     roundBars: args.round_bars === true || args.round_bars === "true",
   };
 }

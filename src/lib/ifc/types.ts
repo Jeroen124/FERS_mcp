@@ -117,6 +117,8 @@ export interface IfcExtract {
   /** The file also carries an analysis model, which this version does not read. */
   hasStructuralAnalysisModel: boolean;
   links?: PartLink[];
+  /** The densities the file gives a material, by its name [kg/m³]. */
+  densities?: Record<string, number[]>;
 }
 
 export type BaseSupport = "hinged" | "fixed" | "none";
@@ -206,6 +208,8 @@ export interface MaterialReport {
   /** No grade could be read from the name, so this one was assumed. */
   assumed: boolean;
   members: number;
+  /** The file's own density, where `used` is far off it: another material [kg/m³]. */
+  otherDensity?: number;
 }
 
 export interface ImportReport {

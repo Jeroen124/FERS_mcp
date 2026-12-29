@@ -118,8 +118,8 @@ const PREFIX: Record<string, number> = {
   NANO: 1e-9,
 };
 
-/** Metres per unit of a LENGTH_UNIT: SI with a prefix, or converted (an inch is 25.4 mm). */
-function lengthUnit(
+/** SI size of a unit, metre or gram: SI with a prefix, or converted (an inch is 25.4 mm). */
+function unitSize(
   ents: Entities,
   ref: number | null,
   depth = 0,
@@ -140,7 +140,7 @@ function lengthUnit(
     const m = ents.get(asRef(conv.args[1]) ?? -1);
     if (!m) return null;
     const value = asNumber(m.args[0]);
-    const base = lengthUnit(ents, asRef(m.args[1]), depth + 1);
+    const base = unitSize(ents, asRef(m.args[1]), depth + 1);
     return value != null && base != null ? value * base : null;
   }
   return null;
@@ -163,7 +163,7 @@ export class StepUnitCache {
     for (const u of units) {
       const e = this.ents.get(asRef(u) ?? -1);
       if (!part(e, "LENGTH_UNIT")) continue;
-      scale = lengthUnit(this.ents, asRef(u)) ?? scale;
+      scale = unitSize(this.ents, asRef(u)) ?? scale;
       break;
     }
     this.byContext.set(ctx, scale);
@@ -178,6 +178,12 @@ const SOLIDS = new Set([
   "SHELL_BASED_SURFACE_MODEL",
 ]);
 
+export interface StepMaterial {
+  name: string;
+  /** [kg/m³] */
+  density: number | null;
+}
+
 export interface PlacedSolid {
   /** Id of the solid's entity. */
   id: number;
@@ -186,6 +192,70 @@ export interface PlacedSolid {
   frame: Frame;
   /** Metres per unit of the representation the solid is in. */
   scale: number;
+  material?: StepMaterial;
+}
+
+/**
+ * kg/m³ of a density written with a DERIVED_UNIT, such as 0.42 g/cm³. Older
+ * Inventor files write the length with +3 for −3: its sign says nothing here.
+ */
+function densityOf(ents: Entities, item: Entity | undefined): number | null {
+  const value = asNumber(item?.args[1]);
+  const unitOf = ents.get(asRef(item?.args[2]) ?? -1);
+  if (value == null || unitOf?.type !== "DERIVED_UNIT") return null;
+  let factor = 1;
+  for (const ref of asList(unitOf.args[0])) {
+    const element = ents.get(asRef(ref) ?? -1);
+    const base = asRef(element?.args[0]);
+    const power = asNumber(element?.args[1]);
+    const size = unitSize(ents, base);
+    if (size == null || power == null) return null;
+    factor *= part(ents.get(base!), "MASS_UNIT")
+      ? size / 1000
+      : size ** -Math.abs(power);
+  }
+  return value * factor;
+}
+
+/**
+ * Product definition → the material CAD programs write with it: a
+ * PROPERTY_DEFINITION 'material property' whose representations are named
+ * 'material name' and 'density'.
+ */
+function materialsByProduct(
+  ents: Entities,
+  ids: number[],
+  pdsOf: Map<number, number>,
+): Map<number, StepMaterial> {
+  const names = new Map<number, string>();
+  const densities = new Map<number, number>();
+  for (const id of ids) {
+    const e = ents.get(id)!;
+    const of = asRef(ents.get(asRef(e.args[0]) ?? -1)?.args[2]);
+    const rep = ents.get(asRef(e.args[1]) ?? -1);
+    if (of == null || !rep) continue;
+    const pd = pdsOf.get(of) ?? of;
+    const what = asString(rep.args[0]).toLowerCase();
+    const item = ents.get(asRef(asList(rep.args[1])[0]) ?? -1);
+    if (what === "material name") {
+      // Most write the name twice; some an id first, then the material.
+      const name = [
+        ...new Set([asString(item?.args[0]), asString(item?.args[1])]),
+      ]
+        .filter(Boolean)
+        .join(" ");
+      if (name && !names.has(pd)) names.set(pd, name);
+    } else if (what === "density") {
+      const density = densityOf(ents, item);
+      if (density) densities.set(pd, density);
+    }
+  }
+  return new Map(
+    [...names].map(([pd, name]) => [
+      pd,
+      { name, density: densities.get(pd) ?? null },
+    ]),
+  );
 }
 
 /**
@@ -209,6 +279,11 @@ export function placedSolids(ents: Entities): PlacedSolid[] {
     const def = asRef(ents.get(id)!.args[2]);
     if (def != null) pdsOf.set(id, def);
   }
+  const materialOf = materialsByProduct(
+    ents,
+    all("PROPERTY_DEFINITION_REPRESENTATION"),
+    pdsOf,
+  );
   // Product definition → its shape representations.
   const repsOfPd = new Map<number, number[]>();
   for (const id of all("SHAPE_DEFINITION_REPRESENTATION")) {
@@ -439,7 +514,10 @@ export function placedSolids(ents: Entities): PlacedSolid[] {
 
   const walkPd = (pd: number, frame: Frame, label: string, depth: number) => {
     if (depth > 32) return;
+    const first = out.length;
     for (const rep of repsOfPd.get(pd) ?? []) walkRep(rep, frame, label, depth);
+    const material = materialOf.get(pd);
+    if (material) for (const s of out.slice(first)) s.material = material;
     for (const c of children.get(pd) ?? []) {
       const childLabel = productName(ents, c.child) || c.name || label;
       walkPd(c.child, compose(frame, c.frameOf()), childLabel, depth + 1);

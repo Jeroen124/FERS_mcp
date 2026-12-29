@@ -213,6 +213,9 @@ function planLinks(
   return plan;
 }
 
+/** A stand-in material this far off the file's own density is another material. */
+const DENSITY_TOLERANCE = 0.25;
+
 export function toAnalysisModel(
   extract: IfcExtract,
   partial: Partial<ImportOptions>,
@@ -780,7 +783,11 @@ export function toAnalysisModel(
     storeys: [...onStorey.entries()].map(([name, bars]) => ({ name, bars })),
     materials: [...materialUse.values()].map((u) => {
       const row = materials.find((x) => x.id === u.id)!;
+      const otherDensity = extract.densities?.[u.raw ?? ""]?.find(
+        (d) => Math.abs(row.density / d - 1) > DENSITY_TOLERANCE,
+      );
       return {
+        ...(otherDensity ? { otherDensity } : {}),
         name: u.raw,
         used: row.name,
         assumed: resolveMaterial(u.raw).assumed,
