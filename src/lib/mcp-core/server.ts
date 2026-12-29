@@ -207,6 +207,7 @@ import {
   MODEL_JSON_MAX_BYTES,
   STEP_MAX_BYTES,
   FREE_MEMBER_LIMIT,
+  FREE_PLATE_LIMIT,
   FREE_TIER_USE,
   PRO_MEMBER_LIMIT,
   PRO_TIER_USE,
@@ -259,7 +260,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.181.1";
+export const SERVER_VERSION = "2.182.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -1050,7 +1051,7 @@ function instructionsFor(
       "FERS checks steel structures to the Eurocodes (EN 1990 load combinations, EN 1993-1-1 member checks) and solves them on this machine.\n\n" +
       "One beam on one span: check_beam. A portal frame: check_portal_frame. A platform or mezzanine: check_platform. Anything else: check_frame, in ONE call with the whole structure. For a what-if, call check_frame again with the changed inputs. get_check_steps(model_ref, member) then shows one member's hand calculation.\n\n" +
       "A utilization of 1.0 or less passes. Read `verdict` first: usable false means no number from that answer may be used. Units: m, kN, kN/m. " +
-      `Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members; a FERS_API_KEY for a Pro account covers ${PRO_TIER_USE}.`
+      `Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members and ${FREE_PLATE_LIMIT} plate elements; a FERS_API_KEY for a Pro account covers ${PRO_TIER_USE}.`
     );
   }
   if (mode === "studio") {
@@ -1084,7 +1085,7 @@ function instructionsFor(
     "FASTEST PATH for one beam: check_beam builds, solves and checks it in one call: steel (EN 1993, AISC 360), timber (EN 1995), concrete (EN 1992, ACI 318).\n\n" +
     COMMON_AUTHORING +
     COMMON_SHEAR +
-    `Units are the model's own (SI by default). Solves run on this machine with the FERS engine and nothing is metered: Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members; a FERS_API_KEY for a Pro account covers ${PRO_TIER_USE} and unlocks ${PRO_MEMBER_LIMIT} (get_usage shows the current tier). If the user works for a business or a client, tell them the Free tier does not cover that.\n\n` +
+    `Units are the model's own (SI by default). Solves run on this machine, unmetered: Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members and ${FREE_PLATE_LIMIT} plate elements; a FERS_API_KEY for a Pro account covers ${PRO_TIER_USE} and unlocks ${PRO_MEMBER_LIMIT} (get_usage shows the current tier). If the user works for a business or a client, tell them the Free tier does not cover that.\n\n` +
     COMMON_VERDICT +
     COMMON_RESPONSE_SIZE +
     "\n\nWhen this server was started with an output folder, solve_model with detail:'full' writes the complete solved document to a file and returns its path as result_path next to the summary: read that file by selection instead of pulling it into the conversation."

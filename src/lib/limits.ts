@@ -24,6 +24,13 @@ export const PRO_MEMBER_LIMIT = 10_000;
 export const ENTERPRISE_MEMBER_LIMIT = 1_000_000;
 
 /**
+ * Plate elements have the members' numbers on every plan, counted apart from
+ * the members and after meshing: one plate surface counts as the elements it is
+ * meshed into. The engine enforces it since 0.2.182.
+ */
+export const FREE_PLATE_LIMIT = FREE_MEMBER_LIMIT;
+
+/**
  * Free is for non-commercial use; commercial use needs a paid plan at any model
  * size. The engine only counts members, so the use is enforced by the licence
  * (PolyForm Strict from engine 0.2.70) and the terms. The free calculators stay
@@ -86,20 +93,32 @@ export const FREE_CLOUD_STORAGE = false;
 
 /**
  * Substring the WASM solver includes in its error string when a model exceeds
- * FREE_MEMBER_LIMIT. Must match the engine's limits.rs.
+ * its plan's members or plate elements. Must match the engine's limits.rs.
  */
 export const MEMBER_LIMIT_ERROR_SUBSTRING = "exceeds allowed maximum";
 
 /**
- * The member count and the maximum the engine applied, from its limit error:
- * "Number of members (13960) exceeds allowed maximum of 10000". The maximum is
- * the tier the token actually granted, which a page cannot know beforehand.
+ * What was counted, the count and the maximum the engine applied, from its limit
+ * error: "Number of members (13960) exceeds allowed maximum of 10000". The
+ * maximum is the tier the token actually granted, which a page cannot know
+ * beforehand.
  */
-export function memberLimitOfError(
-  message: string,
-): { members: number; max: number } | null {
-  const m = /members \((\d+)\) exceeds allowed maximum of (\d+)/.exec(message);
-  return m ? { members: Number(m[1]), max: Number(m[2]) } : null;
+export function limitOfError(message: string): {
+  of: "members" | "plate elements";
+  count: number;
+  max: number;
+} | null {
+  const m =
+    /Number of (members|plate elements) \((\d+)\) exceeds allowed maximum of (\d+)/.exec(
+      message,
+    );
+  return m
+    ? {
+        of: m[1] as "members" | "plate elements",
+        count: Number(m[2]),
+        max: Number(m[3]),
+      }
+    : null;
 }
 
 /**

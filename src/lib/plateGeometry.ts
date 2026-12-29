@@ -4,7 +4,12 @@
  * falls on its mesh.
  */
 
-import { getMembers, getNodes, getPlateSurfaces } from "./modelTree";
+import {
+  getMembers,
+  getNodes,
+  getPlateElements,
+  getPlateSurfaces,
+} from "./modelTree";
 import type { PlateSurface } from "~/types";
 import type FERS from "~/types/extendedFERS";
 
@@ -135,6 +140,50 @@ export const meshNodeCount = (ring: Point[], mesh: PlateMesh) =>
     : Math.ceil(
         (1.7 * length(normalOf(ring))) / 2 / mesh.targetSize ** 2 + ring.length,
       );
+
+/**
+ * Elements in the mesh, as the plan's limit counts them. Exact for a grid; for
+ * triangles an estimate, by Euler's formula from the nodes.
+ */
+export function meshElementCount(ring: Point[], mesh: PlateMesh): number {
+  if ("u" in mesh) return mesh.u * mesh.v;
+  const edge = ring.reduce(
+    (sum, p, i) => sum + distance(p, ring[(i + 1) % ring.length]!),
+    0,
+  );
+  const nodes = Math.ceil(
+    (1.7 * length(normalOf(ring))) / 2 / mesh.targetSize ** 2,
+  );
+  return Math.max(2, Math.round(2 * nodes - 2 - edge / mesh.targetSize));
+}
+
+/** Plate elements the solver counts in this model: drawn ones and meshes. */
+export function plateElementCount(data: FERS): number {
+  const drawn = getPlateElements(data).filter(
+    (e) => e.source_surface_id == null,
+  ).length;
+  return getPlateSurfaces(data).reduce((sum, surface) => {
+    const { divisions, target_size: targetSize } = surface.mesh ?? {};
+    const mesh = divisions ?? (targetSize ? { targetSize } : null);
+    return sum + (mesh ? meshElementCount(ringOf(data, surface), mesh) : 0);
+  }, drawn);
+}
+
+/**
+ * The element size for a new plate: `across` elements over its shorter side, or
+ * the most that stay within `budget` elements. Null when even one does not.
+ */
+export function sizeWithin(
+  ring: Point[],
+  across: number,
+  budget: number,
+): number | null {
+  for (let n = across; n >= 1; n--) {
+    const size = shortSide(ring) / n;
+    if (meshElementCount(ring, meshOf(ring, size)) <= budget) return size;
+  }
+  return null;
+}
 
 /** Rounded as the mesher rounds: a nanometre further is another node. */
 const keyOf = (p: Point) =>

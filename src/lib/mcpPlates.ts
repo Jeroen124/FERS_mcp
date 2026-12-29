@@ -74,6 +74,9 @@ import {
 import { plateMaterialProblem } from "~/lib/materialFamily";
 import { plateThickness } from "~/lib/section/sectionSize";
 import type { Material } from "~/types";
+import { FREE_PLATE_LIMIT, PRO_MEMBER_LIMIT } from "~/lib/limits";
+import { plateElementCount } from "~/lib/plateGeometry";
+import type FERS from "~/types/extendedFERS";
 import {
   getDensityScaleFactor,
   getForceScaleFactor,
@@ -126,6 +129,16 @@ function delaunayNodeEstimate(
 /** The coarsest-but-safe target size: the smallest one that fits `nodeBudget`. */
 function safeDelaunayTarget(area: number, nodeBudget: number): number {
   return Math.sqrt((DELAUNAY_NODES_PER_CELL * area) / Math.max(1, nodeBudget));
+}
+
+/** A note where the model has more plate elements than Free solves, else none. */
+function freePlateNotes(model: Doc): string[] {
+  modelBlock(model);
+  const count = plateElementCount(model as unknown as FERS);
+  if (count <= FREE_PLATE_LIMIT) return [];
+  return [
+    `The model now has about ${count} plate elements. A Free account solves up to ${FREE_PLATE_LIMIT} per model, over all plates together (Pro ${PRO_MEMBER_LIMIT}), and the solve stops with LimitExceeded above that. On Free, use a coarser mesh, at most 10x10 for one plate, and say what it costs: on 10x10 the largest moment of a simply supported square plate reads 4 % low with theory "kirchhoff" and 11 % low with "mindlin" in the plate results. The EN 1992-1-1 slab check reads it from the elements' nodes, 1 % high there.`,
+  ];
 }
 
 // ─── Geometry helpers ────────────────────────────────────────────────────────
@@ -1198,6 +1211,7 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
   if (stiffnessModifiers) surface.stiffness_modifiers = stiffnessModifiers;
   if (rebar.reinforcement) surface.reinforcement = rebar.reinforcement;
   surfaces.push(surface);
+  notes.push(...freePlateNotes(model));
 
   return {
     ok: true,
@@ -1437,6 +1451,7 @@ export function addPlateOpening(args: AddPlateOpeningArgs): MutationResult {
       `target_size defaulted to ${target} (half the shortest hole edge). Without interior refinement the Delaunay mesher resolves the hole with a handful of huge triangles.`,
     );
   }
+  notes.push(...freePlateNotes(model));
   notes.push(
     `Load drops with the removed area: elements whose centroid falls in the hole are discarded, so a pressure that produced q x A_gross now produces q x (A_gross - A_hole).`,
   );
@@ -1630,6 +1645,7 @@ export function addPlateGridElements(
     }
   }
 
+  const gridNotes = [...odd.notes, ...freePlateNotes(model)];
   return {
     ok: true,
     model,
@@ -1646,7 +1662,7 @@ export function addPlateGridElements(
       load_it_with:
         'one add_load kind:"surface" whose polygon covers the grid (every plate element whose centroid is coplanar with and inside the polygon is loaded — verified bit-identical to per-element pressures), or add_load kind:"plate_pressure" with plate_element_id for a single cell.',
       note: "These elements live in model.plate_elements, so unlike those of a meshed PlateSurface their ids are known before the solve.",
-      ...(odd.notes.length ? { notes: odd.notes } : {}),
+      ...(gridNotes.length ? { notes: gridNotes } : {}),
     },
   };
 }

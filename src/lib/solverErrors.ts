@@ -1,4 +1,4 @@
-import { FREE_MEMBER_LIMIT } from "~/lib/limits";
+import { FREE_MEMBER_LIMIT, limitOfError } from "~/lib/limits";
 import type { SolveFailure } from "~/lib/solveFailures";
 
 /**
@@ -223,26 +223,33 @@ export function classifySolverError(
   if (code === "LimitExceeded" || /exceeds allowed maximum/i.test(message)) {
     // The engine names the limit it applied ("... exceeds allowed maximum of
     // 10000"), which is the plan the solve really ran on.
-    const allowed = /exceeds allowed maximum of (\d+)/i.exec(message);
-    const limit = allowed ? Number(allowed[1]) : FREE_MEMBER_LIMIT;
+    const hit = limitOfError(message);
+    const limit = hit?.max ?? FREE_MEMBER_LIMIT;
+    const plates = hit?.of === "plate elements";
     if (limit > FREE_MEMBER_LIMIT) {
       const shown = limit.toLocaleString("en-US");
       return {
         kind: "limit",
         fatalTrap: false,
         upgradeHelps: false,
-        messageKey: "solverError.limitPlan",
+        messageKey: plates
+          ? "solverError.limitPlanPlates"
+          : "solverError.limitPlan",
         messageParams: { limit: shown },
-        message: `This model exceeds your plan's limit of ${shown} members. Contact us about a larger plan.`,
+        message: plates
+          ? `This model exceeds your plan's limit of ${shown} plate elements. Use a coarser mesh, or contact us about a larger plan.`
+          : `This model exceeds your plan's limit of ${shown} members. Contact us about a larger plan.`,
       };
     }
     return {
       kind: "limit",
       fatalTrap: false,
       upgradeHelps: true,
-      messageKey: "solverError.limit",
-      messageParams: { limit: FREE_MEMBER_LIMIT },
-      message: `This model exceeds the free-tier limit of ${FREE_MEMBER_LIMIT} members.`,
+      messageKey: plates ? "solverError.limitPlates" : "solverError.limit",
+      messageParams: { limit },
+      message: plates
+        ? `This model exceeds the free-tier limit of ${limit} plate elements. Use a coarser mesh, or upgrade.`
+        : `This model exceeds the free-tier limit of ${limit} members.`,
     };
   }
 

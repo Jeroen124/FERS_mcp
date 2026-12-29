@@ -35,7 +35,7 @@ export function tierHint(licence: Licence): string {
     return `This run used the Enterprise tier (up to ${ENTERPRISE_MEMBER_LIMIT} members).`;
   }
   if (s.tier === "premium") {
-    return `This run used the Pro tier (up to ${PRO_MEMBER_LIMIT} members).`;
+    return `This run used the Pro tier (up to ${PRO_MEMBER_LIMIT} members and as many plate elements).`;
   }
   const why =
     s.state === "no_key"
@@ -45,7 +45,7 @@ export function tierHint(licence: Licence): string {
         : s.state === "offline"
           ? "the licence could not be checked (offline)"
           : "the API key belongs to a Free account";
-  return `This run used the Free tier (${FREE_TIER_USE}, up to ${FREE_MEMBER_LIMIT} members) because ${why}. A Pro key in FERS_API_KEY covers commercial use and raises the limit to ${PRO_MEMBER_LIMIT}.`;
+  return `This run used the Free tier (${FREE_TIER_USE}, up to ${FREE_MEMBER_LIMIT} members and as many plate elements) because ${why}. A Pro key in FERS_API_KEY covers commercial use and raises both limits to ${PRO_MEMBER_LIMIT}.`;
 }
 
 export function localDeps(o: LocalDepsOptions): McpDeps {
