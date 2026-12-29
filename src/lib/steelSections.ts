@@ -14,6 +14,7 @@ import {
   aliasSectionKey,
   normalizeSectionName,
   sectionFamily,
+  squareTubeKey,
   type CatalogId,
   type SteelSectionGeometry,
 } from "~/lib/sectionNames";
@@ -67,7 +68,12 @@ const INDEX = new Map<string, SteelSectionEntry>(
 function findEntry(name: string): SteelSectionEntry | null {
   if (!name) return null;
   const key = normalizeSectionName(name);
-  return INDEX.get(key) ?? INDEX.get(aliasSectionKey(key)) ?? null;
+  return (
+    INDEX.get(key) ??
+    INDEX.get(aliasSectionKey(key)) ??
+    INDEX.get(squareTubeKey(key)) ??
+    null
+  );
 }
 
 /**

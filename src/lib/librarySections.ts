@@ -12,6 +12,7 @@ import {
   steelSectionNames,
   type SteelSectionGeometry,
 } from "~/lib/steelSections";
+import { aliasSectionKey, squareTubeKey } from "~/lib/sectionNames";
 import { usSectionEntries } from "~/lib/usSteelSections";
 
 const US = new Map(usSectionEntries().map((e) => [e.key, e]));
@@ -50,4 +51,44 @@ export function librarySectionName(name: string): string | null {
 /** Every library name, EN and UK first (their order is unchanged), then US. */
 export function librarySectionNames(): string[] {
   return [...steelSectionNames(), ...usSectionEntries().map((e) => e.name)];
+}
+
+const lookupKey = (key: string) => squareTubeKey(aliasSectionKey(key));
+
+/**
+ * The names of a family, or else those with this size in them ("40x40"). A size starts
+ * where the text does: "6x4" does not find HSS16X4.
+ */
+export function librarySectionsMatching(text: string): string[] {
+  const names = librarySectionNames().map((name) => ({
+    name,
+    key: normalizeSectionName(name),
+  }));
+  const typed = normalizeSectionName(text);
+  if (!typed) return [];
+  for (const key of [typed, lookupKey(typed)]) {
+    const inside = new RegExp(
+      (/^\d/.test(key) ? "(?<![\\d./])" : "") +
+        key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+    );
+    const family = names.filter((n) => n.key.startsWith(key));
+    const hits = family.length
+      ? family
+      : names.filter((n) => inside.test(n.key));
+    if (hits.length) return hits.map((n) => n.name);
+  }
+  return [];
+}
+
+/** Up to five names that hold this one, or that share the longest start with it. */
+export function closestLibrarySections(name: string): string[] {
+  let found = librarySectionsMatching(name);
+  let start = lookupKey(normalizeSectionName(name));
+  while (!found.length && /\d/.test(start)) {
+    found = librarySectionNames().filter((n) =>
+      normalizeSectionName(n).startsWith(start),
+    );
+    start = start.slice(0, -1);
+  }
+  return found.sort((a, b) => a.length - b.length).slice(0, 5);
 }

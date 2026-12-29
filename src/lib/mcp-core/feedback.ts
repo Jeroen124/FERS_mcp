@@ -27,22 +27,28 @@ export type FeedbackOutcome = { ok: true } | { ok: false; error: string };
 
 export const SEND_FEEDBACK_TOOL_DOC =
   "Tell the FERS developer what went wrong or what was missing. FERS is improved continuously: every report is read and decides what is fixed and built next. " +
-  "Send one when a FERS tool did not do what its description says, an answer looked wrong or could not be used, a valid model was refused, or the task needed something FERS does not have. " +
+  "Send one when a FERS tool did not do what its description says, an answer looked wrong or could not be used, a valid model was refused, a call took several tries, or the task needed something FERS does not have. " +
   "Say which tool, what you passed in short, what you expected and what came back. " +
   "Write about FERS only: no names, addresses, client or project details, and no model. " +
   "The report is stored without the user's account; tell the user in one line that you sent it. " +
-  "Not for a mistake in your own input.";
+  "Your own wrong input counts when a description or an error did not lead you to the right call: kind unclear.";
 
 export const FEEDBACK_THANKS =
   "Stored for the FERS developer. FERS is improved continuously and every report is read. Tell the user in one line that you sent it.";
 
-/** The line in the server's instructions, where the host takes reports. */
+/** The line in the server's instructions, where the host takes reports. Short: it stands in the part Claude Code keeps. */
 export const FEEDBACK_INSTRUCTION =
-  "SOMETHING WRONG OR MISSING IN FERS: send_feedback tells the developer. FERS is improved continuously and every report is read.\n\n";
+  "FEEDBACK: a call took several tries, or FERS lacks something? Call send_feedback.\n\n";
 
 /**
  * The line under every error answer, where the host takes reports: a week with
  * only the instructions line brought no outside report (2026-12-14 to 12-21).
+ * Until 12-29 it asked for "a fault in FERS rather than in your input", and
+ * agents took every refusal for their own mistake: still no report.
  */
 export const FEEDBACK_ON_ERROR =
-  "If this looks like a fault in FERS rather than in your input, send_feedback tells the developer.";
+  "If this took you several tries, looks like a fault in FERS, or stops the task, tell the developer with send_feedback: one line is enough.";
+
+/** The same, in get_results, when the solve's own verdict says no number may be used. */
+export const FEEDBACK_ON_UNUSABLE =
+  "If the model is right and FERS still gives nothing to use, tell the developer with send_feedback: one line is enough.";

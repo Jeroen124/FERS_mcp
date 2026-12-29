@@ -220,6 +220,12 @@ export interface McpDeps {
    * unknown section, grade, field name). The hosted server counts these.
    */
   onMiss?(tool: string, misses: Miss[]): void;
+  /**
+   * Called after each call that was refused, threw, or brought results nobody
+   * may use, with a label in FERS's own words (refusal.ts). The hosted server
+   * counts these.
+   */
+  onRefusal?(tool: string, reason: string): void;
   /** Hosted only: keep an AI app's report for the developer. Absent → send_feedback is not registered. */
   sendFeedback?(report: FeedbackReport): Promise<FeedbackOutcome>;
   /**

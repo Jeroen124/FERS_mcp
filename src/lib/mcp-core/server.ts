@@ -83,9 +83,11 @@ import {
   listSchemaNames,
 } from "~/lib/unityCheckAuthoring";
 import {
+  closestLibrarySections,
   getLibrarySection,
   librarySectionName,
   librarySectionNames,
+  librarySectionsMatching,
   withSectionMass,
 } from "~/lib/librarySections";
 import {
@@ -113,6 +115,7 @@ import { addWindSnowLoads } from "~/lib/mcpWindSnow";
 import { MATERIAL_PRESETS } from "~/lib/mcp-modelBuilders";
 import { expansionPerCelsius } from "~/lib/thermalExpansion";
 import { miss, MissError, type Miss } from "./miss";
+import { CARD_FAILED, refusalReason, unusableReason } from "./refusal";
 import {
   unknownArguments,
   type ListedArguments,
@@ -121,6 +124,7 @@ import {
 import {
   FEEDBACK_INSTRUCTION,
   FEEDBACK_ON_ERROR,
+  FEEDBACK_ON_UNUSABLE,
   FEEDBACK_KINDS,
   FEEDBACK_MESSAGE_MAX,
   FEEDBACK_MESSAGE_MIN,
@@ -254,7 +258,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.179.0";
+export const SERVER_VERSION = "2.179.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -583,11 +587,17 @@ const mkError = (text: string, misses?: Miss[]) => {
   if (misses?.length) missesOf.set(answer, misses);
   return answer;
 };
-const mkThrown = (err: unknown) =>
-  mkError(
+const thrown = new WeakSet<object>();
+const mkThrown = (err: unknown) => {
+  const answer = mkError(
     err instanceof Error ? err.message : String(err),
     err instanceof MissError ? err.misses : undefined,
   );
+  thrown.add(answer);
+  return answer;
+};
+// Why an answer that is no error still holds nothing to use (refusal.ts).
+const unusableOf = new WeakMap<object, string>();
 
 /** Turn a failed solve outcome into an MCP error response. */
 function outcomeToError(
@@ -1054,11 +1064,11 @@ function instructionsFor(
   if (mode === "hosted") {
     return (
       COMMON_INTRO +
-      `WHERE SOLVES RUN: this server runs no solver; the user's computer does. In a chat that shows FERS's result card (claude.ai does), the card under solve_model, run_unity_checks or check_beam solves the model: then get_results(model_ref, wait_seconds ${CHAT_RESULTS_SUGGESTED_WAIT_S}) returns the numbers. Otherwise give the user the open_url, then call get_results. Tell the user in your first answer that uses FERS where it calculates; \`npx -y @ferscloud/fers-mcp\` or \`pip install FERS\` calculate without a card or a link.\n\n` +
+      `WHERE SOLVES RUN: this server runs no solver; the user's computer does. In a chat that shows FERS's result card (claude.ai does), the card under solve_model, run_unity_checks or check_beam solves it: then get_results(model_ref, wait_seconds ${CHAT_RESULTS_SUGGESTED_WAIT_S}) returns the numbers. Otherwise give the user the open_url first. Tell the user in your first answer that uses FERS where it calculates; \`npx -y @ferscloud/fers-mcp\` or \`pip install FERS\` calculate without either.\n\n` +
       COMMON_AUTHORING +
-      `Units are the model's own (SI by default). Every tool here is free; the browser solve runs at the tier of the account that made the link: Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members, Pro (${PRO_TIER_USE}) up to ${PRO_MEMBER_LIMIT}. If the user works for a business or a client, tell them the Free tier does not cover that.\n\n` +
-      COMMON_VERDICT +
+      `Units are the model's own (SI by default). Every tool is free; a solve runs at the tier of the link's account: Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members, Pro (${PRO_TIER_USE}) up to ${PRO_MEMBER_LIMIT}. If the user works for a business or a client, tell them the Free tier does not cover that.\n\n` +
       (takesFeedback ? FEEDBACK_INSTRUCTION : "") +
+      COMMON_VERDICT +
       // Below the kept 2048 chars since the first-answer rule (2026-12-02); check_beam's own description says it.
       "FASTEST PATH for one beam: check_beam builds the beam and its check in one call: steel (EN 1993-1-1 or AISC 360-22), timber (EN 1995-1-1) or reinforced concrete (EN 1992-1-1 or ACI 318-19).\n\n" +
       COMMON_SHEAR +
@@ -1206,40 +1216,65 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       };
     };
 
-  // The hosted server lives for one request, so the pointer goes under every
-  // error, not only the session's first. A throw is caught here too: the SDK
-  // would answer it with the same text, and it is the likeliest FERS fault.
-  const withFeedbackPointer =
+  // The SDK would answer a throw with the same text; caught here, it can be told
+  // from a refusal.
+  const catching =
     (cb: (...args: unknown[]) => unknown) =>
     async (...args: unknown[]) => {
-      let answer: {
-        isError?: boolean;
-        content?: Array<{ type: string; text: string }>;
-      };
       try {
-        answer = (await cb(...args)) as typeof answer;
+        return await cb(...args);
       } catch (err) {
-        answer = mkThrown(err);
+        return mkThrown(err);
       }
-      if (!answer?.isError) return answer;
-      const [first, ...others] = answer.content ?? [];
-      return {
-        ...answer,
-        content:
-          first?.type === "text"
-            ? [
-                { ...first, text: `${first.text}\n\n${FEEDBACK_ON_ERROR}` },
-                ...others,
-              ]
-            : [
-                ...(answer.content ?? []),
-                { type: "text", text: FEEDBACK_ON_ERROR },
-              ],
-      };
     };
 
   const listed = new Map<string, ReadonlyMap<string, string>>();
   listedOn.set(server, listed);
+
+  type Answer = {
+    isError?: boolean;
+    content?: Array<{ type: string; text: string }>;
+  };
+  // On the request, not in the tool: the SDK answers a missing or mistyped
+  // argument itself, and the tool never hears of it.
+  const countRefusal = (name: string, answer: Answer) => {
+    if (!deps.onRefusal) return;
+    const reason = answer.isError
+      ? refusalReason(
+          answer.content?.[0]?.text ?? "",
+          listed.get(name)?.keys() ?? [],
+          { misses: missesOf.get(answer), threw: thrown.has(answer) },
+        )
+      : unusableOf.get(answer);
+    if (!reason) return;
+    // Counting must never cost the caller the answer.
+    try {
+      deps.onRefusal(name, reason);
+    } catch (err) {
+      deps.report(err);
+    }
+  };
+  // The hosted server lives for one request, so the pointer goes under every
+  // error, not only the session's first.
+  const withFeedbackPointer = (name: string, answer: Answer): Answer => {
+    if (!deps.sendFeedback || !answer.isError || name === "send_feedback") {
+      return answer;
+    }
+    const [first, ...others] = answer.content ?? [];
+    return {
+      ...answer,
+      content:
+        first?.type === "text"
+          ? [
+              { ...first, text: `${first.text}\n\n${FEEDBACK_ON_ERROR}` },
+              ...others,
+            ]
+          : [
+              ...(answer.content ?? []),
+              { type: "text", text: FEEDBACK_ON_ERROR },
+            ],
+    };
+  };
   const refusals = new Map<
     string,
     (args: unknown, unknown: UnknownArguments) => unknown
@@ -1256,12 +1291,15 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       schema,
       schema !== CallToolRequestSchema
         ? handle
-        : (request: CallToolRequest, extra: unknown) => {
+        : async (request: CallToolRequest, extra: unknown) => {
             const { name, arguments: args = {} } = request.params;
             const unknown = unknownArguments(name, args, listed);
-            return unknown
+            const answer = (await (unknown
               ? refusals.get(name)!(args, unknown)
-              : handle(request, extra);
+              : handle(request, extra))) as Answer;
+            if (!answer || !listed.has(name)) return answer;
+            countRefusal(name, answer);
+            return withFeedbackPointer(name, answer);
           },
     );
 
@@ -1302,9 +1340,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
             }
           : run;
       const noted = small ? withRepeatNote(name, counted) : counted;
-      return deps.sendFeedback && name !== "send_feedback"
-        ? withFeedbackPointer(noted)
-        : noted;
+      return deps.onRefusal ? catching(noted) : noted;
     };
     const fullSchema = rest.length > 1 ? rest[0] : undefined;
     const keep = small ? SMALL_FIELDS[name] : undefined;
@@ -3793,10 +3829,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           note: "Pass a family to narrow this list; call get_section for full properties.",
         });
       }
-      const needle = args.family.trim().toUpperCase().replace(/\s+/g, "");
-      const hits = all.filter((n) =>
-        n.toUpperCase().replace(/\s+/g, "").startsWith(needle),
-      );
+      const hits = librarySectionsMatching(args.family);
       if (!hits.length) {
         return mkError(
           `No sections in family "${args.family}". Available families: ${families.join(", ")}.`,
@@ -3823,8 +3856,9 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     async (args: { name: string }) => {
       const geom = getLibrarySection(args.name);
       if (!geom) {
+        const closest = closestLibrarySections(args.name);
         return mkError(
-          `Unknown section "${args.name}". Call list_sections (optionally with a family like 'IPE') for valid names.`,
+          `Unknown section "${args.name}".${closest.length ? ` Closest: ${closest.join(", ")}.` : ""} Call list_sections (optionally with a family like 'IPE' or a size like '40x40') for valid names.`,
           [miss("section", args.name)],
         );
       }
@@ -4186,7 +4220,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         if (outcome.status === "not_found") return mkError(outcome.error);
         if (outcome.status === "waiting") {
           const inChat = outcome.in_chat;
-          return mkJson({
+          const waiting = mkJson({
             status: "waiting",
             open_url: outcome.open_url,
             ...(inChat ? { in_chat: inChat } : {}),
@@ -4199,7 +4233,10 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
                     ? `No result card reported within ${waitS} s: this chat does not show FERS's card, shows it only while the conversation is on screen, or could not load it. Do not wait again. Give the user open_url: it solves the model in their browser, signed in to FERS as this account, and sends the results here; call get_results again once they have opened it. Where you can run Python yourself, in_chat_sandbox in the solve tool's answer gets the numbers without the user.`
                     : "Not solved yet: the user has not opened the link, or opened it without being signed in to FERS as this account. Ask them to open open_url; the page sends the results here once it has solved. Then call get_results again.",
           });
+          if (inChat?.state === "failed") unusableOf.set(waiting, CARD_FAILED);
+          return waiting;
         }
+        const unusable = unusableReason(outcome.results);
         const has = (key: string) =>
           typeof outcome.results === "object" &&
           outcome.results !== null &&
@@ -4216,16 +4253,19 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
               : "") +
             (isCut
               ? ` The whole summary is past one answer, and results.trimmed says what is not here: ${GOVERNING_NOTE.replace("`governing`", "results.governing")}.`
-              : ""),
+              : "") +
+            (unusable && sendFeedback ? ` ${FEEDBACK_ON_UNUSABLE}` : ""),
         });
         const results = agentLinkAnswer(
           outcome.results,
           (deps.answerMaxChars ?? RESPONSE_MAX_CHARS) -
             JSON.stringify(answer({}, true)).length,
         ) as object | null;
-        return mkJson(
+        const ready = mkJson(
           answer(results, results !== null && "governing" in results),
         );
+        if (unusable) unusableOf.set(ready, unusable);
+        return ready;
       },
     );
   }

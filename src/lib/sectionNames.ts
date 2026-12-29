@@ -108,6 +108,16 @@ export function aliasSectionKey(key: string): string {
   return alias ? UK_FAMILY[alias[1]!]! + k.slice(alias[1]!.length) : k;
 }
 
+const SQUARE_SHORT = /^SHS([\d.]+)X([\d.]+)$/;
+
+/**
+ * A square tube by one side, "SHS40X3", as its full key "SHS40X40X3". For a lookup,
+ * not for a search: there "SHS40X40" is a size without its wall.
+ */
+export function squareTubeKey(key: string): string {
+  return key.replace(SQUARE_SHORT, "SHS$1X$1X$2");
+}
+
 /** Leading alpha run of a name: "IPE400" → "IPE", "CHS 114.3x3.6" → "CHS". */
 export function sectionFamily(name: string): string {
   return (/^[A-Za-z]+/.exec(name)?.[0] ?? name).toUpperCase();
