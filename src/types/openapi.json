@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.180"
+    "version": "0.2.181"
   },
   "paths": {},
   "components": {
@@ -7807,6 +7807,10 @@
           "direction"
         ],
         "properties": {
+          "continuous": {
+            "type": "boolean",
+            "description": "Members only. `false`: each line of members takes the load up to half-way to the\nnext one. `true`: the load lies on a plate in one piece that ends where the load\nends, and each line takes its reaction as a stiff support under it (3/8, 10/8, 3/8\nof a bay on three equal lines). The plate lies loose: it comes off a line that would\nhave to hold it down, and a warning names that line. A plate that is fixed there, as\nunder suction, loads the lines near it more: model it."
+          },
           "direction": {
             "$ref": "#/components/schemas/Vector3"
           },

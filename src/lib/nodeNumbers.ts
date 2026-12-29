@@ -76,11 +76,17 @@ function elementOnNodes(
  * The model with every reference to a node carried over to `numberOf`: a load,
  * a mass, a restraint or a plate on a node that is gone goes with it. The
  * nodes themselves, and the members on a node that goes, are the caller's.
+ * The plates in `alsoGone` go too.
  */
-export function mapNodeNumbers(data: FERS, numberOf: NumberOf): FERS {
+export function mapNodeNumbers(
+  data: FERS,
+  numberOf: NumberOf,
+  alsoGone: { surfaces?: Set<number>; elements?: Set<number> } = {},
+): FERS {
   const { nodal_masses, workspace } = data.model;
 
   const surfaces = getPlateSurfaces(data)
+    .filter((s) => !alsoGone.surfaces?.has(s.id))
     .map((s) => surfaceOnNodes(s, numberOf))
     .filter((s) => s !== null);
   const surfaceIds = new Set(surfaces.map((s) => s.id));
@@ -90,7 +96,11 @@ export function mapNodeNumbers(data: FERS, numberOf: NumberOf): FERS {
       .filter((id) => !surfaceIds.has(id)),
   );
   const elements = getPlateElements(data)
-    .filter((e) => !goneSurfaces.has(e.source_surface_id ?? NaN))
+    .filter(
+      (e) =>
+        !goneSurfaces.has(e.source_surface_id ?? NaN) &&
+        !alsoGone.elements?.has(e.id),
+    )
     .map((e) => elementOnNodes(e, numberOf))
     .filter((e) => e !== null);
   const elementIds = new Set(elements.map((e) => e.id));

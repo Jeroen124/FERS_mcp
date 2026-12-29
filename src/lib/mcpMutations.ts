@@ -868,6 +868,7 @@ export interface AddLoadArgs {
   end_magnitude?: unknown;
   axes?: unknown;
   polygon?: unknown;
+  continuous?: unknown;
   distribution_dx?: unknown;
   distribution_dy?: unknown;
   distribution_dz?: unknown;
@@ -1037,6 +1038,7 @@ export function addLoad(args: AddLoadArgs): MutationResult {
       if (dd.some((c) => c !== undefined)) {
         record.distribution_direction = dd.map((c) => c ?? 0);
       }
+      if (args.continuous === true) record.continuous = true;
       break;
     }
     case "plate_pressure": {

@@ -258,7 +258,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.180.0";
+export const SERVER_VERSION = "2.181.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -2767,7 +2767,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         "Fraction along the member, 0 = start node, 1 = end node. Required for member_point_*. Clamped to [0,1].",
       ),
       start_frac: looseNumber().describe(
-        "distributed only. Where it starts, 0..1 (default 0). 0.25 with end_frac 0.75 loads the middle half.",
+        "distributed only. Where it starts, 0..1 (default 0).",
       ),
       end_frac: looseNumber().describe(
         "distributed only. Where it ends, 0..1 (default 1).",
@@ -2784,16 +2784,15 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       polygon: jsonString()
         .optional()
         .describe(
-          "surface only. >= 3 vertices, planar and CONVEX, e.g. [[0,0,0],[6,0,0],[6,0,4],[0,0,4]]. Only members lying exactly in that plane receive load.",
+          "surface only. >= 3 vertices, planar and CONVEX, e.g. [[0,0,0],[6,0,0],[6,0,4],[0,0,4]]. Loads the members in that plane.",
         ),
       distribution_dx: looseNumber().describe(
-        "surface only, optional: X of the span direction the load is carried in.",
+        "surface only: direction of the members that take it, X.",
       ),
-      distribution_dy: looseNumber().describe(
-        "surface only, optional: Y of the span direction.",
-      ),
-      distribution_dz: looseNumber().describe(
-        "surface only, optional: Z of the span direction.",
+      distribution_dy: looseNumber().describe("The same, Y."),
+      distribution_dz: looseNumber().describe("The same, Z."),
+      continuous: looseBoolean().describe(
+        "surface only. true: a plate in one piece on the members (on 3: 0.375, 1.25, 0.375 bay). Else half a bay a side.",
       ),
       surface_id: looseNumber().describe(
         "plate_pressure, temperature: id of a model.plate_surfaces[] entry.",

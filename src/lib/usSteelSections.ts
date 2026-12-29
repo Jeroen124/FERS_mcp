@@ -4,10 +4,9 @@
  * AISC shapes British Steel does not roll (more W and HP, HSS, pipe). Each row's
  * `source` says whose values it carries.
  *
- * Deliberately separate from ~/lib/steelSections: that index is what the SDK, the
- * MCP tools and the 3D editor resolve names against, and it stays EN + UK. This
- * one is only ever imported dynamically by the section picker and the beam
- * tool's section screen, so its data costs nothing until someone opens the US tab.
+ * Deliberately separate from ~/lib/steelSections, which ships to every page with
+ * a section: a client imports this one dynamically, so its data costs nothing
+ * until someone opens the US tab or types a US name.
  */
 import data from "~/data/steel_sections_us.json";
 import {
@@ -63,6 +62,12 @@ export const US_FAMILY_LABEL: Record<string, string> = {
 
 export function usSectionEntries(): readonly UsSectionEntry[] {
   return ENTRIES;
+}
+
+/** A US section by name, whatever its spacing and case. */
+export function usSection(name: string): UsSectionEntry | null {
+  const key = normalizeSectionName(name);
+  return ENTRIES.find((e) => e.key === key) ?? null;
 }
 
 export function usSectionFamilies(): { family: string; count: number }[] {

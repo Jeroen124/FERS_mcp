@@ -1,3 +1,4 @@
+import { nodesOnAnyMesh } from "./plateGeometry";
 import type FERS from "~/types/extendedFERS";
 import type { NodeDisplacement, ResultsBundle } from "~/types";
 import { memberLocalFrame } from "./calculator2d/memberFrame";
@@ -428,7 +429,12 @@ export function modelWarnings(data: FERS): ModelWarning[] {
   }
 
   const referenced = connectedNodeIds(data);
-  const loose = nodes.filter((n) => !referenced.has(n.id)).length;
-  if (loose > 0) out.push({ kind: "disconnectedNodes", count: loose });
+  let loose = nodes.filter((n) => !referenced.has(n.id));
+  if (loose.length > 0) {
+    const meshed = nodesOnAnyMesh(data);
+    loose = loose.filter((n) => !meshed.has(n.id));
+  }
+  if (loose.length > 0)
+    out.push({ kind: "disconnectedNodes", count: loose.length });
   return out;
 }
