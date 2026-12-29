@@ -99,7 +99,7 @@ const LINK_STEP =
 
 // The model cannot see whether the card rendered (claude.ai's Claude said a
 // probe page was showing when it was not), so the wait is what tells it.
-const CARD_STEP = `Call get_results now with model_ref and wait_seconds ${CHAT_RESULTS_SUGGESTED_WAIT_S}. In a chat that shows FERS's result card under this answer (claude.ai does), the model is solving there, on the user's computer, and the numbers arrive within seconds. If it still answers waiting, give the user open_url: it solves the model in their browser, and get_results returns the numbers once they have opened it (signed in to FERS as this account).`;
+const CARD_STEP = `Call get_results now with model_ref and wait_seconds ${CHAT_RESULTS_SUGGESTED_WAIT_S}. In a chat that shows FERS's result card under this answer (claude.ai, ChatGPT), the model is solving there, on the user's computer, and the numbers arrive within seconds. If it still answers waiting, give the user open_url: it solves the model in their browser, and get_results returns the numbers once they have opened it (signed in to FERS as this account).`;
 
 export function solveInBrowserPayload(a: SolveInBrowserArgs) {
   return {

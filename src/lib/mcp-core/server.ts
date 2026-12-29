@@ -211,6 +211,7 @@ import {
   PRO_MEMBER_LIMIT,
   PRO_TIER_USE,
 } from "~/lib/limits";
+import { reportUrl } from "~/lib/reportLink";
 import { drawingRecipe } from "./drawingRecipe";
 import { structuralCalculation } from "./routine";
 import { TEMPLATES, loadTemplate } from "./templates";
@@ -258,7 +259,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.181.0";
+export const SERVER_VERSION = "2.181.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -745,7 +746,8 @@ function behindVerdict(solved: Record<string, unknown>, summary: object) {
 //   readOnlyHint    — does not modify anything the caller can observe.
 //                     Authoring tools are read-only in this sense: they take a
 //                     model and RETURN a new one, they do not mutate stored state.
-//   destructiveHint — only meaningful when readOnlyHint is false.
+//   destructiveHint — only meaningful when readOnlyHint is false; the hosted
+//                     server says it on every tool, as ChatGPT's directory asks.
 //   idempotentHint  — calling twice with the same args changes nothing further.
 //   openWorldHint   — false: everything here is FERS's own closed domain.
 interface ToolMeta {
@@ -992,11 +994,12 @@ const SMALL_DESCRIPTIONS: Record<string, string> = {
 };
 
 /** Turn the table above into the MCP annotation shape. */
-function annotationsFor(meta: ToolMeta) {
+function annotationsFor(meta: ToolMeta, hosted: boolean) {
   return {
     title: meta.title,
     readOnlyHint: meta.readOnly,
-    destructiveHint: meta.readOnly ? undefined : (meta.destructive ?? false),
+    destructiveHint:
+      meta.readOnly && !hosted ? undefined : (meta.destructive ?? false),
     idempotentHint: meta.idempotent ?? false,
     openWorldHint: false,
   };
@@ -1064,7 +1067,7 @@ function instructionsFor(
   if (mode === "hosted") {
     return (
       COMMON_INTRO +
-      `WHERE SOLVES RUN: this server runs no solver; the user's computer does. In a chat that shows FERS's result card (claude.ai does), the card under solve_model, run_unity_checks or check_beam solves it: then get_results(model_ref, wait_seconds ${CHAT_RESULTS_SUGGESTED_WAIT_S}) returns the numbers. Otherwise give the user the open_url first. Tell the user in your first answer that uses FERS where it calculates; \`npx -y @ferscloud/fers-mcp\` or \`pip install FERS\` calculate without either.\n\n` +
+      `WHERE SOLVES RUN: this server runs no solver; the user's computer does. In a chat with FERS's result card (claude.ai, ChatGPT), the card under solve_model, run_unity_checks or check_beam solves it: then get_results(model_ref, wait_seconds ${CHAT_RESULTS_SUGGESTED_WAIT_S}) returns the numbers. Otherwise give the user the open_url first. Tell the user in your first answer that uses FERS where it calculates; \`npx -y @ferscloud/fers-mcp\` or \`pip install FERS\` calculate without either.\n\n` +
       COMMON_AUTHORING +
       `Units are the model's own (SI by default). Every tool is free; a solve runs at the tier of the link's account: Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members, Pro (${PRO_TIER_USE}) up to ${PRO_MEMBER_LIMIT}. If the user works for a business or a client, tell them the Free tier does not cover that.\n\n` +
       (takesFeedback ? FEEDBACK_INSTRUCTION : "") +
@@ -1368,7 +1371,8 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       }),
     );
     // "ui/resourceUri" is the spec's older flat key; ext-apps' own
-    // registerAppTool still sends both.
+    // registerAppTool still sends both. The card's own tools show no page, so
+    // they name none: ChatGPT warns "can't show their widgets" when they do.
     const ui =
       chatApp && meta.ui === "card"
         ? {
@@ -1378,11 +1382,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
             },
           }
         : chatApp && meta.ui === "app"
-          ? {
-              _meta: {
-                ui: { resourceUri: chatApp.uri, visibility: ["app"] },
-              },
-            }
+          ? { _meta: { ui: { visibility: ["app"] } } }
           : {};
     s.registerTool(
       name,
@@ -1392,7 +1392,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           ? (SMALL_DESCRIPTIONS[name] ?? description)
           : description,
         ...(inputSchema ? { inputSchema } : {}),
-        annotations: annotationsFor(meta),
+        annotations: annotationsFor(meta, hosted),
         ...ui,
       },
       answering(handler),
@@ -1401,7 +1401,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
   const solveNote = hosted
     ? chatApp
-      ? "On this hosted server the solve does NOT run here: the tool validates and parks the model, which is solved on the user's computer, by FERS's result card in a chat that shows it (claude.ai does) or through the open_url it returns. Follow next_step in the answer: get_results with the model_ref brings the numbers here. In your first answer that uses FERS, tell the user this, and that the local server (npx -y @ferscloud/fers-mcp) or pip install FERS calculates without a card or a link."
+      ? "On this hosted server the solve does NOT run here: the tool validates and parks the model, which is solved on the user's computer, by FERS's result card in a chat that shows it (claude.ai, ChatGPT) or through the open_url it returns. Follow next_step in the answer: get_results with the model_ref brings the numbers here. In your first answer that uses FERS, tell the user this, and that the local server (npx -y @ferscloud/fers-mcp) or pip install FERS calculates without a card or a link."
       : "On this hosted server the solve does NOT run here: the tool validates the model, parks it and returns an open_url that solves it in the user's browser, where the results are shown. Give the user the link; after they open it, get_results with the model_ref returns the numbers here. In your first answer that uses FERS, tell the user this, and that the local server (npx -y @ferscloud/fers-mcp) or pip install FERS calculates without a click."
     : ctx.mode === "studio"
       ? "Calculates in the user's Studio tab: the viewport and the results panel show the outcome."
@@ -4246,9 +4246,10 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           status: "ready",
           solved_at: outcome.solved_at,
           open_url: outcome.open_url,
+          report_url: reportUrl(outcome.open_url),
           results,
           note:
-            "Solved in the user's browser by the FERS engine. Read results.verdict first: with usable false, report no number from this solve and fix what its reasons name. Values are in the model's units (results.units); N is a member's axial force, tension positive. A check whose passes is null was not decided: never report it as a pass." +
+            "Solved in the user's browser by the FERS engine. Read results.verdict first: with usable false, report no number from this solve and fix what its reasons name. Values are in the model's units (results.units); N is a member's axial force, tension positive. A check whose passes is null was not decided: never report it as a pass. Asked for a calculation report, give report_url: it opens this model with the report (PDF or HTML) ready to download." +
             (has("check_beam")
               ? " results.check_beam is check_beam's own answer: each rule's utilization, the deflection under the unfactored load (mm) and the advice."
               : "") +
