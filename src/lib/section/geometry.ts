@@ -119,6 +119,25 @@ export function pointInPolygon(pt: Pt, pts: Pt[]): boolean {
   return inside;
 }
 
+/** The corners of the smallest convex polygon around the points. */
+export function convexHull(pts: Pt[]): Pt[] {
+  const sorted = [...pts].sort((a, b) => a.y - b.y || a.z - b.z);
+  const half = (from: Pt[]) => {
+    const out: Pt[] = [];
+    for (const p of from) {
+      while (out.length > 1) {
+        const a = out[out.length - 2]!;
+        const b = out[out.length - 1]!;
+        if ((b.y - a.y) * (p.z - a.z) - (b.z - a.z) * (p.y - a.y) > 0) break;
+        out.pop();
+      }
+      out.push(p);
+    }
+    return out.slice(0, -1);
+  };
+  return [...half(sorted), ...half(sorted.reverse())];
+}
+
 export function bboxOfPoints(pts: Pt[]): BoundingBox {
   let yMin = Infinity;
   let yMax = -Infinity;

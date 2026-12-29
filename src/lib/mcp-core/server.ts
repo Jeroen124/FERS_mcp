@@ -258,7 +258,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.179.1";
+export const SERVER_VERSION = "2.180.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -1652,6 +1652,8 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       const shapeOptions: ShapeOptions = {
         keepEndForces:
           everything || (resultFilter?.includes("local_end_forces") ?? false),
+        keepSectionForces:
+          everything || (resultFilter?.includes("section_forces") ?? false),
         keepStations: everything,
         ...(held ? { resolved: held } : {}),
         tableMaxRows,

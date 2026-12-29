@@ -25,6 +25,11 @@ import {
   type NamedLoads,
 } from "./bucklingRuns";
 import { concreteDigest } from "./ec2Summary";
+import {
+  stressFieldsOn,
+  stressModelOf,
+  type StressField,
+} from "./memberStress";
 import { planResults } from "./resultPlan";
 import {
   isQuickChecksCarrier,
@@ -33,7 +38,8 @@ import {
 } from "./resultVerdict";
 import { solveAssumptions } from "./solveAssumptions";
 import { isMeanOfPeaks } from "./timeHistoryResults";
-import type { ResultsBundle, TimeHistoryResults } from "~/types";
+import type { Results, ResultsBundle, TimeHistoryResults } from "~/types";
+import type FERS from "~/types/extendedFERS";
 
 /**
  * `ResultBlock` — the solver's whitelist vocabulary (analysis.options.result_filter).
@@ -61,19 +67,22 @@ export type DetailLevel = "summary" | "standard" | "full";
  * Blocks requested from the solver per detail level. Note `summary` still asks
  * for envelopes: the digest is computed FROM them, then they are dropped before
  * the response is returned. Filtering them out at the solver would leave nothing
- * to summarize. The end forces feed the digest's member_end_forces table and
- * are dropped from a `standard` answer again (stripEndForces).
+ * to summarize. The end forces feed the digest's member_end_forces table, the
+ * section forces its stresses, and a `standard` answer leaves both out again
+ * (leanSet).
  */
 const DETAIL_FILTERS: Record<DetailLevel, ResultBlock[] | null> = {
   summary: [
     "local_envelopes",
     "local_end_forces",
+    "section_forces",
     "node_displacements",
     "reactions",
   ],
   standard: [
     "local_envelopes",
     "local_end_forces",
+    "section_forces",
     "node_displacements",
     "reactions",
   ],
@@ -127,7 +136,10 @@ export function applySolveShape(
   const options = analysis?.options as Record<string, unknown> | undefined;
   if (!options || typeof options !== "object") return modelJson;
 
-  const filter = requestedBlocks(opts.detail ?? "standard", opts.resultFilter);
+  let filter = requestedBlocks(opts.detail ?? "standard", opts.resultFilter);
+  // The forces along every member are most of a large result.
+  if (opts.resultFilter === undefined && planResults(model) === "lean")
+    filter = filter?.filter((block) => block !== "section_forces") ?? null;
   if (filter !== null) options.result_filter = filter;
   else delete options.result_filter;
   // The model's own result requests are for its own readers; the digest needs
@@ -723,6 +735,92 @@ function axialExtremes(records: Entry[]) {
     : undefined;
 }
 
+export const STRESS_CONVENTION =
+  "member_stress: normal stress from N, My and Mz, tension positive. Elastic, full section, concrete uncracked; no shear, torsion or warping; not a check. On the combinations, or a load case you name.";
+
+interface StressReader {
+  fieldOf: (res: Results) => StressField;
+  /** Names of the sections no stress can be given for. */
+  gaps: () => string[];
+  unit: string;
+}
+
+// An answer that is too long is made again, up to three times.
+const READERS = new WeakMap<object, StressReader | null>();
+
+/** Null without the model: a stress needs its sections. */
+function stressReaderOf(solved: Record<string, unknown>): StressReader | null {
+  if (!READERS.has(solved)) READERS.set(solved, newStressReader(solved));
+  return READERS.get(solved)!;
+}
+
+function newStressReader(solved: Record<string, unknown>): StressReader | null {
+  const doc = solved as unknown as FERS;
+  if (!doc.model) return null;
+  try {
+    const model = stressModelOf(doc);
+    const make = stressFieldsOn(model);
+    const made = new WeakMap<Results, StressField>();
+    const fieldOf = (res: Results) => {
+      if (!made.has(res)) made.set(res, make(res));
+      return made.get(res)!;
+    };
+    return {
+      fieldOf,
+      gaps: () => {
+        try {
+          return fieldOf({} as Results).gaps.map(
+            ({ section }) => section.name || `section ${section.id}`,
+          );
+        } catch {
+          return [];
+        }
+      },
+      unit: model.pressureUnit ?? "Pa",
+    };
+  } catch {
+    return null;
+  }
+}
+
+const hasStations = (mr: Record<string, unknown>) =>
+  ["section_forces", "internal_force_series"].some(
+    (key) => Array.isArray(mr?.[key]) && (mr[key] as unknown[]).length > 0,
+  );
+
+function stressExtremes(
+  res: Record<string, unknown>,
+  read: StressReader | null,
+  pick: RowPick,
+) {
+  if (!read) return undefined;
+  // Between its ends alone, a member's moment is not known.
+  const rows = asEntries(res.member_results)
+    .filter(inPick(pick.members))
+    .filter(([, mr]) => hasStations(mr));
+  if (!rows.length) return undefined;
+  let max: { value: number; t: number; member: string } | undefined;
+  let min: typeof max;
+  try {
+    const field = read.fieldOf(res as unknown as Results);
+    for (const [member] of rows) {
+      const s = field.of(member);
+      if (!s) continue;
+      if (!max || s.max.value > max.value) max = { ...s.max, member };
+      if (!min || s.min.value < min.value) min = { ...s.min, member };
+    }
+  } catch {
+    return undefined;
+  }
+  if (!max || !min || (max.value === 0 && min.value === 0)) return undefined;
+  const row = ({ value, t, member }: typeof max) => ({
+    sigma: Number(value.toPrecision(4)),
+    member,
+    x_frac: Number(t.toPrecision(3)),
+  });
+  return { max: row(max), min: row(min) };
+}
+
 const magnitude = (d: NumMap) => Math.hypot(d.dx ?? 0, d.dy ?? 0, d.dz ?? 0);
 const fracOf = (p: MemberPeak) => Number(p.x_frac.toPrecision(4));
 
@@ -805,7 +903,9 @@ function digestOneResult(
   res: Record<string, unknown>,
   tables?: TableChoice,
   pick: RowPick = {},
+  stresses: StressReader | null = null,
 ) {
+  const stress = stressExtremes(res, stresses, pick);
   // Both ends of each member's envelope: maximums AND minimums, since the
   // governing value can be either (sagging vs hogging).
   const memberRecords: Entry[] = [];
@@ -842,6 +942,7 @@ function digestOneResult(
     peak_member_forces: forces.peak,
     peak_member_forces_at_member: forces.at,
     ...(axial ? { axial_extremes: axial } : {}),
+    ...(stress ? { member_stress: stress } : {}),
     peak_node_displacements: disp.peak,
     peak_node_displacements_at_node: disp.at,
     ...(tables?.nodeDisplacements && dispRows.length
@@ -1014,11 +1115,17 @@ export function digestSolveResult(
     tables.memberPeaks || !pick.tablesOfMembers
       ? []
       : [`member_displacement_peaks (${peaks} members)`];
+  const stresses = stressReaderOf(opts.solved ?? result);
   const digestMap = (entries: Entry[], withTables: boolean) =>
     Object.fromEntries(
       entries.map(([name, res]) => [
         name,
-        digestOneResult(res, withTables ? tables : undefined, pick),
+        digestOneResult(
+          res,
+          withTables ? tables : undefined,
+          pick,
+          withTables ? stresses : null,
+        ),
       ]),
     );
 
@@ -1113,6 +1220,17 @@ export function digestSolveResult(
         },
       }
     : {};
+  const hasStress = [
+    ...Object.values(caseDigests),
+    ...Object.values(comboDigests),
+  ].some((d) => d.member_stress);
+  const noStress =
+    stresses &&
+    [...cases, ...combos].some(([, res]) =>
+      asEntries(res.member_results).some(([, mr]) => hasStations(mr)),
+    )
+      ? stresses.gaps()
+      : [];
   const history = results.time_history
     ? summarizeTimeHistory(results.time_history as TimeHistoryResults, pick)
     : null;
@@ -1136,10 +1254,21 @@ export function digestSolveResult(
           units: {
             length: unitSettings.lengthUnit,
             force: unitSettings.forceUnit,
+            ...(hasStress ? { stress: stresses!.unit } : {}),
           },
         }
       : {}),
     ...(hasAxial ? { sign_convention: AXIAL_SIGN_CONVENTION } : {}),
+    ...(hasStress ? { stress_convention: STRESS_CONVENTION } : {}),
+    ...(noStress.length
+      ? {
+          no_stress_for: {
+            sections: echoed(noStress),
+            reason:
+              "The outline is not known, or does not fit the stated area and moments of inertia.",
+          },
+        }
+      : {}),
     ...(assumptions ? { assumptions } : {}),
     errors: messages.errors,
     ...(messages.warnings.length ? { warnings: messages.warnings } : {}),
@@ -1238,6 +1367,18 @@ export function governingOverSets(
         putOtherWay(memberForces.N, { value, in: name, member });
     }
   }
+  type Stress = { sigma: number };
+  const stressOver = (end: "max" | "min", sign: 1 | -1) => {
+    let best: Stress | undefined;
+    for (const [name, { member_stress: extremes }] of sets) {
+      const s = (extremes as Record<string, Stress> | undefined)?.[end];
+      if (s && (!best || sign * s.sigma > sign * best.sigma))
+        best = { ...s, in: name } as Stress;
+    }
+    return best;
+  };
+  const maxStress = stressOver("max", 1);
+  const minStress = stressOver("min", -1);
   const displacements = (among: typeof sets) => {
     // A span sags between its nodes.
     let inSpan: Record<string, unknown> | undefined;
@@ -1286,6 +1427,9 @@ export function governingOverSets(
   return {
     over: `${sets.length} ${combos.length ? "load combinations" : "load cases"}`,
     member_forces: memberForces,
+    ...(maxStress && minStress
+      ? { member_stress: { max: maxStress, min: minStress } }
+      : {}),
     ...displacements(sets),
     reactions,
     ...(serviceable.length && serviceable.length < sets.length
@@ -1429,6 +1573,8 @@ export function digestWithin<T extends Record<string, unknown>>(
 }
 
 export interface DigestOptions {
+  /** The solved document, where `result` is its results only. */
+  solved?: Record<string, unknown>;
   selection?: ResultSelection;
   /** `selection` already held against this document (resolveSelection). */
   resolved?: ResolvedSelection;
@@ -1728,7 +1874,7 @@ function rounded(value: unknown): unknown {
 function leanSet(
   res: Record<string, unknown>,
   pick: ReturnType<typeof pickOf>,
-  keep: { endForces: boolean; stations: boolean },
+  keep: { endForces: boolean; stations: boolean; sectionForces: boolean },
 ): Record<string, unknown> {
   const {
     displacement_nodes,
@@ -1753,6 +1899,7 @@ function leanSet(
   ).map(([id, mr]): Entry => {
     const kept = { ...mr };
     if (!keep.stations) delete kept.member_displacements;
+    if (!keep.sectionForces) delete kept.section_forces;
     if (!keep.endForces) {
       delete kept.local_start_forces;
       delete kept.local_end_forces;
@@ -1841,7 +1988,7 @@ function leanSet(
 function leanResults(
   results: Record<string, unknown>,
   selected: ResolvedSelection | undefined,
-  keep: { endForces: boolean; stations: boolean },
+  keep: { endForces: boolean; stations: boolean; sectionForces: boolean },
 ): Record<string, unknown> {
   const sets = selected?.sets;
   const cases = asEntries(results.loadcases).filter(
@@ -1886,6 +2033,8 @@ function leanResults(
 export interface ShapeOptions extends DigestOptions {
   /** The caller's own result_filter named the end forces: leave them in. */
   keepEndForces?: boolean;
+  /** The same for the forces along the members. */
+  keepSectionForces?: boolean;
   /** Every block of a selection: the deflected-shape stations stay too. */
   keepStations?: boolean;
 }
@@ -1937,6 +2086,7 @@ export function shapeSolveResult(
       ? leanResults(results, selected, {
           endForces: opts.keepEndForces ?? false,
           stations: opts.keepStations ?? false,
+          sectionForces: opts.keepSectionForces ?? false,
         })
       : {},
   };

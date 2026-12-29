@@ -72,7 +72,7 @@ export interface AgentLinkSummary {
   detail: "summary";
   /** Read first: with `usable` false, no number below may be reported. */
   verdict: ResultVerdict;
-  units: { length: string; force: string };
+  units: { length: string; force: string; stress?: string };
   checks: LinkCheckSummary[];
   /** Over more result sets than one: the largest of each, with the set it is in. */
   governing?: Record<string, unknown>;
@@ -165,16 +165,21 @@ function summarizeChecks(
 export function summarizeAgentLinkResults(
   results: Record<string, unknown>,
   opts: {
-    units?: { length?: string; force?: string };
+    units?: { length?: string; force?: string; stress?: string };
     combinationNames?: Record<string, string>;
     loadCombinations?: unknown[];
+    /** The document that was solved: the stresses need its sections. */
+    solved?: Record<string, unknown>;
   } & VerdictContext = {},
 ): AgentLinkSummary {
   const {
     unity_checks: _headline,
     note: _note,
     ...digest
-  } = digestSolveResult({ results }) as Record<string, unknown>;
+  } = digestSolveResult(
+    { results },
+    opts.solved ? { solved: opts.solved } : {},
+  ) as Record<string, unknown>;
   // The digest saw no model here, so it could not name a missing limit state.
   const verdict = resultVerdict(results, opts);
   const setCount = [digest.load_combinations, digest.load_cases]
@@ -196,6 +201,9 @@ export function summarizeAgentLinkResults(
     units: {
       length: opts.units?.length ?? "m",
       force: opts.units?.force ?? "N",
+      ...(digest.stress_convention
+        ? { stress: opts.units?.stress ?? "Pa" }
+        : {}),
     },
     checks: summarizeChecks(
       results.unity_check_results,
@@ -463,14 +471,19 @@ export function displacementPlace(
 
 /** The units, combination names and verdict context summarizeAgentLinkResults needs, read from the JSON that was solved. */
 export function summaryContextOf(solveJson: string): {
-  units: { length?: string; force?: string };
+  units: { length?: string; force?: string; stress?: string };
   combinationNames: Record<string, string>;
   loadCombinations?: unknown[];
+  solved?: Record<string, unknown>;
 } & VerdictContext {
   try {
     const doc = JSON.parse(solveJson) as {
       settings?: {
-        unit_settings?: { lengthUnit?: string; forceUnit?: string };
+        unit_settings?: {
+          lengthUnit?: string;
+          forceUnit?: string;
+          pressureUnit?: string;
+        };
       };
       analysis?: {
         load_combinations?: Array<{ id?: unknown; name?: unknown }>;
@@ -484,7 +497,12 @@ export function summaryContextOf(solveJson: string): {
     }
     const u = doc.settings?.unit_settings;
     return {
-      units: { length: u?.lengthUnit, force: u?.forceUnit },
+      units: {
+        length: u?.lengthUnit,
+        force: u?.forceUnit,
+        stress: u?.pressureUnit,
+      },
+      solved: doc,
       combinationNames: names,
       loadCombinations: doc.analysis?.load_combinations,
       ...verdictContextOf(doc),
