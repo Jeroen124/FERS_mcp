@@ -116,43 +116,32 @@ export function memberInternalForceSeries(
 }
 
 /**
- * The diagram as Studio draws it: on its curve between the engine's stations
- * (see diagramCurve), where memberInternalForceSeries gives the stations.
+ * The diagram as Studio draws it: on its curve between the engine's stations,
+ * up to the engine's own maximum and minimum, where memberInternalForceSeries
+ * gives the stations. An envelope that one result governs is drawn as that one.
  */
 export function memberDiagramCurve(
   mr: MemberForceResult,
   type: DiagramType,
 ): DiagramPoint[] {
-  return diagramCurve(memberInternalForceSeries(mr, type));
+  return drawn(forceLine(governingAlone(mr, type) ?? mr, type));
 }
 
-/** Points drawn per piece of a diagram that lies on a cubic. */
-const DRAWN_STEPS = 16;
-
-/**
- * A diagram drawn on its curve between the engine's five stations rather than
- * as straight lines through them, so a span peak between two stations shows,
- * and the peak label reads, at its true height (see memberLocalExtremes). A
- * piece whose stations do not lie on one cubic is drawn through them as given.
- */
+/** The curve through a diagram's stations where only those are known. */
 export function diagramCurve(points: DiagramPoint[]): DiagramPoint[] {
-  const pieces: DiagramPoint[][] = [[]];
-  points.forEach((p, i) => {
-    if (i > 0 && p.t - points[i - 1]!.t < 1e-9) pieces.push([]);
-    pieces[pieces.length - 1]!.push(p);
-  });
+  return drawn(
+    piecesOf(points).flatMap((p) => oneCurve(p, 3) ?? straightLine(p)),
+  );
+}
+
+/** Steps drawn from one station to the next. */
+const DRAWN_STEPS = 4;
+
+function drawn(line: Stretch[]): DiagramPoint[] {
   const out: DiagramPoint[] = [];
-  for (const piece of pieces) {
-    const c = pieceCubic(
-      piece.map((p) => p.t),
-      piece.map((p) => p.value),
-    );
-    if (!c) {
-      out.push(...piece);
-      continue;
-    }
-    const t0 = piece[0]!.t;
-    const span = piece[piece.length - 1]!.t - t0;
+  for (const { from, to, c } of line) {
+    if (out[out.length - 1] !== from) out.push(from);
+    if (to === from) continue;
     const ss = [
       ...Array.from(
         { length: DRAWN_STEPS - 1 },
@@ -160,9 +149,9 @@ export function diagramCurve(points: DiagramPoint[]): DiagramPoint[] {
       ),
       ...cubicTurns(c),
     ].sort((a, b) => a - b);
-    out.push(piece[0]!);
-    for (const s of ss) out.push({ t: t0 + s * span, value: evalPoly(c, s) });
-    out.push(piece[piece.length - 1]!);
+    for (const s of ss)
+      out.push({ t: from.t + s * (to.t - from.t), value: evalPoly(c, s) });
+    out.push(to);
   }
   return out;
 }
@@ -177,8 +166,6 @@ export function memberInternalEndValues(
   if (!s || !e) return [0, 0]; // blocks stripped by result_filter
   return [pickForceComponent(s, type), -pickForceComponent(e, type)];
 }
-
-const FORCE_KEYS = ["fx", "fy", "fz", "mx", "my", "mz"] as const;
 
 const negated = (f: LocalForces): LocalForces => ({
   fx: -f.fx,
@@ -210,48 +197,70 @@ export interface MemberExtremes {
   min: LocalForces;
 }
 
-// Results whose stored local_maximums/local_minimums are the extremes to show:
+// Results whose stored local_maximums/local_minimums are not read off one line:
 // an envelope (its diagram is a per-station abs-max, so its own max and min are
 // not the envelope's), a seismic combination (magnitudes, reported ±) and the
 // maximum or the minimum of a time history (a diagram of one side).
 const STORED_EXTREMES = new WeakSet<object>();
 
-/** Show this result's stored local extremes rather than its diagram's. */
+/** The results that an envelope is over. */
+const ENVELOPED = new WeakMap<object, MemberForceResult[]>();
+
+/** Say that this result's diagram and its stored extremes are not of one line. */
 export function markStoredExtremes(mr: MemberForceResult): void {
   STORED_EXTREMES.add(mr);
+}
+
+/** Mark a member's envelope, and say which of its results it is over. */
+export function markEnvelope(
+  mr: MemberForceResult,
+  over: MemberForceResult[],
+): void {
+  markStoredExtremes(mr);
+  ENVELOPED.set(mr, over);
 }
 
 /** Whether N, V, T and M of this result act at the same moment. */
 export const forcesActTogether = (mr: MemberForceResult): boolean =>
   !STORED_EXTREMES.has(mr);
 
-type ForceKey = (typeof FORCE_KEYS)[number];
-
-interface Station {
-  t: number;
-  f: LocalForces;
+/** The one result that governs an envelope at every station, if any does. */
+function governingAlone(
+  envelope: MemberForceResult,
+  type: DiagramType,
+): MemberForceResult | undefined {
+  const over = ENVELOPED.get(envelope);
+  if (!over) return;
+  const stations = memberInternalForceSeries(envelope, type);
+  // Any result can have the largest round-off where the moment is zero.
+  const tol = 1e-9 * Math.max(...stations.map((p) => Math.abs(p.value)));
+  return over.find((one) => {
+    const own = memberInternalForceSeries(one, type);
+    // At a point load a result has two values, the envelope the worse of them.
+    return stations.every(({ t, value }) =>
+      own.some((p) => p.t === t && Math.abs(p.value - value) <= tol),
+    );
+  });
 }
 
-/** The diagram's stations in order, ends in the diagram's sign. */
-function stationsOf(mr: MemberForceResult): Station[] | null {
-  if (mr.internal_force_series && mr.internal_force_series.length > 0)
-    return mr.internal_force_series.map((p) => ({ t: p.x_frac, f: p.forces }));
-  const ends = memberEndForces(mr);
-  if (!ends) return null;
-  return [
-    { t: 0, f: ends.start },
-    ...(mr.section_forces ?? []).map((p) => ({ t: p.x_frac, f: p.forces })),
-    { t: 1, f: ends.end },
-  ];
+/** A force between two points along the member. */
+interface Stretch {
+  from: DiagramPoint;
+  to: DiagramPoint;
+  /** Its polynomial in s = 0…1, lowest power first. */
+  c: number[];
+  /** Whether a load inside it can turn it where the stations do not tell. */
+  open?: boolean;
+  /** A shear where the load changes inside it, less the straight line there. */
+  kink?: number;
 }
 
 /**
- * The runs of stations between jumps. The engine splits a member at each point
- * load or moment and gives the junction twice (left and right value); between
- * junctions the span load on a piece is smooth.
+ * The runs of stations between jumps: the engine splits a member at each point
+ * load or moment and gives the junction twice (left and right value).
  */
-function piecesOf(stations: Station[]): Station[][] {
-  const pieces: Station[][] = [[]];
+function piecesOf(stations: DiagramPoint[]): DiagramPoint[][] {
+  const pieces: DiagramPoint[][] = [[]];
   stations.forEach((s, i) => {
     if (i > 0 && s.t - stations[i - 1]!.t < 1e-9) pieces.push([]);
     pieces[pieces.length - 1]!.push(s);
@@ -287,33 +296,54 @@ export const evalPoly = (c: number[], s: number) =>
   c.reduceRight((acc, ci) => acc * s + ci, 0);
 
 /**
- * The cubic through a piece's stations, in s = 0…1 over the piece, when the
- * stations lie on one. Under a span load that is uniform or linear over the
- * piece (a UDL, a trapezoid, self-weight) every component is a polynomial of
- * at most third degree (M cubic, V quadratic, N linear or quadratic), so the
- * engine's five stations of a piece fix it and a fifth checks it. Null when
- * they do not lie on a cubic, e.g. a partial load that starts between them.
+ * The curve of at most `degree` through a piece's stations, in s = 0…1 over the
+ * piece, when the stations lie on one. Under a span load that is uniform or
+ * linear over the piece (a UDL, a trapezoid, self-weight) M is at most a cubic
+ * and N, V and T are at most a parabola, so the engine's five stations of a
+ * piece fix the curve and check it. Null when they do not lie on it, e.g. a
+ * partial load that starts between them.
  */
-function pieceCubic(ts: number[], vs: number[]): number[] | null {
-  if (ts.length < 5) return null;
-  const t0 = ts[0]!;
-  const span = ts[ts.length - 1]! - t0;
+function curveThrough(piece: DiagramPoint[], degree: 2 | 3): number[] | null {
+  if (piece.length < 5) return null;
+  const t0 = piece[0]!.t;
+  const span = piece[piece.length - 1]!.t - t0;
   if (span <= 0) return null;
-  const ss = ts.map((t) => (t - t0) / span);
-  const ata = [0, 1, 2, 3].map((i) =>
-    [0, 1, 2, 3].map((j) => ss.reduce((acc, s) => acc + s ** (i + j), 0)),
+  const ss = piece.map((p) => (p.t - t0) / span);
+  const powers = [0, 1, 2, 3].slice(0, degree + 1);
+  const ata = powers.map((i) =>
+    powers.map((j) => ss.reduce((acc, s) => acc + s ** (i + j), 0)),
   );
-  const atb = [0, 1, 2, 3].map((i) =>
-    ss.reduce((acc, s, k) => acc + s ** i * vs[k]!, 0),
+  const atb = powers.map((i) =>
+    ss.reduce((acc, s, k) => acc + s ** i * piece[k]!.value, 0),
   );
   const c = solve(ata, atb);
   if (!c) return null;
-  const scale = Math.max(...vs.map(Math.abs));
+  const scale = Math.max(...piece.map((p) => Math.abs(p.value)));
   const tol = 1e-7 * scale + 1e-12;
-  return ss.every((s, k) => Math.abs(evalPoly(c, s) - vs[k]!) <= tol)
+  return ss.every((s, k) => Math.abs(evalPoly(c, s) - piece[k]!.value) <= tol)
     ? c
     : null;
 }
+
+/** The part of a curve from s = a to b, in 0…1 of its own. */
+function partOf(c: number[], a: number, b: number): number[] {
+  const [, c1 = 0, c2 = 0, c3 = 0] = c;
+  const h = b - a;
+  return [
+    evalPoly(c, a),
+    (c1 + (2 * c2 + 3 * c3 * a) * a) * h,
+    (c2 + 3 * c3 * a) * h * h,
+    c3 * h ** 3,
+  ];
+}
+
+/** The cubic from a to b with the slopes ga and gb there. */
+const cubicFrom = (a: number, ga: number, b: number, gb: number): number[] => [
+  a,
+  ga,
+  3 * (b - a) - 2 * ga - gb,
+  ga + gb - 2 * (b - a),
+];
 
 /**
  * Real roots of a·x² + b·x + c, in the cancellation-free form: a cubic whose
@@ -333,125 +363,283 @@ export function cubicTurns(c: number[]): number[] {
   return quadraticRoots(3 * c3, 2 * c2, c1).filter((s) => s > 0 && s < 1);
 }
 
-// The moment that each shear integrates into, with the sign of dM/dx = σ·V in
-// the engine's convention (section_force_at): dMz/dx = −Vy, dMy/dx = +Vz.
-const SHEAR_MOMENT: { v: ForceKey; m: ForceKey; sign: number }[] = [
-  { v: "fy", m: "mz", sign: -1 },
-  { v: "fz", m: "my", sign: 1 },
-];
+// The shear and the moment of each plane, with the sign of dM/dx = σ·V in the
+// engine's convention (section_force_at): dMz/dx = −Vy, dMy/dx = +Vz.
+const PLANES = [
+  { shear: "Vy", moment: "Mz", sign: -1 },
+  { shear: "Vz", moment: "My", sign: 1 },
+] as const;
 
 /**
- * Values of V and M inside one segment [t0, t1] where the span load is linear:
- * V is then quadratic and M cubic. V at both stations and the change in M
- * (which is σ·∫V dx) fix the quadratic, so no load needs to be known — only
- * the segment's length in model units.
+ * σ times the member's length, for a caller that does not know it: the rise of
+ * the moment per unit of t against the mean shear, from stretch to stretch. What
+ * second order adds to the rise is the same in each, so it drops out. The
+ * stretches without a change of load lie on one line, and without second order
+ * the origin does too; where no three points do, the best line through all.
  */
-function segmentTurns(
-  v0: number,
-  v1: number,
-  m0: number,
-  m1: number,
-  h: number,
-  sign: number,
-): { v: number[]; m: number[] } {
-  const c = 6 * ((sign * (m1 - m0)) / h - (v0 + v1) / 2);
-  const V = (u: number) => v0 * (1 - u) + v1 * u + c * u * (1 - u);
-  const M = (u: number) =>
-    m0 +
-    sign *
-      h *
-      (v0 * u + ((v1 - v0) * u * u) / 2 + c * ((u * u) / 2 - (u * u * u) / 3));
-  const inside = (u: number) => u > 0 && u < 1;
-  const v: number[] = [];
-  const m: number[] = [];
-  if (Math.abs(c) > 1e-12 * (Math.abs(v0) + Math.abs(v1) + 1e-300)) {
-    const u = 0.5 + (v1 - v0) / (2 * c);
-    if (inside(u)) v.push(V(u));
-    // V(u) = 0: −c u² + (v1 − v0 + c) u + v0 = 0
-    for (const u2 of quadraticRoots(-c, v1 - v0 + c, v0))
-      if (inside(u2)) m.push(M(u2));
-  } else if (v0 !== v1) {
-    const u = v0 / (v0 - v1);
-    if (inside(u)) m.push(M(u));
+function leverOf(rises: number[], means: number[], most: number): number {
+  const at = [{ v: 0, r: 0 }, ...means.map((v, i) => ({ v, r: rises[i]! }))];
+  const apart = 1e-3 * most;
+  for (const a of at)
+    for (const b of at)
+      for (const c of at) {
+        if (b.v - a.v <= apart || c.v - b.v <= apart) continue;
+        const lever = (c.r - a.r) / (c.v - a.v);
+        const off = a.r + lever * (b.v - a.v) - b.r;
+        if (Math.abs(off) <= 1e-6 * Math.abs(lever) * most) return lever;
+      }
+  const mean = (xs: number[]) => xs.reduce((a, x) => a + x, 0) / xs.length;
+  const [v0, r0] = [mean(means), mean(rises)];
+  const spread = means.reduce((acc, v) => acc + (v - v0) ** 2, 0);
+  if (spread <= 1e-6 * most * most) return 0;
+  return (
+    means.reduce((acc, v, i) => acc + (v - v0) * (rises[i]! - r0), 0) / spread
+  );
+}
+
+/**
+ * How the moment of a piece follows from its shear, per unit of t: its slope at
+ * each station, and what it rises over each stretch beyond the mean of the two.
+ */
+function bendingOf(
+  moment: DiagramPoint[],
+  shear: DiagramPoint[],
+  known?: number,
+): { lever: number; slopes: number[]; extra: number[] } {
+  const rises = moment
+    .slice(1)
+    .map((to, i) => (to.value - moment[i]!.value) / (to.t - moment[i]!.t));
+  const means = shear.slice(1).map((to, i) => (shear[i]!.value + to.value) / 2);
+  const most = Math.max(...shear.map((p) => Math.abs(p.value)));
+  const lever = known ?? leverOf(rises, means, most);
+  // What the shears at both ends of a stretch give beyond its rise is there for
+  // two reasons: a load on part of the stretch, and the lean of a member in
+  // second order. The lean is the same in all of them, so take what two agree on,
+  // or else the least.
+  const over = means.map((v, i) => lever * v - rises[i]!);
+  const tol = 1e-5 * Math.abs(lever) * most;
+  const lean =
+    over.find((a, i) => over.some((b, j) => j > i && Math.abs(b - a) <= tol)) ??
+    over.reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a));
+  return {
+    lever,
+    slopes: shear.map((p) => lever * p.value - lean),
+    extra: over.map((o) => lean - o),
+  };
+}
+
+/** A piece straight from station to station. */
+const straightLine = (piece: DiagramPoint[]): Stretch[] =>
+  piece.slice(1).map((to, i) => {
+    const from = piece[i]!;
+    return { from, to, c: [from.value, to.value - from.value], open: true };
+  });
+
+/** A piece on the curve through its stations, where they lie on one. */
+function oneCurve(piece: DiagramPoint[], degree: 2 | 3): Stretch[] | null {
+  const first = piece[0]!;
+  if (piece.length === 1) return [{ from: first, to: first, c: [first.value] }];
+  const c = curveThrough(piece, degree);
+  if (!c) return null;
+  const span = piece[piece.length - 1]!.t - first.t;
+  const at = ({ t }: DiagramPoint) => (t - first.t) / span;
+  return straightLine(piece).map(({ from, to }) => ({
+    from,
+    to,
+    c: partOf(c, at(from), at(to)),
+  }));
+}
+
+/**
+ * One piece of a moment's line. On one curve only if its shear is too: with a
+ * load on exactly half of a piece the five moments always fit one cubic, though
+ * the line has two parts. Otherwise from station to station on the cubic whose
+ * slopes at both ends are its shears.
+ */
+function momentLine(
+  piece: DiagramPoint[],
+  shear: DiagramPoint[],
+  lever?: number,
+): Stretch[] {
+  const one = oneCurve(shear, 2) && oneCurve(piece, 3);
+  if (one) return one;
+  const { slopes, extra } = bendingOf(piece, shear, lever);
+  const tol = 1e-5 * Math.max(...slopes.map(Math.abs));
+  return straightLine(piece).map((s, i) => {
+    const [g0, g1] = [slopes[i]!, slopes[i + 1]!];
+    if (Math.abs(g1 - g0) <= tol)
+      return { ...s, open: Math.abs(extra[i]!) > tol };
+    const h = s.to.t - s.from.t;
+    return { ...s, c: cubicFrom(s.from.value, g0 * h, s.to.value, g1 * h) };
+  });
+}
+
+/**
+ * One piece of a shear's line. Over a stretch the moment rises by the area under
+ * the shear, which tells how far that is off the straight line in between.
+ */
+function shearLine(
+  piece: DiagramPoint[],
+  moment: DiagramPoint[],
+  known?: number,
+): Stretch[] {
+  const one = oneCurve(piece, 2);
+  if (one) return one;
+  const { lever, extra } = bendingOf(moment, piece, known);
+  return straightLine(piece).map((s, i) => ({
+    ...s,
+    kink: lever && (2 * extra[i]!) / lever,
+  }));
+}
+
+/** How far a stretch goes up (side 1) or down (−1): the largest of side × force. */
+function reachOf({ from, to, c }: Stretch, side: 1 | -1): number {
+  return Math.max(
+    side * from.value,
+    side * to.value,
+    ...cubicTurns(c).map((s) => side * evalPoly(c, s)),
+  );
+}
+
+/** Where in a stretch, 0…1, the load changes if its shear is `value` there. */
+function placeOf(value: number, { from, to, kink }: Stretch): number | null {
+  if (!kink) return null;
+  const at = (value - from.value - kink) / (to.value - from.value);
+  return at > 0 && at < 1 ? at : null;
+}
+
+/**
+ * A stretch as two that meet at its highest (side 1) or lowest (−1) point. Of a
+ * moment, the height up to it over the slope at the station is half the way there
+ * under a uniform load, and all of it where the load is short: the ratio of the
+ * two sides gives its place in both.
+ */
+function turnedAt(value: number, side: 1 | -1, s: Stretch): Stretch[] {
+  const { from, to, c, open } = s;
+  const [, c1 = 0, c2 = 0, c3 = 0] = c;
+  const top = side * Math.max(side * value, side * from.value, side * to.value);
+  const [h0, h1] = [side * (top - from.value), side * (top - to.value)];
+  const [g0, g1] = [side * c1, -side * (c1 + 2 * c2 + 3 * c3)];
+  const [w0, w1] = g0 > 0 && g1 > 0 ? [h0 / g0, h1 / g1] : [h0, h1];
+  const at = placeOf(top, s) ?? (w0 + w1 > 0 ? w0 / (w0 + w1) : 0.5);
+  const peak = { t: from.t + at * (to.t - from.t), value: top };
+  // Steeper than three times its rise a cubic goes past its end.
+  const slope = (g: number, h: number) =>
+    side * Math.min(Math.max(g, 0), 3 * h);
+  const part = (
+    a: DiagramPoint,
+    b: DiagramPoint,
+    ga: number,
+    gb: number,
+  ): Stretch => ({
+    from: a,
+    to: b,
+    c:
+      c.length === 2
+        ? [a.value, b.value - a.value]
+        : cubicFrom(a.value, ga, b.value, gb),
+    open,
+  });
+  return [
+    part(from, peak, slope(g0 * at, h0), 0),
+    part(peak, to, 0, -slope(g1 * (1 - at), h1)),
+  ].filter((p) => p.to.t > p.from.t);
+}
+
+/**
+ * Bring a line's maximum (side 1) or minimum (−1) to `value`, the engine's own:
+ * the stations do not tell it where a load starts or ends between two of them.
+ */
+function bringTo(
+  line: Stretch[],
+  value: number,
+  side: 1 | -1,
+  tol: number,
+): Stretch[] {
+  const reaches = line.map((s) => reachOf(s, side));
+  if (Math.max(...reaches) >= side * value - tol)
+    return line.flatMap((s, i) =>
+      reaches[i]! > side * value + tol ? turnedAt(value, side, s) : [s],
+    );
+  const open = line.filter((s) => s.open);
+  // A kink takes a shear no further than this past its ends.
+  const far = (s: Stretch) =>
+    reachOf(s, side) + Math.max(0, side * (s.kink ?? 0));
+  const [furthest] = (open.length > 0 ? open : line)
+    .filter((s) => s.from !== s.to)
+    .sort((a, b) => far(b) - far(a));
+  return line.flatMap((s) => (s === furthest ? turnedAt(value, side, s) : [s]));
+}
+
+/**
+ * A force along the member as everything here reads it, stretch by stretch.
+ *
+ * @param length the member's length in model units (work point to work point);
+ *   without it, it is read off the stations.
+ */
+function forceLine(
+  mr: MemberForceResult,
+  type: DiagramType,
+  length?: number,
+): Stretch[] {
+  const piecesFor = (t: DiagramType) =>
+    piecesOf(memberInternalForceSeries(mr, t));
+  const together = forcesActTogether(mr);
+  const plane = PLANES.find((p) => p.shear === type || p.moment === type);
+  let line: Stretch[];
+  if (together && plane) {
+    const [lineOf, other] =
+      plane.shear === type
+        ? [shearLine, piecesFor(plane.moment)]
+        : [momentLine, piecesFor(plane.shear)];
+    const lever = length ? plane.sign * length : undefined;
+    line = piecesFor(type).flatMap((p, i) => lineOf(p, other[i]!, lever));
+  } else {
+    const degree = together ? 2 : 3;
+    line = piecesFor(type).flatMap(
+      (p) => oneCurve(p, degree) ?? straightLine(p),
+    );
   }
-  return { v, m };
+  if (together && mr.local_maximums && mr.local_minimums) {
+    const max = pickForceComponent(mr.local_maximums, type);
+    const min = pickForceComponent(mr.local_minimums, type);
+    const tol = 1e-6 * Math.max(Math.abs(max), Math.abs(min));
+    return bringTo(bringTo(line, max, 1, tol), min, -1, tol);
+  }
+  return line;
 }
 
 /**
  * Per-component maximum and minimum along the member in its local axes (N, Vy,
- * Vz, T, My, Mz), taken from the continuous internal-force diagram — including
- * the peaks BETWEEN its stations. The engine samples a member (or each piece
- * of it between point loads) at five stations only, so a span moment that
- * peaks between two of them was read low: a propped cantilever's 9/128 wL² at
- * 3L/8 came out as 1/16 wL², 11 % low.
- *
- * Between stations the diagram is a polynomial set by the span load: a cubic
- * through a piece's five stations when the load is uniform or linear over it,
- * and otherwise (a partial load starting between stations), given `length`,
- * one quadratic shear and cubic moment per segment from the shear at its ends
- * and the change in moment.
+ * Vz, T, My, Mz): the engine's own, which hold the peaks between its stations
+ * wherever a load starts or ends. A result without them is read off its line.
  *
  * Not the solver's `maximums`/`minimums`: those are GLOBAL components, so on a
- * rafter the "axial" column was the horizontal force. Not its
- * `local_maximums`/`local_minimums` either: they take the end node in the
- * nodal-reaction sign, so a beam's end shear and a rafter's end axial force
- * enter with the wrong sign. They are used only when no diagram can be built
- * (a result_filter stripped the force blocks).
+ * rafter the "axial" column was the horizontal force.
  *
- * @param length the member's length in model units (work point to work point),
- *   for the segment-by-segment fallback.
+ * @param length the member's length in model units, for that own reading.
  */
 export function memberLocalExtremes(
   mr: MemberForceResult,
   length?: number,
 ): MemberExtremes | null {
-  const stored =
-    mr.local_maximums && mr.local_minimums
-      ? { max: mr.local_maximums, min: mr.local_minimums }
-      : null;
-  if (STORED_EXTREMES.has(mr)) return stored;
-  const stations = stationsOf(mr);
-  if (!stations) return stored;
-  const max = { ...stations[0]!.f };
-  const min = { ...stations[0]!.f };
-  const take = (k: ForceKey, v: number) => {
-    if (v > max[k]) max[k] = v;
-    if (v < min[k]) min[k] = v;
+  if (mr.local_maximums && mr.local_minimums)
+    return { max: mr.local_maximums, min: mr.local_minimums };
+  if (!forcesActTogether(mr) || !memberEndForces(mr)) return null;
+  const over = (side: 1 | -1): LocalForces => {
+    const of = (type: DiagramType) =>
+      side *
+      Math.max(...forceLine(mr, type, length).map((s) => reachOf(s, side)));
+    return {
+      fx: of("N"),
+      fy: of("Vy"),
+      fz: of("Vz"),
+      mx: of("T"),
+      my: of("My"),
+      mz: of("Mz"),
+    };
   };
-  for (const s of stations) for (const k of FORCE_KEYS) take(k, s.f[k]);
-
-  for (const piece of piecesOf(stations)) {
-    const ts = piece.map((s) => s.t);
-    const fitted = new Set<ForceKey>();
-    for (const k of FORCE_KEYS) {
-      const c = pieceCubic(
-        ts,
-        piece.map((s) => s.f[k]),
-      );
-      if (!c) continue;
-      fitted.add(k);
-      for (const s of cubicTurns(c)) take(k, evalPoly(c, s));
-    }
-    if (!length || length <= 0) continue;
-    for (const { v, m, sign } of SHEAR_MOMENT) {
-      if (fitted.has(m)) continue;
-      for (let i = 1; i < piece.length; i++) {
-        const a = piece[i - 1]!;
-        const b = piece[i]!;
-        const turns = segmentTurns(
-          a.f[v],
-          b.f[v],
-          a.f[m],
-          b.f[m],
-          (b.t - a.t) * length,
-          sign,
-        );
-        turns.v.forEach((x) => take(v, x));
-        turns.m.forEach((x) => take(m, x));
-      }
-    }
-  }
-  return { max, min };
+  return { max: over(1), min: over(-1) };
 }
 
 /** A stretch of a member over which its forces are polynomials in s = 0…1. */
@@ -464,75 +652,38 @@ export interface ForceSpan {
   mz: number[];
 }
 
-/** The cubic moment of {@link segmentTurns} over one segment, in u = 0…1. */
-function segmentMoment(
-  v0: number,
-  v1: number,
-  m0: number,
-  m1: number,
-  h: number,
-  sign: number,
-): number[] {
-  const c = 6 * ((sign * (m1 - m0)) / h - (v0 + v1) / 2);
-  const k = sign * h;
-  return [m0, k * v0, (k * (v1 - v0 + c)) / 2, (-k * c) / 3];
-}
-
 /**
  * N, My and Mz along the member, for a quantity that adds them at each place:
- * the same curves {@link memberLocalExtremes} reads its peaks from, so what is
- * made of them peaks where they do. A jump at a point load stands between two
- * spans. Null for a result whose forces along the member do not act together
- * (see {@link markStoredExtremes}) or that has none between the member's ends:
+ * the lines {@link memberDiagramCurve} draws, so what is made of them peaks where
+ * they do. A jump at a point load stands between two spans. Null
+ * for a result whose forces along the member do not act together (see
+ * {@link markStoredExtremes}) or that has none between the member's ends:
  * a result filter can leave those out, and with them the peak under a load.
  */
 export function memberForceSpans(
   mr: MemberForceResult,
   length?: number,
 ): ForceSpan[] | null {
-  if (STORED_EXTREMES.has(mr)) return null;
+  if (!forcesActTogether(mr) || !memberEndForces(mr)) return null;
   if (!mr.internal_force_series?.length && !mr.section_forces?.length)
     return null;
-  const stations = stationsOf(mr);
-  if (!stations) return null;
-  const spans: ForceSpan[] = [];
-  for (const piece of piecesOf(stations)) {
-    const ts = piece.map((s) => s.t);
-    const [fx, my, mz] = (["fx", "my", "mz"] as const).map((k) =>
-      pieceCubic(
-        ts,
-        piece.map((s) => s.f[k]),
-      ),
-    );
-    if (fx && my && mz) {
-      spans.push({ t0: ts[0]!, t1: ts[ts.length - 1]!, fx, my, mz });
-      continue;
-    }
-    for (let i = 1; i < piece.length; i++) {
-      const a = piece[i - 1]!;
-      const b = piece[i]!;
-      const line = (k: ForceKey) => [a.f[k], b.f[k] - a.f[k]];
-      const moment = ({ v, m, sign }: (typeof SHEAR_MOMENT)[number]) =>
-        length && length > 0
-          ? segmentMoment(
-              a.f[v],
-              b.f[v],
-              a.f[m],
-              b.f[m],
-              (b.t - a.t) * length,
-              sign,
-            )
-          : line(m);
-      spans.push({
-        t0: a.t,
-        t1: b.t,
-        fx: line("fx"),
-        mz: moment(SHEAR_MOMENT[0]!),
-        my: moment(SHEAR_MOMENT[1]!),
-      });
-    }
-  }
-  return spans;
+  const lines = (["N", "My", "Mz"] as const).map((type) =>
+    forceLine(mr, type, length),
+  );
+  // The peak of one force can stand between two stations of the others.
+  const ts = [
+    ...new Set(lines.flat().flatMap(({ from, to }) => [from.t, to.t])),
+  ].sort((a, b) => a - b);
+  return ts.slice(1).flatMap((t1, i) => {
+    const t0 = ts[i]!;
+    const [fx, my, mz] = lines.map((line) => {
+      const s = line.find(({ from, to }) => from.t <= t0 && t1 <= to.t);
+      if (!s) return;
+      const h = s.to.t - s.from.t;
+      return partOf(s.c, (t0 - s.from.t) / h, (t1 - s.from.t) / h);
+    });
+    return fx && my && mz ? [{ t0, t1, fx, my, mz }] : [];
+  });
 }
 
 type Offset = { X?: number; Y?: number; Z?: number };

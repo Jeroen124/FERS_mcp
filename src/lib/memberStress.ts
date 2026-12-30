@@ -182,7 +182,8 @@ function sectionCorners(
   });
 }
 
-const DRAWN_STEPS = 16;
+/** Steps along a span, which runs from one of the engine's stations to the next. */
+const DRAWN_STEPS = 4;
 
 const cornerPoly = (c: Corner, span: ForceSpan): number[] =>
   [0, 1, 2, 3].map(
@@ -191,6 +192,10 @@ const cornerPoly = (c: Corner, span: ForceSpan): number[] =>
       c.my * (span.my[i] ?? 0) +
       c.mz * (span.mz[i] ?? 0),
   );
+
+/** Equal but for round-off. */
+const nearly = (a: number, b: number) =>
+  Math.abs(a - b) <= 1e-9 * Math.min(Math.abs(a), Math.abs(b));
 
 function stressesOver(spans: ForceSpan[], corners: Corner[]): MemberStresses {
   const smax: DiagramPoint[] = [];
@@ -219,16 +224,17 @@ function stressesOver(spans: ForceSpan[], corners: Corner[]): MemberStresses {
     samples.sort((a, b) => a.s - b.s);
 
     const joined = k > 0 && spans[k - 1]!.t1 === span.t0;
-    const last = smax[smax.length - 1];
     samples.forEach((p, i) => {
       const t = span.t0 + p.s * (span.t1 - span.t0);
-      if (p.max > max.value) max = { value: p.max, t };
-      if (p.min < min.value) min = { value: p.min, t };
+      if (p.max > max.value && !nearly(p.max, max.value))
+        max = { value: p.max, t };
+      if (p.min < min.value && !nearly(p.min, min.value))
+        min = { value: p.min, t };
       const repeats =
         i === 0 &&
         joined &&
-        last?.value === p.max &&
-        smin[smin.length - 1]?.value === p.min;
+        nearly(smax[smax.length - 1]!.value, p.max) &&
+        nearly(smin[smin.length - 1]!.value, p.min);
       if (repeats) return;
       smax.push({ t, value: p.max });
       smin.push({ t, value: p.min });

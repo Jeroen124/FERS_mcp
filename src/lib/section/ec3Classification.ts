@@ -470,9 +470,9 @@ export function bucklingCurves(
 
   if (kind === "chs" || kind === "rhs") {
     let c: BucklingCurve = highGrade ? "A0" : "A";
-    if (fabrication === "cold_formed") c = "C";
-    // A box of plates. Thick welds on stocky plates make it c.
-    else if (kind === "rhs" && fabrication === "welded") c = "B";
+    // A box of plates is b, and thick welds on stocky plates make it c.
+    if (fabrication === "welded" && kind === "rhs") c = "B";
+    else if (fabrication === "cold_formed" || fabrication === "welded") c = "C";
     // A round or square one does not buckle sideways (6.3.2.1(2)). The solver
     // checks it all the same, so it keeps the milder curve.
     const even = kind === "chs" || (!!h && !!b && Math.abs(h - b) < 0.01 * h);
@@ -481,7 +481,7 @@ export function bucklingCurves(
   // "U, T and solid sections"
   if (["channel", "rect", "round", "tee"].includes(kind))
     return ["C", "C", "D"];
-  if (kind === "angle") return ["B", "B", "B"];
+  if (kind === "angle") return ["B", "B", "D"];
 
   if (kind === "i") {
     const deep = !!(h && b && h / b > 2);

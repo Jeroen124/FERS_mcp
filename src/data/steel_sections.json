@@ -5543,7 +5543,7 @@
    "centroid_y": 0.028426576975751433,
    "centroid_z": 0.02842657697575146,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5578,7 +5578,7 @@
    "centroid_y": 0.02920413367027972,
    "centroid_z": 0.02920413367027971,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5613,7 +5613,7 @@
    "centroid_y": 0.027615564921342678,
    "centroid_z": 0.027615564921342702,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5648,7 +5648,7 @@
    "centroid_y": 0.0153118361848134,
    "centroid_z": 0.032476555327253825,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5683,7 +5683,7 @@
    "centroid_y": 0.015705407558708584,
    "centroid_z": 0.032909491122606056,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5718,7 +5718,7 @@
    "centroid_y": 0.019675413676394745,
    "centroid_z": 0.03201386482092574,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5753,7 +5753,7 @@
    "centroid_y": 0.018904844586700317,
    "centroid_z": 0.031205931114156222,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5788,7 +5788,7 @@
    "centroid_y": 0.030920435317703623,
    "centroid_z": 0.030920435317703675,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5823,7 +5823,7 @@
    "centroid_y": 0.03170145660754549,
    "centroid_z": 0.03170145660754547,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5858,7 +5858,7 @@
    "centroid_y": 0.03337094882614895,
    "centroid_z": 0.03337094882614898,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5893,7 +5893,7 @@
    "centroid_y": 0.03416419628797551,
    "centroid_z": 0.034164196287975505,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5928,7 +5928,7 @@
    "centroid_y": 0.03531181388021194,
    "centroid_z": 0.0353118138802119,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5963,7 +5963,7 @@
    "centroid_y": 0.019638184146449383,
    "centroid_z": 0.03936675617243723,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -5998,7 +5998,7 @@
    "centroid_y": 0.020399349966118634,
    "centroid_z": 0.04017026310220506,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6033,7 +6033,7 @@
    "centroid_y": 0.01885721606284681,
    "centroid_z": 0.03852254167304751,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6068,7 +6068,7 @@
    "centroid_y": 0.0366217748142152,
    "centroid_z": 0.03662177481421528,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6103,7 +6103,7 @@
    "centroid_y": 0.022004890554454162,
    "centroid_z": 0.04171293687322226,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6138,7 +6138,7 @@
    "centroid_y": 0.038255588164411866,
    "centroid_z": 0.03825558816441182,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6173,7 +6173,7 @@
    "centroid_y": 0.03947227647580191,
    "centroid_z": 0.039472276475801954,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6208,7 +6208,7 @@
    "centroid_y": 0.023587655019911016,
    "centroid_z": 0.04821303958410191,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6243,7 +6243,7 @@
    "centroid_y": 0.024366580424449835,
    "centroid_z": 0.04905102256440842,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6278,7 +6278,7 @@
    "centroid_y": 0.040690053468174815,
    "centroid_z": 0.040690053468174815,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6313,7 +6313,7 @@
    "centroid_y": 0.04152249060503961,
    "centroid_z": 0.04152249060503963,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6348,7 +6348,7 @@
    "centroid_y": 0.04271420708420726,
    "centroid_z": 0.04271420708420726,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6383,7 +6383,7 @@
    "centroid_y": 0.02053128720214591,
    "centroid_z": 0.050062508937465965,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6418,7 +6418,7 @@
    "centroid_y": 0.021309419288580704,
    "centroid_z": 0.05091436025688007,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6453,7 +6453,7 @@
    "centroid_y": 0.045173055118308776,
    "centroid_z": 0.04517305511830883,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6488,7 +6488,7 @@
    "centroid_y": 0.050123021279725,
    "centroid_z": 0.05012302127972499,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6523,7 +6523,7 @@
    "centroid_y": 0.051298865887149284,
    "centroid_z": 0.0512988658871492,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6558,7 +6558,7 @@
    "centroid_y": 0.02039932726567152,
    "centroid_z": 0.06957507028342802,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6593,7 +6593,7 @@
    "centroid_y": 0.021195761646620147,
    "centroid_z": 0.07050227160138915,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6628,7 +6628,7 @@
    "centroid_y": 0.022366773359654358,
    "centroid_z": 0.07180464774856625,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6663,7 +6663,7 @@
    "centroid_y": 0.05551251446698875,
    "centroid_z": 0.055512514466988766,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6698,7 +6698,7 @@
    "centroid_y": 0.05706424441968834,
    "centroid_z": 0.05706424441968834,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6733,7 +6733,7 @@
    "centroid_y": 0.05857166750776121,
    "centroid_z": 0.05857166750776123,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6768,7 +6768,7 @@
    "centroid_y": 0.00604081293227558,
    "centroid_z": 0.006040812932275585,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6803,7 +6803,7 @@
    "centroid_y": 0.007285365897010697,
    "centroid_z": 0.007285365897010699,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6838,7 +6838,7 @@
    "centroid_y": 0.007665098352886351,
    "centroid_z": 0.007665098352886345,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6873,7 +6873,7 @@
    "centroid_y": 0.00846798249520733,
    "centroid_z": 0.008467982495207329,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6908,7 +6908,7 @@
    "centroid_y": 0.0088738127929897,
    "centroid_z": 0.008873812792989696,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6943,7 +6943,7 @@
    "centroid_y": 0.010117488934919901,
    "centroid_z": 0.010117488934919901,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -6978,7 +6978,7 @@
    "centroid_y": 0.011320823448434004,
    "centroid_z": 0.011320823448434006,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7013,7 +7013,7 @@
    "centroid_y": 0.011721836894363855,
    "centroid_z": 0.011721836894363858,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7048,7 +7048,7 @@
    "centroid_y": 0.01272480099426075,
    "centroid_z": 0.012724800994260753,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7083,7 +7083,7 @@
    "centroid_y": 0.012929828699379496,
    "centroid_z": 0.012929828699379496,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7118,7 +7118,7 @@
    "centroid_y": 0.014172675128934331,
    "centroid_z": 0.014172675128934324,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7153,7 +7153,7 @@
    "centroid_y": 0.014570731794021394,
    "centroid_z": 0.014570731794021397,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7188,7 +7188,7 @@
    "centroid_y": 0.009796517414148134,
    "centroid_z": 0.019578517011885916,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7223,7 +7223,7 @@
    "centroid_y": 0.010184963741705714,
    "centroid_z": 0.020000730334988708,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7258,7 +7258,7 @@
    "centroid_y": 0.016611759640855858,
    "centroid_z": 0.016611759640855865,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7293,7 +7293,7 @@
    "centroid_y": 0.01702396038662175,
    "centroid_z": 0.01702396038662174,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7328,7 +7328,7 @@
    "centroid_y": 0.017804958961733435,
    "centroid_z": 0.01780495896173344,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7363,7 +7363,7 @@
    "centroid_y": 0.012611004015113857,
    "centroid_z": 0.019969378193382226,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7398,7 +7398,7 @@
    "centroid_y": 0.01862986584987122,
    "centroid_z": 0.018629865849871204,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7433,7 +7433,7 @@
    "centroid_y": 0.019467241707387693,
    "centroid_z": 0.01946724170738771,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7468,7 +7468,7 @@
    "centroid_y": 0.01987489556746526,
    "centroid_z": 0.019874895567465262,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7503,7 +7503,7 @@
    "centroid_y": 0.012159175164482484,
    "centroid_z": 0.02442171574392322,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7538,7 +7538,7 @@
    "centroid_y": 0.012928069182077645,
    "centroid_z": 0.025246110424405346,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7573,7 +7573,7 @@
    "centroid_y": 0.02071167369100701,
    "centroid_z": 0.020711673691007026,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7608,7 +7608,7 @@
    "centroid_y": 0.02151654886345299,
    "centroid_z": 0.02151654886345301,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7643,7 +7643,7 @@
    "centroid_y": 0.015336145196547857,
    "centroid_z": 0.025151654128773248,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7678,7 +7678,7 @@
    "centroid_y": 0.023504473919316413,
    "centroid_z": 0.023504473919316395,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7713,7 +7713,7 @@
    "centroid_y": 0.021901436929575514,
    "centroid_z": 0.021901436929575496,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7748,7 +7748,7 @@
    "centroid_y": 0.022725600400296787,
    "centroid_z": 0.02272560040029682,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7783,7 +7783,7 @@
    "centroid_y": 0.02596886078509842,
    "centroid_z": 0.02596886078509843,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7818,7 +7818,7 @@
    "centroid_y": 0.024759500625872306,
    "centroid_z": 0.024759500625872306,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7853,7 +7853,7 @@
    "centroid_y": 0.025174097343993982,
    "centroid_z": 0.025174097343993996,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7888,7 +7888,7 @@
    "centroid_y": 0.025576145968278542,
    "centroid_z": 0.025576145968278542,
    "ec3": {
-    "buckling_curve_lt": "B",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "B",
     "buckling_curve_z": "B"
    },
@@ -7925,7 +7925,7 @@
    "ec3": {
     "a_v_y": 0.0005576200394623436,
     "a_v_z": 0.00022304801578493745,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -7953,7 +7953,7 @@
    "ec3": {
     "a_v_y": 0.0007246578479323013,
     "a_v_z": 0.0002898631391729205,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -7981,7 +7981,7 @@
    "ec3": {
     "a_v_y": 0.000882277887393962,
     "a_v_z": 0.00035291115495758476,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8009,7 +8009,7 @@
    "ec3": {
     "a_v_y": 0.0005604453701648541,
     "a_v_z": 0.00028022268508242704,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8037,7 +8037,7 @@
    "ec3": {
     "a_v_y": 0.0007458113853073805,
     "a_v_z": 0.00037290569265369024,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -8065,7 +8065,7 @@
    "ec3": {
     "a_v_y": 0.0009153302895422801,
     "a_v_z": 0.00045766514477114007,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -8093,7 +8093,7 @@
    "ec3": {
     "a_v_y": 0.0010417814806569813,
     "a_v_z": 0.0005208907403284907,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8121,7 +8121,7 @@
    "ec3": {
     "a_v_y": 0.0005629175345295516,
     "a_v_z": 0.0003377505207177309,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8149,7 +8149,7 @@
    "ec3": {
     "a_v_y": 0.000649526644220128,
     "a_v_z": 0.00038971598653207674,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8177,7 +8177,7 @@
    "ec3": {
     "a_v_y": 0.0007491981737256676,
     "a_v_z": 0.0004495189042354005,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -8205,7 +8205,7 @@
    "ec3": {
     "a_v_y": 0.0009206221464458871,
     "a_v_z": 0.0005523732878675322,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -8233,7 +8233,7 @@
    "ec3": {
     "a_v_y": 0.0010516701381159213,
     "a_v_z": 0.0006310020828695526,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8261,7 +8261,7 @@
    "ec3": {
     "a_v_y": 0.000567037808470711,
     "a_v_z": 0.00045363024677656886,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8289,7 +8289,7 @@
    "ec3": {
     "a_v_y": 0.00074140054839179,
     "a_v_z": 0.000593120438713432,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8317,7 +8317,7 @@
    "ec3": {
     "a_v_y": 0.0009084383568619701,
     "a_v_z": 0.0007267506854895761,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8345,7 +8345,7 @@
    "ec3": {
     "a_v_y": 0.0010681512338808173,
     "a_v_z": 0.0008545209871046538,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8373,7 +8373,7 @@
    "ec3": {
     "a_v_y": 0.0006755010414353675,
     "a_v_z": 0.0002251670138117892,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8401,7 +8401,7 @@
    "ec3": {
     "a_v_y": 0.0008808907403211832,
     "a_v_z": 0.0002936302467737278,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8429,7 +8429,7 @@
    "ec3": {
     "a_v_y": 0.001076391781762428,
     "a_v_z": 0.00035879726058747597,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8457,7 +8457,7 @@
    "ec3": {
     "a_v_y": 0.0006804453701649781,
     "a_v_z": 0.00034022268508248905,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8485,7 +8485,7 @@
    "ec3": {
     "a_v_y": 0.0007861617538424809,
     "a_v_z": 0.00039308087692124045,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8513,7 +8513,7 @@
    "ec3": {
     "a_v_y": 0.0009058113852992666,
     "a_v_z": 0.0004529056926496333,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -8541,7 +8541,7 @@
    "ec3": {
     "a_v_y": 0.001115330289549564,
     "a_v_z": 0.000557665144774782,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -8569,7 +8569,7 @@
    "ec3": {
     "a_v_y": 0.001281781480657485,
     "a_v_z": 0.0006408907403287425,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8597,7 +8597,7 @@
    "ec3": {
     "a_v_y": 0.0013775783676765044,
     "a_v_z": 0.0006887891838382522,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -8625,7 +8625,7 @@
    "ec3": {
     "a_v_y": 0.000684400833148302,
     "a_v_z": 0.0004562672220988681,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8653,7 +8653,7 @@
    "ec3": {
     "a_v_y": 0.0008967125922623492,
     "a_v_z": 0.0005978083948415661,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8681,7 +8681,7 @@
    "ec3": {
     "a_v_y": 0.001123797260595678,
     "a_v_z": 0.0007491981737304521,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -8709,7 +8709,7 @@
    "ec3": {
     "a_v_y": 0.0012976033325917751,
     "a_v_z": 0.0008650688883945169,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8737,7 +8737,7 @@
    "ec3": {
     "a_v_y": 0.0013910205309092827,
     "a_v_z": 0.0009273470206061884,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -8765,7 +8765,7 @@
    "ec3": {
     "a_v_y": 0.001724920987111482,
     "a_v_z": 0.001149947324740988,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -8793,7 +8793,7 @@
    "ec3": {
     "a_v_y": 0.0023254900831466154,
     "a_v_z": 0.00132885147608378,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8821,7 +8821,7 @@
    "ec3": {
     "a_v_y": 0.0008022433078996924,
     "a_v_z": 0.0004584247473712528,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8849,7 +8849,7 @@
    "ec3": {
     "a_v_y": 0.001052876991791957,
     "a_v_z": 0.0006016439953096897,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8877,7 +8877,7 @@
    "ec3": {
     "a_v_y": 0.0012951202996801276,
     "a_v_z": 0.0007400687426743587,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8905,7 +8905,7 @@
    "ec3": {
     "a_v_y": 0.001528973231543018,
     "a_v_z": 0.0008736989894531531,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8933,7 +8933,7 @@
    "ec3": {
     "a_v_y": 0.001936313653210154,
     "a_v_z": 0.0011064649446915166,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -8961,7 +8961,7 @@
    "ec3": {
     "a_v_y": 0.0026951890423616907,
     "a_v_z": 0.001796792694907794,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -8989,7 +8989,7 @@
    "ec3": {
     "a_v_y": 0.0008644008331479432,
     "a_v_z": 0.0005762672220986289,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9017,7 +9017,7 @@
    "ec3": {
     "a_v_y": 0.0011367125922767413,
     "a_v_z": 0.0007578083948511609,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9045,7 +9045,7 @@
    "ec3": {
     "a_v_y": 0.0014237972605873077,
     "a_v_z": 0.0009491981737248719,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9073,7 +9073,7 @@
    "ec3": {
     "a_v_y": 0.0016576033325920515,
     "a_v_z": 0.0011050688883947012,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9101,7 +9101,7 @@
    "ec3": {
     "a_v_y": 0.001769020530909797,
     "a_v_z": 0.0011793470206065315,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9129,7 +9129,7 @@
    "ec3": {
     "a_v_y": 0.0022049209871049347,
     "a_v_z": 0.0014699473247366233,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9157,7 +9157,7 @@
    "ec3": {
     "a_v_y": 0.002702894372807747,
     "a_v_z": 0.0013514471864038734,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9185,7 +9185,7 @@
    "ec3": {
     "a_v_y": 0.0009204453701641392,
     "a_v_z": 0.0004602226850820696,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9213,7 +9213,7 @@
    "ec3": {
     "a_v_y": 0.0012096806580710721,
     "a_v_z": 0.0006048403290355361,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9241,7 +9241,7 @@
    "ec3": {
     "a_v_y": 0.001515330289541367,
     "a_v_z": 0.0007576651447706835,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9269,7 +9269,7 @@
    "ec3": {
     "a_v_y": 0.001761781480658567,
     "a_v_z": 0.0008808907403292835,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9297,7 +9297,7 @@
    "ec3": {
     "a_v_y": 0.001881578367677227,
     "a_v_z": 0.0009407891838386135,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9325,7 +9325,7 @@
    "ec3": {
     "a_v_y": 0.0023432455412282375,
     "a_v_z": 0.0011716227706141187,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9353,7 +9353,7 @@
    "ec3": {
     "a_v_y": 0.0031206481452255882,
     "a_v_z": 0.0017336934140142158,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9381,7 +9381,7 @@
    "ec3": {
     "a_v_y": 0.0013721920631457906,
     "a_v_z": 0.0007623289239698836,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9409,7 +9409,7 @@
    "ec3": {
     "a_v_y": 0.0016940500986678691,
     "a_v_z": 0.0009411389437043718,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9437,7 +9437,7 @@
    "ec3": {
     "a_v_y": 0.0020074321420627123,
     "a_v_z": 0.001115240078923729,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9465,7 +9465,7 @@
    "ec3": {
     "a_v_y": 0.0025732148129295005,
     "a_v_z": 0.0014295637849608338,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9493,7 +9493,7 @@
    "ec3": {
     "a_v_y": 0.0030837749256095617,
     "a_v_z": 0.0013705666336042497,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9521,7 +9521,7 @@
    "ec3": {
     "a_v_y": 0.0010389240382462069,
     "a_v_z": 0.0004617440169983141,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9549,7 +9549,7 @@
    "ec3": {
     "a_v_y": 0.0013669760679835214,
     "a_v_z": 0.0006075449191037872,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9577,7 +9577,7 @@
    "ec3": {
     "a_v_y": 0.0016859001062361,
     "a_v_z": 0.0007492889361049333,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9605,7 +9605,7 @@
    "ec3": {
     "a_v_y": 0.0019956961529726653,
     "a_v_z": 0.0008869760679878513,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9633,7 +9633,7 @@
    "ec3": {
     "a_v_y": 0.0025496159523707615,
     "a_v_z": 0.0011331626454981164,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9661,7 +9661,7 @@
    "ec3": {
     "a_v_y": 0.0036613211581691205,
     "a_v_z": 0.0018306605790845603,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9689,7 +9689,7 @@
    "ec3": {
     "a_v_y": 0.0015296806580701533,
     "a_v_z": 0.0007648403290350767,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9717,7 +9717,7 @@
    "ec3": {
     "a_v_y": 0.0019153302895428311,
     "a_v_z": 0.0009576651447714156,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9745,7 +9745,7 @@
    "ec3": {
     "a_v_y": 0.0022417814806594163,
     "a_v_z": 0.0011208907403297082,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9773,7 +9773,7 @@
    "ec3": {
     "a_v_y": 0.0023855783676776537,
     "a_v_z": 0.0011927891838388268,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9801,7 +9801,7 @@
    "ec3": {
     "a_v_y": 0.002983245541229522,
     "a_v_z": 0.001491622770614761,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9829,7 +9829,7 @@
    "ec3": {
     "a_v_y": 0.0036824885857835482,
     "a_v_z": 0.002209493151470129,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9857,7 +9857,7 @@
    "ec3": {
     "a_v_y": 0.0015340756169407702,
     "a_v_z": 0.000920445370164462,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9885,7 +9885,7 @@
    "ec3": {
     "a_v_y": 0.0018969931514712952,
     "a_v_z": 0.0011381958908827769,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9913,7 +9913,7 @@
    "ec3": {
     "a_v_y": 0.0022516701381182064,
     "a_v_z": 0.0013510020828709237,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -9941,7 +9941,7 @@
    "ec3": {
     "a_v_y": 0.0023939797196978014,
     "a_v_z": 0.0014363878318186807,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9969,7 +9969,7 @@
    "ec3": {
     "a_v_y": 0.0029967926949026704,
     "a_v_z": 0.001798075616941602,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -9997,7 +9997,7 @@
    "ec3": {
     "a_v_y": 0.0035739094624073473,
     "a_v_z": 0.0026804320968055106,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10025,7 +10025,7 @@
    "ec3": {
     "a_v_y": 0.001539726278345851,
     "a_v_z": 0.001154794708759388,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10053,7 +10053,7 @@
    "ec3": {
     "a_v_y": 0.001905822309916613,
     "a_v_z": 0.0014293667324374595,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10081,7 +10081,7 @@
    "ec3": {
     "a_v_y": 0.0022643841262795,
     "a_v_z": 0.0016982880947096245,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10109,7 +10109,7 @@
    "ec3": {
     "a_v_y": 0.002927302055938197,
     "a_v_z": 0.002195476541953647,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10137,7 +10137,7 @@
    "ec3": {
     "a_v_y": 0.004682488585785421,
     "a_v_z": 0.002809493151471253,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10165,7 +10165,7 @@
    "ec3": {
     "a_v_y": 0.005251134254125388,
     "a_v_z": 0.003150680552475232,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10193,7 +10193,7 @@
    "ec3": {
     "a_v_y": 0.005753888415286792,
     "a_v_z": 0.0034523330491720754,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10221,7 +10221,7 @@
    "ec3": {
     "a_v_y": 0.002396993151469953,
     "a_v_z": 0.0014381958908819717,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10249,7 +10249,7 @@
    "ec3": {
     "a_v_y": 0.0028516701381174334,
     "a_v_z": 0.0017110020828704602,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10277,7 +10277,7 @@
    "ec3": {
     "a_v_y": 0.0030239797196977467,
     "a_v_z": 0.0018143878318186478,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10305,7 +10305,7 @@
    "ec3": {
     "a_v_y": 0.0037967926949034198,
     "a_v_z": 0.0022780756169420518,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10333,7 +10333,7 @@
    "ec3": {
     "a_v_y": 0.00544075616936438,
     "a_v_z": 0.001813585389788127,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10361,7 +10361,7 @@
    "ec3": {
     "a_v_y": 0.0034220041657397264,
     "a_v_z": 0.0011406680552465756,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10389,7 +10389,7 @@
    "ec3": {
     "a_v_y": 0.004442083948411237,
     "a_v_z": 0.0014806946494704124,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10417,7 +10417,7 @@
    "ec3": {
     "a_v_y": 0.005695189042349231,
     "a_v_z": 0.0037967926948994876,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10445,7 +10445,7 @@
    "ec3": {
     "a_v_y": 0.006481088883947672,
     "a_v_z": 0.004320725922631782,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10473,7 +10473,7 @@
    "ec3": {
     "a_v_y": 0.007023732878722989,
     "a_v_z": 0.004682488585815326,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10501,7 +10501,7 @@
    "ec3": {
     "a_v_y": 0.0034576033325917728,
     "a_v_z": 0.0023050688883945155,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10529,7 +10529,7 @@
    "ec3": {
     "a_v_y": 0.003659020530910281,
     "a_v_z": 0.0024393470206068545,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10557,7 +10557,7 @@
    "ec3": {
     "a_v_y": 0.004604920987158612,
     "a_v_z": 0.003069947324772408,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10585,7 +10585,7 @@
    "ec3": {
     "a_v_y": 0.007661321158171325,
     "a_v_z": 0.0038306605790856623,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10613,7 +10613,7 @@
    "ec3": {
     "a_v_y": 0.008801209871055506,
     "a_v_z": 0.004400604935527753,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10641,7 +10641,7 @@
    "ec3": {
     "a_v_y": 0.009470814309633546,
     "a_v_z": 0.004735407154816773,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10669,7 +10669,7 @@
    "ec3": {
     "a_v_y": 0.011932982164918088,
     "a_v_z": 0.005966491082459044,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10697,7 +10697,7 @@
    "ec3": {
     "a_v_y": 0.004641781480657699,
     "a_v_z": 0.0023208907403288494,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10725,7 +10725,7 @@
    "ec3": {
     "a_v_y": 0.004842698776570895,
     "a_v_z": 0.0024213493882854474,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10753,7 +10753,7 @@
    "ec3": {
     "a_v_y": 0.0061832455412277,
     "a_v_z": 0.00309162277061385,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10781,7 +10781,7 @@
    "ec3": {
     "a_v_y": 0.008520648145247545,
     "a_v_z": 0.004733693414026414,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10809,7 +10809,7 @@
    "ec3": {
     "a_v_y": 0.010029738090054042,
     "a_v_z": 0.00557207671669669,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10837,7 +10837,7 @@
    "ec3": {
     "a_v_y": 0.010414212337251675,
     "a_v_z": 0.0057856735206953756,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10865,7 +10865,7 @@
    "ec3": {
     "a_v_y": 0.005247432142061594,
     "a_v_z": 0.0029152400789231076,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10893,7 +10893,7 @@
    "ec3": {
     "a_v_y": 0.005479745248832925,
     "a_v_z": 0.003044302916018291,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10921,7 +10921,7 @@
    "ec3": {
     "a_v_y": 0.006893214813015546,
     "a_v_z": 0.003829563785008637,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -10949,7 +10949,7 @@
    "ec3": {
     "a_v_y": 0.009682488585782762,
     "a_v_z": 0.005809493151469657,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -10977,7 +10977,7 @@
    "ec3": {
     "a_v_y": 0.011251134254104886,
     "a_v_z": 0.006750680552462931,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11005,7 +11005,7 @@
    "ec3": {
     "a_v_y": 0.012003888415290011,
     "a_v_z": 0.007202333049174007,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -11033,7 +11033,7 @@
    "ec3": {
     "a_v_y": 0.015187170779613679,
     "a_v_z": 0.009112302467768207,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -11061,7 +11061,7 @@
    "ec3": {
     "a_v_y": 0.005851670138117904,
     "a_v_z": 0.0035110020828707424,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11089,7 +11089,7 @@
    "ec3": {
     "a_v_y": 0.006115030103031607,
     "a_v_z": 0.0036690180618189645,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11117,7 +11117,7 @@
    "ec3": {
     "a_v_y": 0.007701736623683929,
     "a_v_z": 0.0046210419742103576,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11145,7 +11145,7 @@
    "ec3": {
     "a_v_y": 0.000182420164517537,
     "a_v_z": 9.12100822587685e-05,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11173,7 +11173,7 @@
    "ec3": {
     "a_v_y": 0.00022253150705859117,
     "a_v_z": 0.00011126575352929559,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11201,7 +11201,7 @@
    "ec3": {
     "a_v_y": 0.00026044537016424533,
     "a_v_z": 0.00013022268508212266,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11229,7 +11229,7 @@
    "ec3": {
     "a_v_y": 0.00018351890423519112,
     "a_v_z": 0.00011011134254111466,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11257,7 +11257,7 @@
    "ec3": {
     "a_v_y": 0.00022424828786742917,
     "a_v_z": 0.0001345489727204575,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11285,7 +11285,7 @@
    "ec3": {
     "a_v_y": 0.0002629175345289803,
     "a_v_z": 0.00015775052071738814,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11313,7 +11313,7 @@
    "ec3": {
     "a_v_y": 0.00033407561694083954,
     "a_v_z": 0.00020044537016450367,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11341,7 +11341,7 @@
    "ec3": {
     "a_v_y": 0.00027527835635475647,
     "a_v_z": 0.00018351890423650436,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11369,7 +11369,7 @@
    "ec3": {
     "a_v_y": 0.0003244008331479438,
     "a_v_z": 0.00021626722209862922,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11397,7 +11397,7 @@
    "ec3": {
     "a_v_y": 0.0004312302467778705,
     "a_v_z": 0.000287486831185247,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -11425,7 +11425,7 @@
    "ec3": {
     "a_v_y": 0.0005011134254113284,
     "a_v_z": 0.00033407561694088556,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11453,7 +11453,7 @@
    "ec3": {
     "a_v_y": 0.0003822433078857545,
     "a_v_z": 0.00021842474736328828,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11481,7 +11481,7 @@
    "ec3": {
     "a_v_y": 0.0004928769917950683,
     "a_v_z": 0.0002816439953114676,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11509,7 +11509,7 @@
    "ec3": {
     "a_v_y": 0.0005951202996815092,
     "a_v_z": 0.0003400687426751481,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11537,7 +11537,7 @@
    "ec3": {
     "a_v_y": 0.00038538969889279474,
     "a_v_z": 0.00027527835635199625,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11565,7 +11565,7 @@
    "ec3": {
     "a_v_y": 0.0004984705758121756,
     "a_v_z": 0.00035605041129441113,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11593,7 +11593,7 @@
    "ec3": {
     "a_v_y": 0.000603860274708446,
     "a_v_z": 0.00043132876764888996,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11621,7 +11621,7 @@
    "ec3": {
     "a_v_y": 0.00044044537016464175,
     "a_v_z": 0.00022022268508232088,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11649,7 +11649,7 @@
    "ec3": {
     "a_v_y": 0.0005858113853070594,
     "a_v_z": 0.0002929056926535297,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -11677,7 +11677,7 @@
    "ec3": {
     "a_v_y": 0.0007153302895427548,
     "a_v_z": 0.0003576651447713774,
-    "buckling_curve_lt": "A",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "A",
     "buckling_curve_z": "A"
    },
@@ -11705,7 +11705,7 @@
    "ec3": {
     "a_v_y": 0.0004434880339981304,
     "a_v_z": 0.0002771800212488315,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11733,7 +11733,7 @@
    "ec3": {
     "a_v_y": 0.0005750898382184559,
     "a_v_z": 0.00035943114888653495,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11761,7 +11761,7 @@
    "ec3": {
     "a_v_y": 0.000698577872217023,
     "a_v_z": 0.0004366111701356394,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11789,7 +11789,7 @@
    "ec3": {
     "a_v_y": 0.0004460960315696916,
     "a_v_z": 0.0003345720236772687,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11817,7 +11817,7 @@
    "ec3": {
     "a_v_y": 0.0005138529318586473,
     "a_v_z": 0.0003853896988939854,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11845,7 +11845,7 @@
    "ec3": {
     "a_v_y": 0.0005797262783457079,
     "a_v_z": 0.00043479470875928093,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11873,7 +11873,7 @@
    "ec3": {
     "a_v_y": 0.0007058223099158064,
     "a_v_z": 0.0005293667324368547,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11901,7 +11901,7 @@
    "ec3": {
     "a_v_y": 0.0005018580355156781,
     "a_v_z": 0.00027881001973093227,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11929,7 +11929,7 @@
    "ec3": {
     "a_v_y": 0.0006521920631378818,
     "a_v_z": 0.0003623289239654899,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
@@ -11957,7 +11957,7 @@
    "ec3": {
     "a_v_y": 0.0007940500986606474,
     "a_v_z": 0.00044113894370035976,
-    "buckling_curve_lt": "C",
+    "buckling_curve_lt": "D",
     "buckling_curve_y": "C",
     "buckling_curve_z": "C"
    },
