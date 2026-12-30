@@ -76,6 +76,7 @@ import { plateThickness } from "~/lib/section/sectionSize";
 import type { Material } from "~/types";
 import { FREE_PLATE_LIMIT, PRO_MEMBER_LIMIT } from "~/lib/limits";
 import { plateElementCount } from "~/lib/plateGeometry";
+import { touchProblems } from "~/lib/touchProblems";
 import type FERS from "~/types/extendedFERS";
 import {
   getDensityScaleFactor,
@@ -140,6 +141,10 @@ function freePlateNotes(model: Doc): string[] {
     `The model now has about ${count} plate elements. A Free account solves up to ${FREE_PLATE_LIMIT} per model, over all plates together (Pro ${PRO_MEMBER_LIMIT}), and the solve stops with LimitExceeded above that. On Free, use a coarser mesh, at most 10x10 for one plate, and say what it costs: on 10x10 the largest moment of a simply supported square plate reads 4 % low with theory "kirchhoff" and 11 % low with "mindlin" in the plate results. The EN 1992-1-1 slab check reads it from the elements' nodes, 1 % high there.`,
   ];
 }
+
+/** What touches in the model without being joined, in words. */
+const touchNotes = (model: Doc) =>
+  touchProblems(model as unknown as FERS).map(({ message }) => message);
 
 // ─── Geometry helpers ────────────────────────────────────────────────────────
 
@@ -837,7 +842,7 @@ function ringFromNodeIds(
 // ═════════════════════════════════════════════════════════════════════════════
 
 export const ADD_PLATE_SURFACE_TOOL_DOC =
-  'Add a meshed plate/shell surface (slab, wall, deck, panel) to a FERS model, or with `material` and no model start a plates-only one (no beam needed). You give the corner points; the tool creates the boundary nodes, optionally the full edge-node grid with a support, and appends the PlateSurface to model.plate_surfaces. The SOLVER meshes it at solve time — never author plate_elements for a surface yourself. Load it with add_load kind:"plate_pressure" (surface_id), not with distributed_loads.\n\nMESHING DECIDES WHETHER YOUR MODEL IS CORRECT. The mesher only ever creates NODES and PLATE ELEMENTS: it never splits members and never adds supports, so a plate connects to the rest of the structure ONLY through nodes it shares by exact coordinate. (1) Leave the mesh unset and the surface becomes TWO TRIANGLES spanning the corners — it still solves and reactions still equal q x A; this tool rejects that instead. (2) A supported or member-connected EDGE only exists where a node sits at an exact mesh-grid coordinate: structured meshing has predictable positions so edge_support can pre-create them, unstructured/Delaunay does not, so edge_support with unstructured meshing is rejected. (3) If a beam runs along a plate edge, split that beam into segments ending on the grid, or the plate hangs off its two end nodes only (4.2x too flexible) with no warning.\n\nTHEORY — THE ENGINE DEFAULT NEEDS A FINE MESH. PlateTheory "Auto" is resolved to Mindlin in every analysis but buckling. Mindlin (DSG3) is stiff: a simply-supported square slab at span/thickness 80 deflects 21% / 2% too little at 8x8 / 16x16, with Kirchhoff (DKT) 1.4% / 0.3%. So: span/thickness >= 20 -> "kirchhoff"; < 10 -> "mindlin" plus a fine mesh (it adds the ~10% shear deflection Kirchhoff misses); concrete -> "mindlin" (its check reads the shear). theory:"auto" (the default) makes that choice from the SMALLER IN-PLANE DIMENSION of your boundary (not its shortest edge) and says which it picked and why.\n\nBOUNDARY POINTS: give the ring OPEN. A closing point that repeats the first is dropped for you (and said so in the notes); any other repeated point is refused, because coincident points collapse onto one node and leave boundary_node_ids with a duplicate id — that solves with no error and is 513% wrong on deflection.\n\nALSO TRUE OF EVERY PLATE: enable_self_weight weighs plates too (density x thickness x g): do NOT add that as a pressure as well. Plates carry geometric stiffness, so alpha_cr includes plate buckling, and each buckling mode gives the plates\' share in participation_by_plate_surface. Mindlin reads a thin plate\'s alpha_cr high on a coarse mesh (+2.8% at 16x16, span/thickness 100), so buckling solves "auto" plate elements at least 1.5x as wide as thick as Kirchhoff and says so (buckling_plates_kirchhoff); a preloaded modal analysis keeps them Mindlin and warns (preload_plates_mindlin). behavior "membrane" does not remove bending stiffness, it scales it by 1e-6, so an out-of-plane load, its own weight included, gives absurd deflections (warning membrane_sag). Boundary point ORDER sets the element normal and therefore the sign of mx/my/mxy. Keep total model nodes under 20,000: past that the engine runs out of its 4 GB of wasm32 memory, so both meshers are refused once the projected count crosses it (Delaunay makes ~1.7 nodes per target_size^2: target_size 0.035 on a 4 m x 4 m slab crosses it).';
+  'Add a meshed plate/shell surface (slab, wall, deck, panel) to a FERS model, or with `material` and no model start a plates-only one (no beam needed). You give the corner points; the tool creates the boundary nodes, optionally the full edge-node grid with a support, and appends the PlateSurface to model.plate_surfaces. The SOLVER meshes it at solve time — never author plate_elements for a surface yourself. Load it with add_load kind:"plate_pressure" (surface_id), not with distributed_loads.\n\nMESHING DECIDES WHETHER YOUR MODEL IS CORRECT. The mesher only ever creates NODES and PLATE ELEMENTS: it never splits members and never adds supports, so a plate connects to the rest of the structure ONLY through nodes it shares by exact coordinate. (1) Leave the mesh unset and the surface becomes TWO TRIANGLES spanning the corners — it still solves and reactions still equal q x A; this tool rejects that instead. (2) A supported or member-connected EDGE only exists where a node sits at an exact mesh-grid coordinate: structured meshing has predictable positions so edge_support can pre-create them, unstructured/Delaunay does not, so edge_support with unstructured meshing is rejected. (3) If a beam runs along a plate edge, split that beam into segments ending on the grid, or the plate hangs off its two end nodes only (4.2x too flexible): `notes` names it.\n\nTHEORY — THE ENGINE DEFAULT NEEDS A FINE MESH. PlateTheory "Auto" is resolved to Mindlin in every analysis but buckling. Mindlin (DSG3) is stiff: a simply-supported square slab at span/thickness 80 deflects 21% / 2% too little at 8x8 / 16x16, with Kirchhoff (DKT) 1.4% / 0.3%. So: span/thickness >= 20 -> "kirchhoff"; < 10 -> "mindlin" plus a fine mesh (it adds the ~10% shear deflection Kirchhoff misses); concrete -> "mindlin" (its check reads the shear). theory:"auto" (the default) makes that choice from the SMALLER IN-PLANE DIMENSION of your boundary (not its shortest edge) and says which it picked and why.\n\nBOUNDARY POINTS: give the ring OPEN. A closing point that repeats the first is dropped for you (and said so in the notes); any other repeated point is refused, because coincident points collapse onto one node and leave boundary_node_ids with a duplicate id — that solves with no error and is 513% wrong on deflection.\n\nALSO TRUE OF EVERY PLATE: enable_self_weight weighs plates too (density x thickness x g): do NOT add that as a pressure as well. Plates carry geometric stiffness, so alpha_cr includes plate buckling, and each buckling mode gives the plates\' share in participation_by_plate_surface. Mindlin reads a thin plate\'s alpha_cr high on a coarse mesh (+2.8% at 16x16, span/thickness 100), so buckling solves "auto" plate elements at least 1.5x as wide as thick as Kirchhoff and says so (buckling_plates_kirchhoff); a preloaded modal analysis keeps them Mindlin and warns (preload_plates_mindlin). behavior "membrane" does not remove bending stiffness, it scales it by 1e-6, so an out-of-plane load, its own weight included, gives absurd deflections (warning membrane_sag). Boundary point ORDER sets the element normal and therefore the sign of mx/my/mxy. Keep total model nodes under 20,000: past that the engine runs out of its 4 GB of wasm32 memory, so both meshers are refused once the projected count crosses it (Delaunay makes ~1.7 nodes per target_size^2: target_size 0.035 on a 4 m x 4 m slab crosses it).';
 
 export interface AddPlateSurfaceArgs {
   model: unknown;
@@ -870,6 +875,8 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
   const parsed = parseModel(args.model);
   if (!parsed.ok) return parsed;
   const model = parsed.model;
+  modelBlock(model);
+  const told = touchNotes(model);
 
   // ── thickness / material ──
   const thickness = coerceNumber(args.thickness);
@@ -1212,6 +1219,7 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
   if (rebar.reinforcement) surface.reinforcement = rebar.reinforcement;
   surfaces.push(surface);
   notes.push(...freePlateNotes(model));
+  notes.push(...touchNotes(model).filter((note) => !told.includes(note)));
 
   return {
     ok: true,
@@ -1510,6 +1518,8 @@ export function addPlateGridElements(
   const parsed = parseModel(args.model);
   if (!parsed.ok) return parsed;
   const model = parsed.model;
+  modelBlock(model);
+  const told = touchNotes(model);
 
   const pts = parsePoints(args.corner_points, "corner_points");
   if (!pts.ok) return fail(pts.error);
@@ -1645,7 +1655,11 @@ export function addPlateGridElements(
     }
   }
 
-  const gridNotes = [...odd.notes, ...freePlateNotes(model)];
+  const gridNotes = [
+    ...odd.notes,
+    ...freePlateNotes(model),
+    ...touchNotes(model).filter((note) => !told.includes(note)),
+  ];
   return {
     ok: true,
     model,

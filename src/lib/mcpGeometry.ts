@@ -106,8 +106,10 @@ import { isSteelLike } from "~/lib/materialFamily";
 import { solveAssumptions } from "~/lib/solveAssumptions";
 import { springTexts } from "~/lib/springUnits";
 import { isSteel, steelModulusProblem } from "~/lib/steelModulus";
+import { touchProblems } from "~/lib/touchProblems";
 import type { SectionDimensions } from "~/data/sectionDimensions";
 import type { Material, Section, ShapeCommand } from "~/types";
+import type FERS from "~/types/extendedFERS";
 
 // The FERS document is an open JSON schema that grows with the engine; typing it
 // structurally here would only duplicate src/types/generated.ts and go stale.
@@ -2727,6 +2729,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
       unity_checks: [],
     },
   };
+  warnings.push(...touchProblems(doc as FERS).map((p) => p.message));
 
   return {
     ok: true,

@@ -220,6 +220,18 @@ export function classifySolverError(
     };
   }
 
+  // solverClient gave up waiting for the solver. As above, it says nothing of
+  // the model and a reload is what helps.
+  if (code === "NotLoaded") {
+    return {
+      kind: "stale-deploy",
+      fatalTrap: false,
+      messageKey: "solverError.notLoaded",
+      message:
+        "The solver did not load. Check your internet connection and reload the page — your model is kept.",
+    };
+  }
+
   if (code === "LimitExceeded" || /exceeds allowed maximum/i.test(message)) {
     // The engine names the limit it applied ("... exceeds allowed maximum of
     // 10000"), which is the plan the solve really ran on.

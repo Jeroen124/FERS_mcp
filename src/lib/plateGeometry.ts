@@ -4,6 +4,7 @@
  * falls on its mesh.
  */
 
+import type { Vec3 } from "./geometry";
 import {
   getMembers,
   getNodes,
@@ -189,31 +190,27 @@ export function sizeWithin(
 const keyOf = (p: Point) =>
   p.map((x) => (Math.round(x * 1e9) / 1e9 || 0).toFixed(9)).join();
 
-function gridKeys(ring: Point[], { u, v }: { u: number; v: number }) {
-  const keys = new Set<string>();
+function gridPoints(ring: Point[], { u, v }: { u: number; v: number }) {
+  const points: Point[] = [];
   for (let i = 0; i <= u; i++)
     for (let j = 0; j <= v; j++) {
       const [s, t] = [i / u, j / v];
-      keys.add(
-        keyOf(
-          [0, 1, 2].map(
-            (k) =>
-              (1 - s) * (1 - t) * ring[0]![k]! +
-              s * (1 - t) * ring[1]![k]! +
-              s * t * ring[2]![k]! +
-              (1 - s) * t * ring[3]![k]!,
-          ) as Point,
-        ),
+      points.push(
+        [0, 1, 2].map(
+          (k) =>
+            (1 - s) * (1 - t) * ring[0]![k]! +
+            s * (1 - t) * ring[1]![k]! +
+            s * t * ring[2]![k]! +
+            (1 - s) * t * ring[3]![k]!,
+        ) as Point,
       );
     }
-  return keys;
+  return points;
 }
 
-const pointOf = (n: { X: number; Y: number; Z: number }): Point => [
-  n.X,
-  n.Y,
-  n.Z,
-];
+const pointOf = (n: Vec3): Point => [n.X, n.Y, n.Z];
+/** The same for two nodes that the mesher takes for one. */
+export const placeKey = (n: Vec3) => keyOf(pointOf(n));
 
 /** Nodes in the plane of the ring, inside it or on its edge. */
 function nodesWithin(data: FERS, ring: Point[]) {
@@ -250,34 +247,29 @@ function nodesWithin(data: FERS, ring: Point[]) {
 }
 
 /**
- * What lies on a plate and does not join it: nodes beside the mesh, and
- * members that pass over mesh nodes between their own two.
+ * What lies on a plate and does not join it: nodes beside the mesh, and members
+ * along a mesh of triangles, which joins them at the plate's corners only.
  */
 export function missedByMesh(
   data: FERS,
   ring: Point[],
   mesh: PlateMesh,
 ): { nodes: number[]; members: number[] } {
-  const keys =
-    "u" in mesh ? gridKeys(ring, mesh) : new Set(ring.map((p) => keyOf(p)));
+  const keys = new Set(
+    ("u" in mesh ? gridPoints(ring, mesh) : ring).map((p) => keyOf(p)),
+  );
   const within = nodesWithin(data, ring);
+  const nodes = within.filter((n) => !keys.has(keyOf(pointOf(n))));
   const places = new Map(within.map((n) => [n.id, pointOf(n)]));
-  const step =
+  const members =
     "u" in mesh
-      ? Math.min(
-          distance(ring[0]!, ring[1]!) / mesh.u,
-          distance(ring[0]!, ring[3]!) / mesh.v,
-        )
-      : mesh.targetSize;
-  return {
-    nodes: within.filter((n) => !keys.has(keyOf(pointOf(n)))).map((n) => n.id),
-    members: getMembers(data)
-      .filter((m) => {
-        const [a, b] = [places.get(m.start_node_id), places.get(m.end_node_id)];
-        return a && b && distance(a, b) > 1.5 * step;
-      })
-      .map((m) => m.id),
-  };
+      ? []
+      : getMembers(data).filter((m) => {
+          const a = places.get(m.start_node_id);
+          const b = places.get(m.end_node_id);
+          return a && b && distance(a, b) > 1.5 * mesh.targetSize;
+        });
+  return { nodes: nodes.map((n) => n.id), members: members.map((m) => m.id) };
 }
 
 export function ringOf(data: FERS, surface: PlateSurface): Point[] {
@@ -288,14 +280,39 @@ export function ringOf(data: FERS, surface: PlateSurface): Point[] {
   });
 }
 
+/** A node of a grid, with the shortest side of an element there. */
+export type GridPlace = Vec3 & { side: number };
+
+/** Where the solver's grid has its nodes on a plate with these four corners. */
+export function gridPlaces(
+  ring: Point[],
+  divisions: { u: number; v: number },
+): GridPlace[] {
+  const { u, v } = divisions;
+  const sides = ring.map(
+    (corner, i) => distance(corner, ring[(i + 1) % 4]!) / (i % 2 ? v : u),
+  );
+  const side = Math.min(...sides);
+  return gridPoints(ring, divisions).map(([X, Y, Z]) => ({ X, Y, Z, side }));
+}
+
+/**
+ * The same on a plate surface. None for a mesh of triangles: nothing tells where
+ * that has them, its corners apart.
+ */
+export function gridOn(data: FERS, surface: PlateSurface): GridPlace[] {
+  const { method, divisions } = surface.mesh ?? {};
+  const ring = ringOf(data, surface);
+  if (method !== "Structured" || !divisions || ring.length !== 4) return [];
+  return gridPlaces(ring, divisions);
+}
+
 /** The nodes a plate surface's grid lands on, its corners included. */
 export function nodesOnMesh(data: FERS, surface: PlateSurface): number[] {
-  const divisions = surface.mesh?.divisions;
-  const ring = ringOf(data, surface);
-  if (!divisions || ring.length !== 4) return [...surface.boundary_node_ids];
-  const keys = gridKeys(ring, divisions);
+  const keys = new Set(gridOn(data, surface).map(placeKey));
+  if (keys.size === 0) return [...surface.boundary_node_ids];
   return getNodes(data)
-    .filter((n) => keys.has(keyOf(pointOf(n))))
+    .filter((n) => keys.has(placeKey(n)))
     .map((n) => n.id);
 }
 

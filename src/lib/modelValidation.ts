@@ -38,6 +38,7 @@ import { withOwnNames } from "~/lib/resultNames";
 import { combinationsLeftOut, loadCasesNotCombined } from "~/lib/resultVerdict";
 import { surfaceLoadProblems } from "~/lib/surfaceLoads";
 import { temperatureProblems } from "~/lib/temperatureLoads";
+import { touchProblems } from "~/lib/touchProblems";
 import type { Material } from "~/types";
 import type FERS from "~/types/extendedFERS";
 
@@ -979,7 +980,11 @@ export function validateModelDeep(jsonData: string): ValidationReport {
   if (!problems.some((p) => p.severity === "error")) {
     for (const p of temperatureProblems(doc as FERS))
       problems.push({ ...p, severity: "error" });
-    if ((doc as FERS).model) problems.push(...surfaceLoadProblems(doc as FERS));
+    if ((doc as FERS).model) {
+      problems.push(...surfaceLoadProblems(doc as FERS));
+      for (const p of touchProblems(doc as FERS))
+        problems.push({ ...p, severity: "warning" });
+    }
   }
 
   const errors = problems.filter((p) => p.severity === "error");
