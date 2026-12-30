@@ -30,6 +30,7 @@ import {
   stressModelOf,
   type StressField,
 } from "./memberStress";
+import { platePeaksOn, type PlatePeaks } from "./platePeaks";
 import { planResults } from "./resultPlan";
 import {
   isQuickChecksCarrier,
@@ -738,11 +739,34 @@ function axialExtremes(records: Entry[]) {
 export const STRESS_CONVENTION =
   "member_stress: normal stress from N, My and Mz, tension positive. Elastic, full section, concrete uncracked; no shear, torsion or warping; not a check. On the combinations, or a load case you name.";
 
+const PLATE_CONVENTION =
+  "peak_plate_results: nx, ny, nxy per width and mx, my, mxy per width in each plate's own axes, von_mises on the worse of its two faces. The largest over the middle and the corners of the elements; node says which corner. On the combinations, or a load case you name.";
+
+type PlateReader = ReturnType<typeof platePeaksOn>;
+
+const PLATE_READERS = new WeakMap<object, PlateReader | null>();
+
+function plateReaderOf(
+  solved: Record<string, unknown>,
+  results: Record<string, unknown>,
+): PlateReader | null {
+  if (!PLATE_READERS.has(results))
+    PLATE_READERS.set(
+      results,
+      solved.model
+        ? platePeaksOn(
+            solved as unknown as FERS,
+            results as unknown as ResultsBundle,
+          )
+        : null,
+    );
+  return PLATE_READERS.get(results)!;
+}
+
 interface StressReader {
   fieldOf: (res: Results) => StressField;
   /** Names of the sections no stress can be given for. */
   gaps: () => string[];
-  unit: string;
 }
 
 // An answer that is too long is made again, up to three times.
@@ -776,7 +800,6 @@ function newStressReader(solved: Record<string, unknown>): StressReader | null {
           return [];
         }
       },
-      unit: model.pressureUnit ?? "Pa",
     };
   } catch {
     return null;
@@ -904,8 +927,13 @@ function digestOneResult(
   tables?: TableChoice,
   pick: RowPick = {},
   stresses: StressReader | null = null,
+  readPlates: PlateReader | null = null,
 ) {
   const stress = stressExtremes(res, stresses, pick);
+  const plates =
+    pick.members && !pick.nodes
+      ? undefined
+      : readPlates?.(res as unknown as Results, pick.nodes);
   // Both ends of each member's envelope: maximums AND minimums, since the
   // governing value can be either (sagging vs hogging).
   const memberRecords: Entry[] = [];
@@ -943,6 +971,7 @@ function digestOneResult(
     peak_member_forces_at_member: forces.at,
     ...(axial ? { axial_extremes: axial } : {}),
     ...(stress ? { member_stress: stress } : {}),
+    ...(plates ? { peak_plate_results: plates } : {}),
     peak_node_displacements: disp.peak,
     peak_node_displacements_at_node: disp.at,
     ...(tables?.nodeDisplacements && dispRows.length
@@ -1116,6 +1145,7 @@ export function digestSolveResult(
       ? []
       : [`member_displacement_peaks (${peaks} members)`];
   const stresses = stressReaderOf(opts.solved ?? result);
+  const readPlates = plateReaderOf(opts.solved ?? result, results);
   const digestMap = (entries: Entry[], withTables: boolean) =>
     Object.fromEntries(
       entries.map(([name, res]) => [
@@ -1125,6 +1155,7 @@ export function digestSolveResult(
           withTables ? tables : undefined,
           pick,
           withTables ? stresses : null,
+          withTables ? readPlates : null,
         ),
       ]),
     );
@@ -1142,7 +1173,9 @@ export function digestSolveResult(
     ]),
   ]);
   const unitSettings = (result.settings as Record<string, unknown> | undefined)
-    ?.unit_settings as { lengthUnit?: string; forceUnit?: string } | undefined;
+    ?.unit_settings as
+    | { lengthUnit?: string; forceUnit?: string; pressureUnit?: string }
+    | undefined;
 
   const unity = results.unity_check_results;
   const unityHeadline = Array.isArray(unity)
@@ -1220,10 +1253,12 @@ export function digestSolveResult(
         },
       }
     : {};
-  const hasStress = [
+  const digests = [
     ...Object.values(caseDigests),
     ...Object.values(comboDigests),
-  ].some((d) => d.member_stress);
+  ];
+  const hasStress = digests.some((d) => d.member_stress);
+  const hasPlates = digests.some((d) => d.peak_plate_results);
   const noStress =
     stresses &&
     [...cases, ...combos].some(([, res]) =>
@@ -1236,7 +1271,7 @@ export function digestSolveResult(
     : null;
   const hasAxial =
     "N" in (history?.combined.peak_member_forces ?? {}) ||
-    [...Object.values(caseDigests), ...Object.values(comboDigests)].some(
+    digests.some(
       (d) =>
         "N" in d.peak_member_forces ||
         Object.values(d.member_end_forces ?? {}).some(
@@ -1254,12 +1289,15 @@ export function digestSolveResult(
           units: {
             length: unitSettings.lengthUnit,
             force: unitSettings.forceUnit,
-            ...(hasStress ? { stress: stresses!.unit } : {}),
+            ...(hasStress || hasPlates
+              ? { stress: unitSettings.pressureUnit ?? "Pa" }
+              : {}),
           },
         }
       : {}),
     ...(hasAxial ? { sign_convention: AXIAL_SIGN_CONVENTION } : {}),
     ...(hasStress ? { stress_convention: STRESS_CONVENTION } : {}),
+    ...(hasPlates ? { plate_convention: PLATE_CONVENTION } : {}),
     ...(noStress.length
       ? {
           no_stress_for: {
@@ -1379,6 +1417,14 @@ export function governingOverSets(
   };
   const maxStress = stressOver("max", 1);
   const minStress = stressOver("min", -1);
+  const plates: Record<string, Largest> = {};
+  for (const [name, set] of sets) {
+    const peaks = (set.peak_plate_results ?? {}) as PlatePeaks;
+    for (const [component, { value, ...where }] of Object.entries(peaks)) {
+      if (Math.abs(value) > Math.abs(plates[component]?.value ?? 0))
+        plates[component] = { value, in: name, ...where };
+    }
+  }
   const displacements = (among: typeof sets) => {
     // A span sags between its nodes.
     let inSpan: Record<string, unknown> | undefined;
@@ -1430,6 +1476,7 @@ export function governingOverSets(
     ...(maxStress && minStress
       ? { member_stress: { max: maxStress, min: minStress } }
       : {}),
+    ...(Object.keys(plates).length ? { plate_results: plates } : {}),
     ...displacements(sets),
     reactions,
     ...(serviceable.length && serviceable.length < sets.length

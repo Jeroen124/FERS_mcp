@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.184"
+    "version": "0.2.185"
   },
   "paths": {},
   "components": {
@@ -6017,6 +6017,44 @@
         },
         "additionalProperties": false
       },
+      "PlateNodalResultants": {
+        "type": "object",
+        "description": "Membrane forces and bending moments at a corner of a plate, in the same axes as\n[`PlateResultants`].",
+        "required": [
+          "nx",
+          "ny",
+          "nxy",
+          "mx",
+          "my",
+          "mxy"
+        ],
+        "properties": {
+          "mx": {
+            "type": "number",
+            "format": "double"
+          },
+          "mxy": {
+            "type": "number",
+            "format": "double"
+          },
+          "my": {
+            "type": "number",
+            "format": "double"
+          },
+          "nx": {
+            "type": "number",
+            "format": "double"
+          },
+          "nxy": {
+            "type": "number",
+            "format": "double"
+          },
+          "ny": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
       "PlateOpening": {
         "type": "object",
         "description": "A hole in a plate surface. The mesher generates elements around it; the\nopening's boundary is part of the original surface geometry, not the elements.",
@@ -6224,13 +6262,25 @@
               "pattern": "^[0-9]+$"
             }
           },
+          "nodal_resultants": {
+            "type": "object",
+            "description": "By node id, what this element has at its corners. A wall that is one element\nhigh bends in its plane: its edges are in tension and compression, its middle in\nneither. The elements at a node each have their own; their mean is the plate's.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PlateNodalResultants"
+            },
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            }
+          },
           "plate_id": {
             "type": "integer",
             "format": "int32",
             "minimum": 0
           },
           "resultants": {
-            "$ref": "#/components/schemas/PlateResultants"
+            "$ref": "#/components/schemas/PlateResultants",
+            "description": "In the middle of the element; the shears are their mean over it."
           }
         }
       },
@@ -6314,7 +6364,7 @@
       },
       "PlateStressMeasure": {
         "type": "string",
-        "description": "A plate-element stress measure (FEM/plate checks).",
+        "description": "A plate-element stress measure (FEM/plate checks): the largest over the element's\nmiddle, its corners and both its faces.",
         "enum": [
           "VonMises",
           "PrincipalMax",
@@ -6454,7 +6504,7 @@
       },
       "PlateTheory": {
         "type": "string",
-        "description": "Plate finite-element theory.\n\n- `Kirchhoff`: thin plate, no transverse shear deformation. DKT element\n  (Batoz).\n- `Mindlin`: thick plate (Reissner–Mindlin), with transverse shear\n  deformation. DSG3 element.\n- `Auto` (default): `Mindlin`, except in a buckling analysis, where a\n  `Shell` element whose longest edge is at least 1.5 times its thickness is\n  solved as `Kirchhoff` (warning `buckling_plates_kirchhoff`).",
+        "description": "Plate finite-element theory.\n\n- `Mindlin`: with transverse shear deformation (Reissner–Mindlin), for thick\n  and thin plates. DKMT element (Katili).\n- `Kirchhoff`: no transverse shear deformation, and no shear in the results.\n  DKT element (Batoz), which a `Mindlin` plate goes to as it gets thinner.\n- `Auto` (default): `Mindlin`.",
         "enum": [
           "Auto",
           "Mindlin",

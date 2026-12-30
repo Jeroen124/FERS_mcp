@@ -201,7 +201,7 @@ export function summarizeAgentLinkResults(
     units: {
       length: opts.units?.length ?? "m",
       force: opts.units?.force ?? "N",
-      ...(digest.stress_convention
+      ...(digest.stress_convention || digest.plate_convention
         ? { stress: opts.units?.stress ?? "Pa" }
         : {}),
     },

@@ -260,7 +260,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.184.4";
+export const SERVER_VERSION = "2.185.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -3593,7 +3593,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         "Existing model.materials id. Defaults to the first material.",
       ),
       divisions_u: looseNumber().describe(
-        "Structured mesh divisions along the first edge. Use >= 8 for Kirchhoff, >= 16-32 for Mindlin.",
+        "Structured mesh divisions along the first edge. Use 8 or more across the shortest span.",
       ),
       divisions_v: looseNumber().describe(
         "Divisions along the other edge. Omit one and it is inferred from the edge-length ratio.",
@@ -3612,7 +3612,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .string()
         .optional()
         .describe(
-          "auto (default: picks from span/thickness) | kirchhoff (best for thin plates) | mindlin (shear-flexible but coarse-mesh stiff) | engine_auto.",
+          "auto (default: mindlin) | mindlin (thin and thick plates) | kirchhoff (no shear deformation) | engine_auto.",
         ),
       behavior: z.string().optional().describe("shell (default) | membrane."),
       plane_state: z
