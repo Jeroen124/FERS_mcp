@@ -14,9 +14,9 @@ import {
   getMembers,
   getMemberSets,
   getScissorHinges,
+  maxMemberSetId,
   withModel,
 } from "~/lib/modelTree";
-import { maxMemberSetId } from "~/lib/transformOps";
 import { withSchemaVersionAtLeast } from "~/lib/releaseAxes";
 
 export type ScissorAssignResult =

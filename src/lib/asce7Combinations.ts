@@ -207,6 +207,10 @@ const known = (loadCase: NamedCase): AsceAction | null =>
 export const isKindUnknown = (loadCase: NamedCase): boolean =>
   !known(loadCase) && !actionTypeInName(loadCase.name ?? "");
 
+/** Rain and earthquakes: EN 1990 has no kind for them, and `en1990KindOf` says imposed. */
+export const isWithoutEn1990Kind = (loadCase: NamedCase): boolean =>
+  ["Rain", "Seismic"].includes(known(loadCase) ?? "");
+
 /** The EN 1990 kind a load case comes with: from its saved action, else from its name. */
 export function en1990KindOf(loadCase: NamedCase): ActionType {
   const action = known(loadCase);

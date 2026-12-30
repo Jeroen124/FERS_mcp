@@ -12,7 +12,14 @@
  * and the member_id ↔ member-object resolution.
  */
 import type FERS from "~/types/extendedFERS";
-import type { Model, Analysis, Workspace, Member, MemberSet } from "~/types";
+import type {
+  Model,
+  Analysis,
+  Workspace,
+  EntitySelector,
+  Member,
+  MemberSet,
+} from "~/types";
 
 /** Patch `data.model`, preserving every other branch. */
 export function withModel(data: FERS, patch: Partial<Model>): FERS {
@@ -50,6 +57,15 @@ export const getWorkPlanes = (data: FERS) =>
   data.model.workspace?.work_planes ?? [];
 export const getEntityGroups = (data: FERS) =>
   data.model.workspace?.entity_groups ?? [];
+/** Member id → the first set that lists it: the one the solver reads. */
+export const firstSets = (sets: MemberSet[]): Map<number, MemberSet> =>
+  new Map(
+    [...sets]
+      .reverse()
+      .flatMap((set) => set.member_ids.map((id) => [id, set] as const)),
+  );
+export const maxMemberSetId = (data: FERS): number =>
+  Math.max(0, ...getMemberSets(data).map((s) => s.id));
 
 export const getLoadCases = (data: FERS) => data.analysis.load_cases ?? [];
 export const getLoadCombinations = (data: FERS) =>
@@ -99,6 +115,32 @@ export function memberSetIdOf(data: FERS): Map<number, number> {
     _memberSetCache.set(data, idx);
   }
   return idx;
+}
+
+/** Whether a check or a result request with this selector reads a member. */
+export function readsMember(
+  data: FERS,
+  selector: EntitySelector,
+): (id: number) => boolean {
+  const members = memberIndex(data);
+  switch (selector.type) {
+    case "AllMembers":
+      return (id) => members.has(id);
+    case "Members":
+      return (id) => selector.ids.includes(id);
+    case "MemberSets": {
+      const ids = new Set(
+        getMemberSets(data)
+          .filter((set) => selector.ids.includes(set.id))
+          .flatMap((set) => set.member_ids ?? []),
+      );
+      return (id) => ids.has(id);
+    }
+    case "MemberClassification":
+      return (id) => members.get(id)?.classification === selector.value;
+    default:
+      return () => false;
+  }
 }
 
 /** Resolve the member objects belonging to a set (via its `member_ids`). */

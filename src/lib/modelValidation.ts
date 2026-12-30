@@ -35,7 +35,8 @@ import {
   sectionSize,
 } from "~/lib/section/sectionSize";
 import { withOwnNames } from "~/lib/resultNames";
-import { loadCasesNotCombined } from "~/lib/resultVerdict";
+import { combinationsLeftOut, loadCasesNotCombined } from "~/lib/resultVerdict";
+import { surfaceLoadProblems } from "~/lib/surfaceLoads";
 import { temperatureProblems } from "~/lib/temperatureLoads";
 import type { Material } from "~/types";
 import type FERS from "~/types/extendedFERS";
@@ -691,6 +692,22 @@ function warnLoadCasesNotCombined(doc: Doc, problems: ValidationProblem[]) {
   }
 }
 
+function warnCombinationsLeftOut(doc: Doc, problems: ValidationProblem[]) {
+  const why = {
+    limit_state:
+      "and a unity check reads only the combinations of its own limit state, so the checks leave it out. Set ULS for strength or SLS for deflection.",
+    design_basis:
+      "and AISC 360 in ASD reads only combinations with AllowableStress, so the check leaves it out. Set it on this one.",
+  };
+  for (const { index, id, name, lacks } of combinationsLeftOut(doc)) {
+    problems.push({
+      path: `analysis.load_combinations[${index}].${lacks}`,
+      message: `load combination ${String(id)} ("${name}") has no ${lacks}, ${why[lacks]}`,
+      severity: "warning",
+    });
+  }
+}
+
 /** A warning: a solve gives each a name of its own (resultNames.ts). */
 function warnSharedNames(doc: Doc, problems: ValidationProblem[]) {
   // The names of what the schema refuses may be anything.
@@ -951,6 +968,7 @@ export function validateModelDeep(jsonData: string): ValidationReport {
   validateSelfWeight(doc as Doc, problems);
   warnSharedNames(doc as Doc, problems);
   warnLoadCasesNotCombined(doc as Doc, problems);
+  warnCombinationsLeftOut(doc as Doc, problems);
   warnUnknownAnalysisKeys(doc as Doc, problems);
   validatePlateMaterials(doc as Doc, problems);
   warnSteelModulus(doc as Doc, problems);
@@ -961,6 +979,7 @@ export function validateModelDeep(jsonData: string): ValidationReport {
   if (!problems.some((p) => p.severity === "error")) {
     for (const p of temperatureProblems(doc as FERS))
       problems.push({ ...p, severity: "error" });
+    if ((doc as FERS).model) problems.push(...surfaceLoadProblems(doc as FERS));
   }
 
   const errors = problems.filter((p) => p.severity === "error");

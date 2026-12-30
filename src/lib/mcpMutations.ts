@@ -73,11 +73,21 @@ import {
   usualExpansion,
 } from "~/lib/temperatureLoads";
 import { getPlateSurfaces } from "~/lib/modelTree";
+import {
+  carriedBy,
+  carriersText,
+  directionText,
+  onCorners,
+  REFUSED,
+  runsBothWays,
+  waysOf,
+} from "~/lib/surfaceLoads";
 import type {
   Analysis,
   BucklingAnalysisSettings,
   LoadCase,
   LoadCombination,
+  SurfaceLoad,
   TemperatureLoad,
   TemperatureTarget,
 } from "~/types";
@@ -929,6 +939,7 @@ export function addLoad(args: AddLoadArgs): MutationResult {
   const unit = dir.map((c) => c / norm) as [number, number, number];
 
   const record: Doc = { magnitude };
+  let told: Doc = {};
 
   switch (kind) {
     case "nodal_force":
@@ -1039,6 +1050,11 @@ export function addLoad(args: AddLoadArgs): MutationResult {
         record.distribution_direction = dd.map((c) => c ?? 0);
       }
       if (args.continuous === true) record.continuous = true;
+      if (!model.model) break;
+      const carriers = whoCarriesIt(model as unknown as FERS, record);
+      if (!carriers.ok) return fail(carriers.error);
+      Object.assign(record, carriers.load);
+      told = carriers.told;
       break;
     }
     case "plate_pressure": {
@@ -1073,7 +1089,7 @@ export function addLoad(args: AddLoadArgs): MutationResult {
   record.id = nextId(arr);
   const followKind = kindFollower(analysis, lc);
   arr.push(record);
-  const note = followKind();
+  const note = [told.note, followKind()].filter(Boolean).join(" ");
 
   return {
     ok: true,
@@ -1081,6 +1097,7 @@ export function addLoad(args: AddLoadArgs): MutationResult {
     info: {
       load_id: record.id,
       added_to: `analysis.load_cases[id=${caseId}].${arrayKey}`,
+      ...told,
       ...(note && { note }),
       ...(kind === "plate_pressure"
         ? {
@@ -1088,6 +1105,61 @@ export function addLoad(args: AddLoadArgs): MutationResult {
               "plate_pressure magnitude is force per area in the model's own units, like every other load (N and m give N/m², kN and m give kN/m²).",
           }
         : {}),
+    },
+  };
+}
+
+/**
+ * A surface load on the members that carry it, and who they are. Without a direction
+ * the solver takes the one with the most members in it, often the rafters: it goes to
+ * the ones closest together, as in the Studio.
+ */
+function whoCarriesIt(
+  data: FERS,
+  record: Doc,
+): { ok: true; load: Doc; told: Doc } | { ok: false; error: string } {
+  const given = record as unknown as SurfaceLoad;
+  const load = onCorners(data, given, given.polygon);
+  const { trouble, area, offPlates, bearing } = carriedBy(data, load);
+  if (trouble === "nobody")
+    return {
+      ok: true,
+      load: load as unknown as Doc,
+      told: {
+        carried_by: "nobody",
+        note: `Nothing carries this load yet: ${REFUSED.nobody}. The solver refuses the model until one does.`,
+      },
+    };
+  if (trouble)
+    return {
+      ok: false,
+      error: `The solver refuses this polygon: ${REFUSED[trouble]}.`,
+    };
+
+  const lost = offPlates ?? bearing?.lost ?? 0;
+  const { own, ways } = waysOf(data, load);
+  const others = ways.filter((way) => way !== own);
+  const isMoved =
+    given.distribution_direction &&
+    load.distribution_direction !== given.distribution_direction;
+  const notes = [
+    isMoved && "No members run along the distribution direction given.",
+    !given.distribution_direction &&
+      own &&
+      others[0] &&
+      runsBothWays(ways) &&
+      `Members run both ways here, and the closest together carry it. To put it on the ${carriersText(data, others[0])}, add it to the model from before this call with distribution_dx/dy/dz ${directionText(others[0])}.`,
+    lost > 1e-3 &&
+      `${Number((100 * lost).toPrecision(2))} % of it lies past every member or plate and is lost.`,
+  ].filter(Boolean);
+  return {
+    ok: true,
+    load: load as unknown as Doc,
+    told: {
+      carried_by: own ? carriersText(data, own) : "the plate",
+      area: Number(area.toPrecision(6)),
+      total_load: Number((given.magnitude * area * (1 - lost)).toPrecision(6)),
+      ...(notes.length && { note: notes.join(" ") }),
     },
   };
 }

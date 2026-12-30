@@ -33,6 +33,7 @@ export type VerdictCode =
   | "load_case_not_combined"
   | "check_fails"
   | "no_limit_state"
+  | "no_design_basis"
   | "check_undecided";
 
 export interface VerdictReason {
@@ -66,6 +67,10 @@ export interface VerdictContext {
   combinedLoadCaseIds?: string[];
   /** Names of the loaded cases that no combination lists. */
   loadCasesNotCombined?: string[];
+  /** Names of the combinations a check leaves out for want of a limit_state. */
+  combinationsLeftOut?: string[];
+  /** The same for want of a design_basis. */
+  combinationsWithoutBasis?: string[];
   /** Analysis settings that never reached the engine (shareSolveJson.ts). */
   inputNotUsed?: string[];
 }
@@ -139,9 +144,9 @@ const messageOf = (m: unknown): { code: string; message: string } =>
       };
 
 /**
- * The load cases that carry a load and stand in none of the model's
- * combinations, so in none of its checks. A factor of 0 is a choice. Empty for
- * a model without combinations.
+ * The load cases that carry a load, the self-weight too, and stand in none of
+ * the model's combinations, so in none of its checks. A factor of 0 is a
+ * choice. Empty for a model without combinations.
  */
 export function loadCasesNotCombined(
   doc: unknown,
@@ -154,13 +159,62 @@ export function loadCasesNotCombined(
       list(c.load_case_factors).map((f) => String(rec(f).load_case_id)),
     ),
   );
+  const options = rec(analysis.options);
+  const heavy = options.enable_self_weight === true;
   return list(analysis.load_cases).flatMap((raw, index) => {
     const c = rec(raw);
-    const loaded = Object.values(c).some(
-      (v) => Array.isArray(v) && v.length > 0,
-    );
+    const loaded =
+      (heavy && c.id === options.self_weight_load_case_id) ||
+      Object.values(c).some((v) => Array.isArray(v) && v.length > 0);
     return loaded && !listed.has(String(c.id))
       ? [{ index, id: c.id, name: String(c.name ?? c.id ?? "?") }]
+      : [];
+  });
+}
+
+const isGeneric = (check: Rec) => "Generic" in rec(check.spec);
+const isAsd = (check: Rec) =>
+  flat(rec(rec(check.spec).Aisc360Steel).design_method) === "asd";
+
+/** What a combination lacks, for which some of the checks that ask for it leave it out. */
+function lacksFor(
+  c: Rec,
+  checks: Rec[],
+): "limit_state" | "design_basis" | null {
+  // One that reads a limit state reads no other combination. The Studio's
+  // quick checks each read one.
+  const readsOne = (check: Rec) =>
+    check.limit_state != null || check.id === QUICK_CHECKS_CARRIER_ID;
+  if (c.limit_state == null && checks.some(readsOne)) return "limit_state";
+  const state = flat(c.limit_state);
+  if (c.design_basis != null || state === "sls" || state === "fls") return null;
+  // Without a basis it is for strength design, which AISC 360 in ASD does not read.
+  const codes = checks.filter(
+    (check) =>
+      !isGeneric(check) &&
+      (check.limit_state == null || flat(check.limit_state) === state),
+  );
+  return codes.length > 0 && codes.every(isAsd) ? "design_basis" : null;
+}
+
+/** The load combinations that checks leave out for what they do not say. */
+export function combinationsLeftOut(doc: unknown): {
+  index: number;
+  id: unknown;
+  name: string;
+  lacks: "limit_state" | "design_basis";
+}[] {
+  const analysis = rec(rec(doc).analysis);
+  const checks = list(analysis.unity_checks).map(rec);
+  return list(analysis.load_combinations).flatMap((raw, index) => {
+    const c = rec(raw);
+    const asking = checks.filter((check) => {
+      const ids = list(check.load_combination_ids).map(String);
+      return ids.length === 0 || ids.includes(String(c.id));
+    });
+    const lacks = lacksFor(c, asking);
+    return lacks
+      ? [{ index, id: c.id, name: String(c.name ?? c.id ?? "?"), lacks }]
       : [];
   });
 }
@@ -197,9 +251,14 @@ export function verdictContextOf(model: unknown): VerdictContext {
       ),
     ),
   ];
+  const leftOut = combinationsLeftOut(doc);
+  const lacking = (what: string) =>
+    leftOut.filter((c) => c.lacks === what).map((c) => c.name);
   return {
     combinedLoadCaseIds,
     loadCasesNotCombined: loadCasesNotCombined(doc).map((c) => c.name),
+    combinationsLeftOut: lacking("limit_state"),
+    combinationsWithoutBasis: lacking("design_basis"),
     combinationsWithoutLimitState: combinations
       .filter((c) => c.limit_state == null)
       .map((c) => String(c.name ?? c.id ?? "?")),
@@ -510,6 +569,33 @@ export function resultVerdict(
       code: "load_case_not_combined",
       message: `No load combination includes ${left.length === 1 ? "this load case" : "these load cases"}, so every combination and every check leaves out ${left.length === 1 ? "its" : "their"} loads. Add ${left.length === 1 ? "it" : "them"} to the combinations and solve again, or list ${left.length === 1 ? "it" : "them"} with factor 0 to leave ${left.length === 1 ? "it" : "them"} out on purpose.`,
       in: capped(left.map((name) => `load case ${name}`)),
+    });
+  }
+  // A check that read nothing at all for it has named them itself.
+  const loose = context.combinationsLeftOut ?? [];
+  if (
+    usable &&
+    loose.length &&
+    !checkReasons.some((c) => c.code === "no_limit_state")
+  ) {
+    const one = loose.length === 1;
+    checkReasons.push({
+      code: "no_limit_state",
+      message: `${one ? "This load combination carries" : "These load combinations carry"} no limit_state, and a check reads only the combinations of its own limit state, so the checks leave ${one ? "it" : "them"} out. Set limit_state on ${one ? "it" : "each"} and solve again.`,
+      in: capped(loose.map((name) => `combination ${name}`)),
+    });
+  }
+  const unread = context.combinationsWithoutBasis ?? [];
+  if (
+    usable &&
+    unread.length &&
+    !checkReasons.some((c) => c.message.includes("design_basis"))
+  ) {
+    const one = unread.length === 1;
+    checkReasons.push({
+      code: "no_design_basis",
+      message: `${one ? "This load combination carries" : "These load combinations carry"} no design_basis, and AISC 360 in ASD reads only combinations with AllowableStress, so the check leaves ${one ? "it" : "them"} out. Set design_basis on ${one ? "it" : "each"} and solve again.`,
+      in: capped(unread.map((name) => `combination ${name}`)),
     });
   }
   // The order of the `fers` command: do not use, then fails, then undecided.

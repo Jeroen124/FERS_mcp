@@ -43,6 +43,37 @@ export function verticalAxis(direction: unknown): SeismicDirection | null {
     : null;
 }
 
+/** Up along the global axis nearest to it, one long. */
+export function upAxis(direction: unknown): Record<SeismicDirection, number> {
+  const vector = gravityVector(direction) ?? GRAVITY_Y_UP;
+  const axis = strongestAxis(vector);
+  const at = (i: number) => (i !== axis ? 0 : vector[i]! > 0 ? -1 : 1);
+  return { X: at(0), Y: at(1), Z: at(2) };
+}
+
+type Triple = [number, number, number];
+
+/** The way a new load points: down along the global axis nearest to gravity. */
+export function downAxis(direction: unknown): Triple {
+  const up = upAxis(direction);
+  return AXES.map((axis) => (up[axis] === 0 ? 0 : -up[axis])) as Triple;
+}
+
+/** What a new moment turns about: Z with Y up, and Y with Z up. */
+export function bendingAxis(direction: unknown): Triple {
+  const [, axis] = horizontalAxes(direction);
+  return AXES.map((a) => (a === axis ? 1 : 0)) as Triple;
+}
+
+/** Down, one long. A direction the engine refuses is read as Y up. */
+export function downOf(direction: unknown): Record<SeismicDirection, number> {
+  const vector = gravityVector(direction);
+  const length = Math.hypot(...(vector ?? []));
+  const [X, Y, Z] =
+    vector && length > 0 ? vector.map((c) => c / length) : GRAVITY_Y_UP;
+  return { X: X!, Y: Y!, Z: Z! };
+}
+
 /** The two global axes gravity acts along the least. */
 export function horizontalAxes(direction: unknown): SeismicDirection[] {
   const vertical = strongestAxis(gravityVector(direction) ?? GRAVITY_Y_UP);

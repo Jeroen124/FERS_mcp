@@ -119,6 +119,16 @@ export function pointInPolygon(pt: Pt, pts: Pt[]): boolean {
   return inside;
 }
 
+export function distToSegment(p: Pt, a: Pt, b: Pt): number {
+  const vy = b.y - a.y;
+  const vz = b.z - a.z;
+  const len2 = vy * vy + vz * vz;
+  if (len2 === 0) return Math.hypot(p.y - a.y, p.z - a.z);
+  let t = ((p.y - a.y) * vy + (p.z - a.z) * vz) / len2;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  return Math.hypot(p.y - (a.y + vy * t), p.z - (a.z + vz * t));
+}
+
 /** The corners of the smallest convex polygon around the points. */
 export function convexHull(pts: Pt[]): Pt[] {
   const sorted = [...pts].sort((a, b) => a.y - b.y || a.z - b.z);

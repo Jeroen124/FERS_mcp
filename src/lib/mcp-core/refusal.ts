@@ -19,6 +19,7 @@ const VERDICT_CODES: Record<VerdictCode, true> = {
   load_case_not_combined: true,
   check_fails: true,
   no_limit_state: true,
+  no_design_basis: true,
   check_undecided: true,
 };
 

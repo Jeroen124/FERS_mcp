@@ -260,7 +260,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.184.0";
+export const SERVER_VERSION = "2.184.2";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -1147,6 +1147,13 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       title: "FERS — Structural FEM Solver",
       version: SERVER_VERSION,
       websiteUrl: "https://ferscloud.com",
+      icons: [
+        {
+          src: "https://ferscloud.com/apple-touch-icon.png",
+          mimeType: "image/png",
+          sizes: ["180x180"],
+        },
+      ],
     },
     {
       instructions: instructionsFor(
@@ -2749,7 +2756,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         "Y component. Gravity is -1 in these Y-up models. Default 0.",
       ),
       direction_z: looseNumber().describe(
-        "Z component. Default 0. At least one component must be non-zero.",
+        "Z component. Default 0. Not all three 0.",
       ),
       delta_t_y: looseNumber().describe(
         "temperature only: how much warmer the local +y face is than the -y face.",
@@ -2788,10 +2795,10 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           "surface only. >= 3 vertices, planar and CONVEX, e.g. [[0,0,0],[6,0,0],[6,0,4],[0,0,4]]. Loads the members in that plane.",
         ),
       distribution_dx: looseNumber().describe(
-        "surface only: direction of the members that take it, X.",
+        "surface only: direction of the members that take it, X. Default: those closest together.",
       ),
-      distribution_dy: looseNumber().describe("The same, Y."),
-      distribution_dz: looseNumber().describe("The same, Z."),
+      distribution_dy: looseNumber().describe("Its Y."),
+      distribution_dz: looseNumber().describe("Its Z."),
       continuous: looseBoolean().describe(
         "surface only. true: a plate in one piece on the members (on 3: 0.375, 1.25, 0.375 bay). Else half a bay a side.",
       ),

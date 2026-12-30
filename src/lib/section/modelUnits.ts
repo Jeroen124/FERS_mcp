@@ -10,6 +10,7 @@
 
 import {
   getDensityScaleFactor,
+  getForceScaleFactor,
   getLengthScaleFactor,
   getPressureScaleFactor,
   getTemperatureScaleFactor,
@@ -80,6 +81,22 @@ const MATERIAL_STRESS: Partial<Record<keyof Material, number>> = {
   yield_stress: 1,
   ultimate_stress: 1,
 };
+
+/** Whether a number means the same in both, whatever each calls its system. */
+export function sameUnits(
+  a: UnitSettings | null | undefined,
+  b: UnitSettings | null | undefined,
+): boolean {
+  const scales = (units: UnitSettings | null | undefined) => [
+    getLengthScaleFactor(units?.lengthUnit),
+    getForceScaleFactor(units?.forceUnit),
+    getPressureScaleFactor(units?.pressureUnit),
+    getDensityScaleFactor(units?.densityUnit),
+    getTemperatureScaleFactor(units?.temperatureUnit),
+  ];
+  const others = scales(b);
+  return scales(a).every((scale, i) => scale === others[i]);
+}
 
 /** Metres per stored length unit of the model. */
 export function metresPerModelLength(data: WithUnits): number {

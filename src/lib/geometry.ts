@@ -12,6 +12,18 @@ export function sub(a: Vec3, b: Vec3): Vec3 {
   return { X: a.X - b.X, Y: a.Y - b.Y, Z: a.Z - b.Z };
 }
 
+export function add(a: Vec3, b: Vec3): Vec3 {
+  return { X: a.X + b.X, Y: a.Y + b.Y, Z: a.Z + b.Z };
+}
+
+export function cross(a: Vec3, b: Vec3): Vec3 {
+  return {
+    X: a.Y * b.Z - a.Z * b.Y,
+    Y: a.Z * b.X - a.X * b.Z,
+    Z: a.X * b.Y - a.Y * b.X,
+  };
+}
+
 export function dot(a: Vec3, b: Vec3): number {
   return a.X * b.X + a.Y * b.Y + a.Z * b.Z;
 }
@@ -22,6 +34,12 @@ export function scale(a: Vec3, by: number): Vec3 {
 
 export function lengthOf(a: Vec3): number {
   return Math.sqrt(dot(a, a));
+}
+
+/** Null for a vector without a length. */
+export function unitOf(a: Vec3): Vec3 | null {
+  const length = lengthOf(a);
+  return length > 1e-12 ? scale(a, 1 / length) : null;
 }
 
 export function distance(a: Vec3, b: Vec3): number {
@@ -115,9 +133,9 @@ export function chordOf(
 /**
  * Whether members lie on one straight line, as the pieces of one physical beam
  * do: no node more than 2 % of the chord off it, so rounded or imported
- * coordinates pass. The engine asks the same of a member set, and that its
- * members follow one another there (`lines_of_set` in member_line.rs): a row of
- * posts passes here and is no beam to it.
+ * coordinates pass, and not all of them across it, as a row of short posts. The
+ * engine asks the same of a member set, and that its members follow one another
+ * there (`lines_of_set` in member_line.rs).
  */
 export function onOneLine(members: Ends, at: NodeAt): boolean {
   const points = pointsOf(members, at);
@@ -125,7 +143,15 @@ export function onOneLine(members: Ends, at: NodeAt): boolean {
   if (!chord || points.length < 3) return true;
   const [a, b] = chord;
   const tol = 0.02 * distance(a, b);
-  return points.every((p) => collinear(a, b, p, tol));
+  const way = sub(b, a);
+  const runsAlong = members.some(([start, end]) => {
+    const [p, q] = [at(start), at(end)];
+    const own = p && q && sub(q, p);
+    return (
+      own && Math.abs(dot(own, way)) >= 0.98 * lengthOf(own) * lengthOf(way)
+    );
+  });
+  return runsAlong && points.every((p) => collinear(a, b, p, tol));
 }
 
 export interface SegClosest {

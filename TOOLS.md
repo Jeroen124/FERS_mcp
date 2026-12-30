@@ -1,6 +1,6 @@
 # Tools and prompts
 
-What fers-mcp 2.184.0 offers an MCP client: 39 tools and 6 prompts,
+What fers-mcp 2.184.2 offers an MCP client: 39 tools and 6 prompts,
 listed from the server itself at each release. Each line is the first sentence of the description the
 client receives; the full descriptions say what each tool takes and returns.
 
