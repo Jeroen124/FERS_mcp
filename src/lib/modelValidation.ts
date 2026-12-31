@@ -27,6 +27,7 @@ import { schemaMisfits } from "~/lib/unityCheckAuthoring";
 import { frameProblem } from "~/lib/releaseAxes";
 import { aliasesForAllowedValues } from "~/lib/engineEnumAliases";
 import { isSteelLike, plateMaterialProblem } from "~/lib/materialFamily";
+import { lacksBucklingCurves } from "~/lib/section/ec3Classification";
 import { steelModulusProblem } from "~/lib/steelModulus";
 import { metresPerModelLength, sectionToSI } from "~/lib/section/modelUnits";
 import {
@@ -34,10 +35,12 @@ import {
   roundBar,
   sectionSize,
 } from "~/lib/section/sectionSize";
+import { renewed } from "~/lib/olderModels";
 import { withOwnNames } from "~/lib/resultNames";
 import { combinationsLeftOut, loadCasesNotCombined } from "~/lib/resultVerdict";
 import { surfaceLoadProblems } from "~/lib/surfaceLoads";
 import { temperatureProblems } from "~/lib/temperatureLoads";
+import { loadsAcross } from "~/lib/loadsAcross";
 import { touchProblems } from "~/lib/touchProblems";
 import type { Material } from "~/types";
 import type FERS from "~/types/extendedFERS";
@@ -736,6 +739,33 @@ function warnSharedNames(doc: Doc, problems: ValidationProblem[]) {
   }
 }
 
+/** A warning: a solve corrects them (olderModels.ts). The model it solves. */
+function warnOlderValues(doc: Doc, problems: ValidationProblem[]): Doc {
+  if (problems.some((p) => p.severity === "error")) return doc;
+  const { model, sections, ends } = renewed(doc);
+  if (sections.length) {
+    const more = sections.length > 3 ? ` and ${sections.length - 3} more` : "";
+    problems.push({
+      path: "model.sections",
+      message: `Section(s) ${sections
+        .slice(0, 3)
+        .map((name) => `"${name}"`)
+        .join(
+          ", ",
+        )}${more} have values that are too favourable, such as older versions of FERS saved: buckling curves, or the numbers of a library tube or angle. solve_model and run_unity_checks take the right ones instead, so a utilization can be higher than these give.`,
+      severity: "warning",
+    });
+  }
+  if (ends)
+    problems.push({
+      path: "model.nodal_supports",
+      message:
+        "An older version of FERS saved this beam or truss with ends that cannot turn sideways. solve_model and run_unity_checks solve it with ends that can (RY Free at its supports that do not clamp it): an angle and a buckling factor give another result than before.",
+      severity: "warning",
+    });
+  return model;
+}
+
 function warnSteelModulus(doc: Doc, problems: ValidationProblem[]) {
   const materials = doc?.model?.materials;
   if (!Array.isArray(materials)) return;
@@ -796,17 +826,37 @@ function warnSectionSize(doc: Doc, problems: ValidationProblem[]) {
   });
 }
 
-/** What each steel check does without plate thicknesses, and the way out. */
-const WITHOUT_PROFILE = {
-  Aisc360Steel:
-    "the AISC 360 check cannot classify them and reports their members as not checked. It covers I shapes, hollow sections and solid bars: take one from the library, or make it from its dimensions.",
-  Ec3Steel:
-    "the EN 1993-1-1 check assumes class 1 and leaves out shear buckling of the web. Take an I shape or a hollow section from the library, or make it from its dimensions; for another shape give ec3.section_class, and ec3.a_eff with class 4.",
-  Ec3Joint:
-    "the EN 1993-1-8 joint check cannot find the web and the flanges that the bolts, plates and welds hold, and gives no verdict. Take an I shape from the library, or make it from its dimensions.",
-};
+const lacksProfile = (s: Doc) => !s.profile;
 
-function warnSectionsWithoutProfile(doc: Doc, problems: ValidationProblem[]) {
+/** What a steel check does without a part of a section, and the way out. */
+const SECTION_PARTS = [
+  {
+    check: "Aisc360Steel",
+    key: "profile",
+    lacks: lacksProfile,
+    what: "no plate thicknesses (profile): the AISC 360 check cannot classify them and reports their members as not checked. It covers I shapes, hollow sections and solid bars: take one from the library, or make it from its dimensions.",
+  },
+  {
+    check: "Ec3Steel",
+    key: "profile",
+    lacks: (s: Doc) => lacksProfile(s) && !s.ec3?.section_class,
+    what: "no plate thicknesses (profile): the EN 1993-1-1 check assumes class 1 and leaves out shear buckling of the web. Take an I shape or a hollow section from the library, or make it from its dimensions; for another shape give ec3.section_class, and ec3.a_eff with class 4.",
+  },
+  {
+    check: "Ec3Steel",
+    key: "ec3",
+    lacks: lacksBucklingCurves,
+    what: "no buckling curves, or not all three (ec3.buckling_curve_y, _z and _lt): for one that is missing the EN 1993-1-1 check takes curve b, which is too favourable for a welded I shape, a channel, a solid bar and a cold-formed tube. Make them again from their dimensions, or give the curves of Tables 6.2 and 6.4.",
+  },
+  {
+    check: "Ec3Joint",
+    key: "profile",
+    lacks: lacksProfile,
+    what: "no plate thicknesses (profile): the EN 1993-1-8 joint check cannot find the web and the flanges that the bolts, plates and welds hold, and gives no verdict. Take an I shape from the library, or make it from its dimensions.",
+  },
+];
+
+function warnIncompleteSections(doc: Doc, problems: ValidationProblem[]) {
   const list = (v: unknown) =>
     (Array.isArray(v) ? v : []).filter(
       (d) => d && typeof d === "object",
@@ -826,7 +876,7 @@ function warnSectionsWithoutProfile(doc: Doc, problems: ValidationProblem[]) {
         (s) => has(ids, s.id) && has(s.member_ids, m.id),
       ));
 
-  for (const [check, what] of Object.entries(WITHOUT_PROFILE)) {
+  for (const { check, key, lacks, what } of SECTION_PARTS) {
     const scopes = checks
       // A gusset's brace needs no profile: the joint gives what is bolted.
       .filter((c) => c.spec?.[check] && !c.spec[check].joint?.Gusset)
@@ -840,19 +890,15 @@ function warnSectionsWithoutProfile(doc: Doc, problems: ValidationProblem[]) {
     const without = list(model.sections).filter((s) => {
       const steel = materials.find((m) => m.id === s.material);
       return (
-        used.has(s.id) &&
-        !s.profile &&
-        !(check === "Ec3Steel" && s.ec3?.section_class) &&
-        steel &&
-        isSteelLike(steel as Material)
+        used.has(s.id) && lacks(s) && steel && isSteelLike(steel as Material)
       );
     });
     if (!without.length) continue;
     const names = without.slice(0, 3).map((s) => `"${s.name ?? s.id}"`);
     const more = without.length > 3 ? ` and ${without.length - 3} more` : "";
     problems.push({
-      path: `model.sections[${model.sections.indexOf(without[0])}].profile`,
-      message: `Section(s) ${names.join(", ")}${more} have no plate thicknesses (profile): ${what}`,
+      path: `model.sections[${model.sections.indexOf(without[0])}].${key}`,
+      message: `Section(s) ${names.join(", ")}${more} have ${what}`,
       severity: "warning",
     });
   }
@@ -968,13 +1014,14 @@ export function validateModelDeep(jsonData: string): ValidationReport {
   validateScissorHinges(doc as Doc, problems);
   validateSelfWeight(doc as Doc, problems);
   warnSharedNames(doc as Doc, problems);
+  const today = warnOlderValues(doc as Doc, problems);
   warnLoadCasesNotCombined(doc as Doc, problems);
   warnCombinationsLeftOut(doc as Doc, problems);
   warnUnknownAnalysisKeys(doc as Doc, problems);
   validatePlateMaterials(doc as Doc, problems);
   warnSteelModulus(doc as Doc, problems);
   warnSectionSize(doc as Doc, problems);
-  warnSectionsWithoutProfile(doc as Doc, problems);
+  warnIncompleteSections(today, problems);
   warnPlateThickness(doc as Doc, problems);
   // These read the model as typed, so only once it is.
   if (!problems.some((p) => p.severity === "error")) {
@@ -982,7 +1029,10 @@ export function validateModelDeep(jsonData: string): ValidationReport {
       problems.push({ ...p, severity: "error" });
     if ((doc as FERS).model) {
       problems.push(...surfaceLoadProblems(doc as FERS));
-      for (const p of touchProblems(doc as FERS))
+      for (const p of [
+        ...touchProblems(doc as FERS),
+        ...loadsAcross(doc as FERS),
+      ])
         problems.push({ ...p, severity: "warning" });
     }
   }

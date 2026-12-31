@@ -21,6 +21,7 @@ import {
 import { z } from "zod";
 
 import { validateModelDeep } from "~/lib/modelValidation";
+import { renewed } from "~/lib/olderModels";
 import { withOwnNames } from "~/lib/resultNames";
 
 import {
@@ -93,7 +94,6 @@ import {
 import {
   setAnalysis,
   addLoadCase,
-  freeEndsSideways,
   addLoad,
   addLoadCombination,
   classMisfit,
@@ -260,7 +260,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.185.0";
+export const SERVER_VERSION = "2.185.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -1419,7 +1419,8 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
    * Validation in front of every solve, on both hosts. Locally the engine would
    * refuse the same model with a terser message, or worse, solve a misread of it;
    * hosted, the browser would fail later, out of the agent's sight. `json` is the
-   * model to solve: the same, with a name of its own for every combination.
+   * model to solve: the same, with a name of its own for every combination and
+   * without the values an older version had wrong.
    */
   const preflight = (
     modelJson: string,
@@ -1446,10 +1447,10 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       };
     }
     const model = JSON.parse(modelJson) as Parameters<typeof withOwnNames>[0];
-    const named = withOwnNames(model);
+    const today = withOwnNames(renewed(model).model);
     return {
       ok: true,
-      json: named === model ? modelJson : JSON.stringify(named),
+      json: today === model ? modelJson : JSON.stringify(today),
       validation: { valid: true, warnings: report.warnings },
     };
   };
@@ -3049,7 +3050,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .string()
         .optional()
         .describe(
-          '"3D" (default) or "XY". "XY" (every node at Z=0) pins Z/RX/RY at EVERY node: see PLANE.',
+          '"3D" (default) or "XY". "XY" (every node at Z=0) pins Z/RX/RY at every joint: see PLANE.',
         ),
       sections: jsonString()
         .optional()
@@ -4614,20 +4615,6 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           return mkError(`The structure could not be built: ${built.text}`);
         }
         const ref = built.json.model_ref;
-        let heldNote: string | null = null;
-        if (planar) {
-          const supported = Object.keys(
-            args.supports as Record<string, unknown>,
-          ).map(Number);
-          const freed = (await runMutation({ model_ref: ref }, (json) =>
-            freeEndsSideways(json, supported),
-          )) as { isError?: boolean; content: Array<{ text: string }> };
-          if (freed.isError) return freed;
-          const { free_ends } = JSON.parse(freed.content[0]!.text) as {
-            free_ends: number[];
-          };
-          heldNote = `The structure is flat, so every node${free_ends.length ? ` except the free end${free_ends.length > 1 ? "s" : ""} (node ${free_ends.join(", ")})` : ""} is taken as held sideways (z) and against twisting. If the real one has no bracing there, the check passes too much: model that part in 3D.`;
-        }
         const actions: Record<string, string> = {};
         const loadCases = (built.json.load_cases ?? []) as Array<{
           id: number;
@@ -4713,7 +4700,6 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           springs?: Record<string, string>;
         }>;
         const warnings = [
-          ...(heldNote ? [heldNote] : []),
           // What it says of its own combinations is over: the declared actions made these.
           ...((built.json.warnings as unknown[] | undefined) ?? []).filter(
             (w) => !String(w).includes("generate_load_combinations_ec0"),
@@ -5258,7 +5244,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     (a) =>
       `Using FERS, find the elastic critical load factor alpha_cr for: ${a.description}\n\n` +
       `Build the model (create_frame, build_model or get_template), make sure it has at least one load combination, ` +
-      `then call set_analysis with a buckling block referencing that combination and elements_per_member 4, and solve_model. ` +
+      `then call set_analysis with a buckling block referencing that combination and elements_per_member 4, for a flat frame also options {"dimensionality":"2D"}, and solve_model. ` +
       `Report alpha_cr per mode (buckling.modes[].alpha_cr in the solve answer) and say what it implies: ` +
       `EN 1993-1-1 §5.2.1 allows first-order analysis when alpha_cr >= 10, otherwise second-order effects must be accounted for.`,
   );

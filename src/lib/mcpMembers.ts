@@ -42,9 +42,13 @@ import {
   CABLE_SPAN_LOAD,
   type MutationResult,
 } from "~/lib/mcpMutations";
+import { idRanges } from "~/lib/idRanges";
+import { getMemberSets } from "~/lib/modelTree";
+import { withEndsOfToday } from "~/lib/olderModels";
 import { parseReleaseAxes, withSchemaVersionAtLeast } from "~/lib/releaseAxes";
 import { assignScissorHinge, clearScissorHinge } from "~/lib/scissorHingeOps";
 import { springTexts, springUnit } from "~/lib/springUnits";
+import { restraintsTurned, turnRestraints } from "~/lib/turnedRestraints";
 import type FERS from "~/types/extendedFERS";
 
 // The FERS document is a deep, partly-open JSON tree whose shape varies with the
@@ -377,7 +381,8 @@ Reactions use ONE SIGN CONVENTION for every support type: each row is the force 
 export function setSupport(args: SetSupportArgs): MutationResult {
   const parsed = parseModel(args.model);
   if (!parsed.ok) return parsed;
-  const doc = parsed.model;
+  // First what an older version held; a hold asked for here is meant.
+  const doc = withEndsOfToday(parsed.model);
   const nodes = nodesOf(doc);
   if (!nodes.length)
     return fail("This model has no nodes, so there is nothing to support.");
@@ -440,6 +445,10 @@ export function setSupport(args: SetSupportArgs): MutationResult {
   }
 
   const notes: string[] = [];
+  if (doc.model !== parsed.model.model)
+    notes.push(
+      "An older version of FERS kept the ends of this beam or truss from turning sideways. RY is Free now on its supports that do not clamp it, before what this call sets.",
+    );
 
   // ── stiffness curves ──
   const curves: Partial<Record<Dof | "warping", Doc>> = {};
@@ -559,6 +568,18 @@ export function setSupport(args: SetSupportArgs): MutationResult {
   }
   for (const n of nodes)
     if (nodeIds.ids.includes(Number(n.id))) n.nodal_support = id;
+
+  const heldInChecks = nodeIds.ids.filter((node) =>
+    listOf(modelOf(doc), "member_sets").some((set) =>
+      listOf(set, "buckling_restraints").some(
+        (r) => Number(r.node_id) === node,
+      ),
+    ),
+  );
+  if (heldInChecks.length && DOFS.some((d) => conditions[d] === "Free"))
+    notes.push(
+      `The buckling checks still count node${heldInChecks.length > 1 ? "s" : ""} ${idRanges(heldInChecks)} as held (buckling_restraints of the member set), whatever this support leaves free. set_member_design changes that.`,
+    );
 
   // ── one-way prerequisites ──
   const oneWayDofs = DOFS.filter((d) => ONE_WAY.has(conditions[d]));
@@ -1152,6 +1173,31 @@ export function setMember(args: SetMemberArgs): MutationResult {
   const unstretched = coerceNumber(args.unstretched_length);
 
   // ── apply ──
+  if (rotation !== undefined) {
+    const turnedBy = new Map(
+      targets.map((m) => [
+        Number(m.id),
+        rotation - Number(m.rotation_angle ?? 0),
+      ]),
+    );
+    const was = getMemberSets(doc as FERS);
+    const sets = turnRestraints(doc as FERS, turnedBy);
+    if (sets !== was) modelOf(doc).member_sets = sets;
+    const changed = sets.map((set, i) => ({
+      name: set.classification ? `"${set.classification}"` : String(set.id),
+      ...restraintsTurned(was[i], set),
+    }));
+    const swapped = changed.filter((set) => set.swapped.length > 0);
+    if (swapped.length)
+      notes.push(
+        `The buckling restraints of member set ${swapped.map(({ name }) => name).join(", ")} hold the direction in space that they held: restrains_local_y and _z changed along with the members.`,
+      );
+    for (const { name, lost } of changed)
+      if (lost.length)
+        notes.push(
+          `Member set ${name} no longer holds local y or local z alone at node ${idRanges(lost)}: only a part of the beam there was turned, or not by a quarter. Give what holds it there with set_member_design.`,
+        );
+  }
   const clearedPretension: number[] = [];
   for (const m of targets) {
     if (memberType !== undefined) m.member_type = memberType;

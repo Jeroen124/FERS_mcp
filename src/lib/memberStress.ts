@@ -55,6 +55,39 @@ interface Corner {
   mz: number;
 }
 
+/**
+ * The stress over the cross-section at one place, tension positive:
+ * σ = at + y·Y + z·Z with Y and Z along the member's local axes, in model
+ * lengths from its own axis as the 3D view draws it.
+ */
+export interface StressPlane {
+  at: number;
+  y: number;
+  z: number;
+}
+
+/** A length of member over which each of the three goes from `from` to `to`. */
+export interface StressPiece {
+  t0: number;
+  t1: number;
+  from: StressPlane;
+  to: StressPlane;
+}
+
+/** What one unit of N (in tension), My and Mz adds to a plane. */
+interface SectionPlane {
+  n: StressPlane;
+  my: StressPlane;
+  mz: StressPlane;
+}
+
+interface SectionStress {
+  corners: Corner[];
+  /** Those the pieces are cut by. */
+  outer: Corner[];
+  plane: SectionPlane;
+}
+
 /** Why a section has no stresses. */
 export type StressGap = "no-outline" | "outline-differs";
 
@@ -90,6 +123,15 @@ export interface StressField {
    * response, the extremes over time.
    */
   of(memberId: number | string): MemberStresses | null;
+  /**
+   * The stress over the whole section along a member, in `count` pieces that
+   * are cut where it jumps, bends or peaks. Null where `of` gives none, and for
+   * an envelope of several results: its highest and its lowest stress belong to
+   * different ones, so no one plane holds both.
+   */
+  pieces(memberId: number | string, count: number): StressPiece[] | null;
+  /** False for an envelope of several results, which has no `pieces`. */
+  single: boolean;
   /** Whether the forces act together, so that there can be stresses at all. */
   together: boolean;
   /** Sections of the model's members for which no stress can be given. */
@@ -121,19 +163,34 @@ function centroidalMoments(
   };
 }
 
-function sectionCorners(
+const onPlane = (p: StressPlane, y: number, z: number): number =>
+  p.at + p.y * y + p.z * z;
+
+const scaled = (p: StressPlane, f: number): StressPlane => ({
+  at: p.at * f,
+  y: p.y * f,
+  z: p.z * f,
+});
+
+function sectionStress(
   section: Section,
   shapePaths: ShapePath[],
   metresPerUnit: number,
-): Corner[] | StressGap {
+  // Stress units per force over model length squared.
+  perUnit: number,
+): SectionStress | StressGap {
   let commands = null;
   let unit = 1; // model lengths per length of the outline
+  // Where the 3D view puts the member's axis on the outline (sectionOutline).
+  let axis = { y: section.centroid_y ?? 0, z: section.centroid_z ?? 0 };
   if (section.shape_path != null) {
     commands =
       shapePaths.find((p) => p.id === section.shape_path)?.shape_commands ??
       null;
   } else {
-    commands = impliedOutline(section, metresPerUnit)?.commands ?? null;
+    const implied = impliedOutline(section, metresPerUnit);
+    commands = implied?.commands ?? null;
+    axis = implied?.centroid ?? axis;
     unit = 1 / metresPerUnit;
   }
   if (!commands) return "no-outline";
@@ -169,17 +226,54 @@ function sectionCorners(
   const points = region.loops
     .filter((loop) => loop.role === "solid")
     .flatMap((loop) => polygoniseLoop(loop, sagitta));
+  const det = (iy * iz - iyz * iyz) / perUnit;
+  // The planes stand on the drawn axis, the bending on the centroid.
+  const dy = (axis.y - shape.centroid_y) * unit;
+  const dz = (axis.z - shape.centroid_z) * unit;
+  const bending = (y: number, z: number): StressPlane => ({
+    at: y * dy + z * dz,
+    y,
+    z,
+  });
+  const plane: SectionPlane = {
+    n: { at: perUnit / section.area, y: 0, z: 0 },
+    my: bending(iyz / det, -iz / det),
+    mz: bending(iy / det, -iyz / det),
+  };
   // Stress is linear over the section: its extremes are at corners of the hull.
-  const det = iy * iz - iyz * iyz;
-  return convexHull(points).map((p) => {
-    const y = (p.y - shape.centroid_y) * unit;
-    const z = (p.z - shape.centroid_z) * unit;
+  const corners = convexHull(points).map((p) => {
+    const y = (p.y - axis.y) * unit;
+    const z = (p.z - axis.z) * unit;
     return {
-      n: 1 / section.area,
-      mz: (iy * y - iyz * z) / det,
-      my: (iyz * y - iz * z) / det,
+      n: onPlane(plane.n, y, z),
+      my: onPlane(plane.my, y, z),
+      mz: onPlane(plane.mz, y, z),
     };
   });
+  return { corners, plane, outer: outermost(corners) };
+}
+
+/** A mirrored member has its section's y the other way round. */
+function mirroredStress({
+  corners,
+  outer,
+  plane,
+}: SectionStress): SectionStress {
+  const turned = ({ at, y, z }: StressPlane, side: 1 | -1): StressPlane => ({
+    at: side * at,
+    y: -side * y,
+    z: side * z,
+  });
+  const flipped = (k: Corner): Corner => ({ ...k, mz: -k.mz });
+  return {
+    corners: corners.map(flipped),
+    outer: outer.map(flipped),
+    plane: {
+      n: plane.n,
+      my: turned(plane.my, 1),
+      mz: turned(plane.mz, -1),
+    },
+  };
 }
 
 /** Steps along a span, which runs from one of the engine's stations to the next. */
@@ -241,6 +335,202 @@ function stressesOver(spans: ForceSpan[], corners: Corner[]): MemberStresses {
     });
   });
   return { smax, smin, max, min };
+}
+
+function planeOn(
+  { n, my, mz }: SectionPlane,
+  span: ForceSpan,
+  t: number,
+): StressPlane {
+  const s = (t - span.t0) / (span.t1 - span.t0);
+  const parts = [
+    scaled(n, -evalPoly(span.fx, s)),
+    scaled(my, evalPoly(span.my, s)),
+    scaled(mz, evalPoly(span.mz, s)),
+  ];
+  const sum = (k: keyof StressPlane) => parts.reduce((v, p) => v + p[k], 0);
+  return { at: sum("at"), y: sum("y"), z: sum("z") };
+}
+
+/** An extreme this close to a jump or a bend is cut at it. */
+const SAME_PLACE = 1e-3;
+/** What a piece may miss of the greatest stress, in the search for the cuts. */
+const LEAST_MISS = 1e-4;
+const MOST_MISS = 4;
+/**
+ * What a piece of the whole length weighs beside a missed stress. The deformed
+ * member is drawn with the same pieces, straight ones, and bends where its
+ * stress may be the same all along.
+ */
+const LENGTH_WEIGHT = 0.5;
+
+/** The few corners farthest out: a round section has dozens of them. */
+function outermost(corners: Corner[]): Corner[] {
+  const most = (k: "my" | "mz") =>
+    Math.max(...corners.map((c) => Math.abs(c[k]))) || 1;
+  const [my, mz] = [most("my"), most("mz")];
+  const farthest = [-1, 0, 1].flatMap((a) =>
+    [-1, 0, 1].map((b) => {
+      const out = (c: Corner) => (a * c.my) / my + (b * c.mz) / mz;
+      return corners.reduce((x, c) => (out(c) > out(x) + 1e-9 ? c : x));
+    }),
+  );
+  return [...new Set(farthest)];
+}
+
+/** The corners' stresses at a place, on either side of a jump. */
+interface Station {
+  t: number;
+  before: number[];
+  after: number[];
+}
+
+function stationsOf(
+  spans: ForceSpan[],
+  corners: Corner[],
+  places: number[],
+  count: number,
+): Station[] {
+  const stations: Station[] = [];
+  for (const span of spans) {
+    const polys = corners.map((c) => cornerPoly(c, span));
+    const length = span.t1 - span.t0;
+    const at = (t: number) =>
+      polys.map((p) => evalPoly(p, (t - span.t0) / length));
+    const steps = Math.ceil(length * 4 * count - 1e-6);
+    const inside = [
+      ...Array.from(
+        { length: Math.max(0, steps - 1) },
+        (_, i) => span.t0 + ((i + 1) / steps) * length,
+      ),
+      ...places.filter((t) => t > span.t0 && t < span.t1),
+    ].sort((a, b) => a - b);
+
+    const start = at(span.t0);
+    const last = stations[stations.length - 1];
+    if (last?.t === span.t0) last.after = start;
+    else stations.push({ t: span.t0, before: start, after: start });
+    for (const t of inside) {
+      const v = at(t);
+      stations.push({ t, before: v, after: v });
+    }
+    const end = at(span.t1);
+    stations.push({ t: span.t1, before: end, after: end });
+  }
+  return stations;
+}
+
+/** Whether a straight piece from `i` to `j` misses no more than `allowed`. */
+function fits(
+  stations: Station[],
+  i: number,
+  j: number,
+  allowed: number,
+): boolean {
+  const { t: t0, after: from } = stations[i]!;
+  const { t: t1, before: to } = stations[j]!;
+  for (let k = i + 1; k < j; k++) {
+    const { t, before, after } = stations[k]!;
+    const s = (t - t0) / (t1 - t0);
+    for (let c = 0; c < from.length; c++) {
+      const drawn = from[c]! + s * (to[c]! - from[c]!);
+      if (Math.abs(drawn - before[c]!) > allowed) return false;
+      if (Math.abs(drawn - after[c]!) > allowed) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Where to cut a member into `count` pieces, straight from cut to cut: at its
+ * two extremes, and elsewhere so that the most any piece misses of the stress
+ * is as little as that number of pieces allows.
+ */
+function cutsOf(
+  spans: ForceSpan[],
+  corners: Corner[],
+  { max, min }: MemberStresses,
+  count: number,
+): number[] {
+  const largest = Math.max(Math.abs(max.value), Math.abs(min.value));
+  const joints = [0, ...spans.map((s) => s.t1)];
+  // A turning point comes out of a cubic: beside a load it can stand a rounding
+  // away from the jump, and the piece after it would start on the wrong side.
+  const places = [max.t, min.t].map((t) => {
+    const near = joints.reduce((a, b) =>
+      Math.abs(b - t) < Math.abs(a - t) ? b : a,
+    );
+    return Math.abs(near - t) <= SAME_PLACE ? near : t;
+  });
+  const stations = stationsOf(spans, corners, places, count);
+  const last = stations.length - 1;
+  const fixed = new Set<number>();
+  for (const place of places) {
+    const i = stations.findIndex((s) => s.t === place);
+    if (i > 0 && i < last && fixed.size + 1 < count) fixed.add(i);
+  }
+
+  const cutsFor = (miss: number): number[] | null => {
+    const cuts = [0];
+    const reach = Math.sqrt(miss / LENGTH_WEIGHT) + 1e-9;
+    for (let i = 0; i < last; ) {
+      if (cuts.length > count) return null;
+      let j = i + 1;
+      while (
+        j < last &&
+        !fixed.has(j) &&
+        stations[j + 1]!.t - stations[i]!.t <= reach &&
+        fits(stations, i, j + 1, miss * largest)
+      )
+        j++;
+      cuts.push(j);
+      i = j;
+    }
+    return cuts.length - 1 <= count ? cuts : null;
+  };
+  let low = LEAST_MISS;
+  let high = MOST_MISS;
+  let best = cutsFor(low);
+  if (!best) {
+    best = cutsFor(high)!;
+    for (let i = 0; i < 7; i++) {
+      const middle = Math.sqrt(low * high);
+      const cuts = cutsFor(middle);
+      if (cuts) [best, high] = [cuts, middle];
+      else low = middle;
+    }
+  }
+
+  const cuts = best.map((i) => stations[i]!.t);
+  while (cuts.length <= count) {
+    let longest = 0;
+    for (let i = 1; i < cuts.length - 1; i++)
+      if (cuts[i + 1]! - cuts[i]! > cuts[longest + 1]! - cuts[longest]! + 1e-9)
+        longest = i;
+    cuts.splice(longest + 1, 0, (cuts[longest]! + cuts[longest + 1]!) / 2);
+  }
+  return cuts;
+}
+
+function piecesOver(
+  spans: ForceSpan[],
+  { outer, plane }: SectionStress,
+  stresses: MemberStresses,
+  count: number,
+): StressPiece[] {
+  const cuts = cutsOf(spans, outer, stresses, count);
+  const last = spans[spans.length - 1]!;
+  return cuts.slice(1).map((t1, i) => {
+    const t0 = cuts[i]!;
+    const after = spans.find((s) => s.t1 > t0) ?? last;
+    const before = spans.find((s) => s.t1 >= t1) ?? last;
+    return {
+      t0,
+      t1,
+      from: planeOn(plane, after, t0),
+      to: planeOn(plane, before, t1),
+    };
+  });
 }
 
 /** A curve's values at the ascending `ts`; at a jump the one `pick` takes. */
@@ -309,51 +599,51 @@ export function stressFieldsOn(
   const sectionById = new Map(model.sections.map((s) => [s.id, s]));
   const lengths = memberLengths(model.nodes, model.members);
 
-  const corners = new Map<number, Corner[] | StressGap>();
-  const cornersOf = (section: Section) => {
-    let c = corners.get(section.id);
+  const known = new Map<number, SectionStress | StressGap>();
+  const stressOf = (section: Section) => {
+    let c = known.get(section.id);
     if (!c) {
-      c = sectionCorners(section, model.shapePaths, metresPerUnit);
-      if (typeof c !== "string")
-        c = c.map((k) => ({
-          n: k.n * perUnit,
-          my: k.my * perUnit,
-          mz: k.mz * perUnit,
-        }));
-      corners.set(section.id, c);
+      c = sectionStress(section, model.shapePaths, metresPerUnit, perUnit);
+      known.set(section.id, c);
     }
     return c;
   };
-  // A mirrored member has its section's y the other way round.
-  const mirrored = new Map<number, Corner[]>();
+  const mirrored = new Map<number, SectionStress>();
   const sectionOf = (member: Member | undefined) =>
     member?.section == null || member.member_type === MemberType.Rigid
       ? undefined
       : sectionById.get(member.section);
 
-  const compute = (sets: Results[], id: number): MemberStresses | null => {
+  /** The section's stresses the way round the member has it. */
+  const memberSection = (id: number): SectionStress | null => {
     const member = memberById.get(id);
     const section = sectionOf(member);
     if (!member || !section) return null;
-    let c = cornersOf(section);
+    const c = stressOf(section);
     if (typeof c === "string") return null;
-    if (member.mirror) {
-      if (!mirrored.has(section.id))
-        mirrored.set(
-          section.id,
-          c.map((k) => ({ ...k, mz: -k.mz })),
-        );
-      c = mirrored.get(section.id)!;
-    }
+    if (!member.mirror) return c;
+    if (!mirrored.has(section.id)) mirrored.set(section.id, mirroredStress(c));
+    return mirrored.get(section.id)!;
+  };
+  const spansOf = (
+    set: Results,
+    id: number,
+  ): ForceSpan[] | null | undefined => {
+    const mr = set.member_results?.[String(id)] as
+      | MemberForceResult
+      | undefined;
+    return mr && memberForceSpans(mr, lengths.get(id));
+  };
+
+  const compute = (sets: Results[], id: number): MemberStresses | null => {
+    const section = memberSection(id);
+    if (!section) return null;
     const all: MemberStresses[] = [];
     for (const set of sets) {
-      const mr = set.member_results?.[String(id)] as
-        | MemberForceResult
-        | undefined;
-      if (!mr) continue;
-      const spans = memberForceSpans(mr, lengths.get(id));
+      const spans = spansOf(set, id);
+      if (spans === undefined) continue;
       if (!spans?.length) return null;
-      all.push(stressesOver(spans, c));
+      all.push(stressesOver(spans, section.corners));
     }
     return all.length > 0 ? envelopeOf(all) : null;
   };
@@ -363,7 +653,7 @@ export function stressFieldsOn(
     const used = new Set(model.members.map(sectionOf));
     return [...used].flatMap((section) => {
       if (!section) return [];
-      const c = cornersOf(section);
+      const c = stressOf(section);
       return typeof c === "string" ? [{ section, gap: c }] : [];
     });
   };
@@ -371,14 +661,24 @@ export function stressFieldsOn(
   return (results) => {
     const sets = ENVELOPED.get(results) ?? [results];
     const cache = new Map<number, MemberStresses | null>();
+    const of = (memberId: number | string): MemberStresses | null => {
+      const id = Number(memberId);
+      if (!cache.has(id)) cache.set(id, compute(sets, id));
+      return cache.get(id)!;
+    };
     return {
       together: sets.every((set) =>
         Object.values(set.member_results ?? {}).every(forcesActTogether),
       ),
-      of(memberId) {
-        const id = Number(memberId);
-        if (!cache.has(id)) cache.set(id, compute(sets, id));
-        return cache.get(id)!;
+      of,
+      single: sets.length === 1,
+      pieces(memberId, count) {
+        const stresses = sets.length === 1 ? of(memberId) : null;
+        const section = stresses && memberSection(Number(memberId));
+        const spans = section && spansOf(sets[0]!, Number(memberId));
+        return spans?.length
+          ? piecesOver(spans, section!, stresses!, count)
+          : null;
       },
       get gaps() {
         return (gaps ??= gapsOf());

@@ -68,38 +68,37 @@ interface Beam {
   held: boolean;
 }
 
+// The ends of a `restrained` beam in check_beam.
+const HELD = { Y: "fixed", Z: "fixed", RX: "fixed", RY: "fixed" };
 // Held along the beam, an end would take the axial force itself.
-const FREE_ALONG = {
-  Y: "fixed",
-  Z: "fixed",
-  RX: "fixed",
-  RY: "fixed",
-  RZ: "fixed",
-};
+const FREE_ALONG = { ...HELD, RZ: "fixed" };
 
 /** One check_frame call, to send as it stands. */
 function asFrame(beam: Beam): string {
   const { span_m, support, udl, point_load, axial, moment } = beam;
   const twice = 2 * span_m;
-  // check_frame holds every node of a structure that is flat in x and y
-  // sideways. Along z the tip of a cantilever is free, as check_beam has it.
-  const alongZ = support === "cantilever";
+  const cantilever = support === "cantilever";
   const factor = beam.uls_factor === 1.35 ? 1.35 : 1.5;
   const design = {
     ...(beam.held && { held_sideways: true }),
     ...(beam.unbraced && { ltb_length: beam.unbraced }),
     // The EN 1993 check takes a member's own length, a cantilever's too.
     ...(axial &&
-      alongZ && { buckling_length_y: twice, buckling_length_z: twice }),
+      cantilever && { buckling_length_y: twice, buckling_length_z: twice }),
   };
   const call = {
-    nodes: [[0, 0, 0], alongZ ? [0, 0, span_m] : [span_m, 0, 0]],
+    nodes: [
+      [0, 0, 0],
+      [span_m, 0, 0],
+    ],
     members: [[1, 2, beam.section, { classification: "beam" }]],
-    supports: alongZ
+    supports: cantilever
       ? { 1: "fixed" }
       : support === "fixed"
         ? { 1: "fixed", 2: axial ? FREE_ALONG : "fixed" }
-        : { 1: "pinned", 2: "slides_x" },
+        : beam.held
+          ? { 1: { X: "fixed", ...HELD }, 2: HELD }
+          : { 1: "pinned", 2: "slides_x" },
     // Its own default is S355.
     material: beam.material ?? "steel_S235",
     loads: [
@@ -110,12 +109,8 @@ function asFrame(beam: Beam): string {
         ...(point_load && {
           point_loads: [[1, beam.point_position, 0, -point_load, 0]],
         }),
-        ...(axial && {
-          nodal_loads: [alongZ ? [2, 0, 0, axial] : [2, axial, 0, 0]],
-        }),
-        ...(moment && {
-          nodal_moments: [alongZ ? [2, moment, 0, 0] : [2, 0, 0, -moment]],
-        }),
+        ...(axial && { nodal_loads: [[2, axial, 0, 0]] }),
+        ...(moment && { nodal_moments: [[2, 0, 0, -moment]] }),
       },
     ],
     ...(Object.keys(design).length && { design: { beam: design } }),
@@ -126,12 +121,11 @@ function asFrame(beam: Beam): string {
     axial &&
       `nodal_loads is node, Fx, Fy, Fz in kN, here ${Math.abs(axial)} kN of ${axial < 0 ? "compression" : "tension"}.`,
     axial &&
-      (alongZ
+      (cantilever
         ? "A cantilever buckles over twice its span."
         : "That end stays free along x, or its support takes the force."),
     moment &&
       `nodal_moments is node, Mx, My, Mz in kNm, here ${moment} kNm hogging at the last node.`,
-    alongZ && "It runs along z, so that its tip is not held sideways.",
   ]
     .filter(Boolean)
     .join(" ");

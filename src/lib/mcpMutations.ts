@@ -60,6 +60,13 @@ import {
   type MovedReference,
 } from "~/lib/combinationReferences";
 import { annexIn, ownCombinations } from "~/lib/generatedCombinations";
+import {
+  AXES,
+  heldAxis,
+  horizontalAxes,
+  verticalAxis,
+} from "~/lib/gravityDirection";
+import { hangingNodes } from "~/lib/flatHolds";
 import { idRanges } from "~/lib/idRanges";
 import { solveAssumptions } from "~/lib/solveAssumptions";
 import {
@@ -603,7 +610,13 @@ export function setAnalysis(args: SetAnalysisArgs): MutationResult {
     }
   }
 
-  const note = args.buckling == null ? "" : bucklingOfSomeNote(analysis);
+  const note = [
+    args.buckling == null ? "" : bucklingOfSomeNote(analysis),
+    args.buckling == null && args.modal == null ? "" : sidewaysNote(model),
+    args.seismic == null ? "" : shakenAcrossNote(model),
+  ]
+    .filter(Boolean)
+    .join(" ");
   return {
     ok: true,
     model,
@@ -635,6 +648,125 @@ function bucklingOfSomeNote(analysis: Doc): string {
     .map((c) => `${c.id} "${c.name}"`)
     .join(", ");
   return `alpha_cr will be that of combination ${list} alone. ULS combination ${idRanges(others)} may have a lower one: all_combinations runs them all.`;
+}
+
+/** The axis square to an upright flat model that may leave its plane, and those in it. */
+function openAcross(model: Doc) {
+  const structure = (model.model ?? {}) as Doc;
+  const nodes = listOf(structure, "nodes");
+  const across = heldAxis(nodes);
+  const options = (analysisOf(model).options ?? {}) as Doc;
+  if (
+    !across ||
+    across === verticalAxis(options.gravity_direction) ||
+    /^2d$/i.test(options.dimensionality ?? "")
+  )
+    return null;
+  const inPlane = AXES.filter((axis) => axis !== across);
+  const supports = new Map(
+    listOf(structure, "nodal_supports").map((s) => [s.id, s]),
+  );
+  const outOfPlane = [across, ...inPlane.map((axis) => `R${axis}`)];
+  const isHeld = (n: Doc) => {
+    const support = supports.get(n.nodal_support);
+    return (
+      support &&
+      outOfPlane.every((dof) => support[dof]?.condition_type !== "Free")
+    );
+  };
+  return nodes.every(isHeld)
+    ? null
+    : { across, inPlane, nodes, structure, supports };
+}
+
+/** A flat frame that may leave its plane has a member's sideways buckling for its lowest alpha_cr. */
+function sidewaysNote(model: Doc): string {
+  const analysis = analysisOf(model);
+  const open = openAcross(model);
+  if (!open) return "";
+  const { inPlane, nodes, structure, supports } = open;
+  const at = new Map(nodes.map((n) => [n.id, n]));
+  const around = new Map(nodes.map((n) => [n.id, new Map<number, true>()]));
+  for (const m of listOf(structure, "members")) {
+    around.get(m.start_node_id)?.set(m.end_node_id, true);
+    around.get(m.end_node_id)?.set(m.start_node_id, true);
+  }
+  // A bracket makes no frame of a column.
+  const hanging = hangingNodes(
+    around,
+    (node) => at.get(node)?.nodal_support != null,
+  );
+  const along = listOf(structure, "members").flatMap((m) => {
+    if (hanging.has(m.start_node_id) || hanging.has(m.end_node_id)) return [];
+    const [a, b] = [at.get(m.start_node_id), at.get(m.end_node_id)];
+    const [x = 0, y = 0] = inPlane.map((axis) => b?.[axis] - a?.[axis]);
+    const length = Math.hypot(x, y);
+    return { member: m, x: x / length, y: y / length };
+  });
+  const turnsAboutOne = nodes.filter((n) => {
+    const support = supports.get(n.nodal_support);
+    const [one, other] = inPlane.map(
+      (axis) => support?.[`R${axis}`]?.condition_type === "Free",
+    );
+    return support && one !== other;
+  });
+  // Members that run one way are beams or struts, whose sideways modes are their own.
+  if (
+    along.every(({ x, y }) => Math.abs(x * along[0].y - y * along[0].x) < 0.05)
+  )
+    return turnsAboutOne.length > 0
+      ? twistNote(structure, along, {
+          isBuckling: !!analysis.buckling,
+          isClamped: turnsAboutOne.length === 1,
+        })
+      : "";
+  return `This frame is flat but not held sideways at every node, so its lowest mode may go out of its plane. For the frame in its plane${analysis.buckling ? " (alpha_cr in EN 1993-1-1 5.2.1)" : ""} solve a copy with options {"dimensionality":"2D"}. That holds every node sideways, so run no checks on it.`;
+}
+
+/**
+ * Its supports hold global axes: at a slope an end turns sideways only with a twist
+ * of the member, which a tube resists. By Rayleigh over half a sine wave, or over the
+ * shape of a strut that is clamped at its other end.
+ */
+function twistNote(
+  structure: Doc,
+  along: { member: Doc; x: number; y: number }[],
+  { isBuckling, isClamped }: { isBuckling: boolean; isClamped: boolean },
+): string {
+  const byId = (key: string) =>
+    new Map(listOf(structure, key).map((one) => [one.id, one]));
+  const [sections, materials] = [byId("sections"), byId("materials")];
+  const stiffer = Math.max(
+    1,
+    ...along.map(({ member, x, y }) => {
+      const section = sections.get(member.section);
+      const material = materials.get(section?.material);
+      if (!section || !material) return 1;
+      const [weak, strong] = [section.i_y, section.i_z].sort((a, b) => a - b);
+      const tan =
+        Math.min(Math.abs(x), Math.abs(y)) / Math.max(Math.abs(x), Math.abs(y));
+      const twist =
+        (isClamped ? 0.154 : 8 / Math.PI ** 2) *
+        ((material.g_mod * section.j) / (material.e_mod * weak)) *
+        tan ** 2;
+      return Math.min(1 + twist, strong / weak);
+    }),
+  );
+  const over = Math.round(((isBuckling ? stiffer : stiffer ** 0.5) - 1) * 100);
+  return over < 5
+    ? ""
+    : `At this slope an end turns sideways only with a twist of the member, so the lowest ${isBuckling ? "alpha_cr" : "frequency"} may read up to ${over} % too high. Drawn along x it reads right.`;
+}
+
+/** Without directions of its own the earthquake shakes what may leave its plane across it too. */
+function shakenAcrossNote(model: Doc): string {
+  const analysis = analysisOf(model);
+  const open = openAcross(model);
+  if (!open || (analysis.seismic as Doc)?.directions?.length) return "";
+  const [own] = horizontalAxes(
+    (analysis.options as Doc)?.gravity_direction,
+  ).filter((axis) => axis !== open.across);
+  return `This model is flat but not held sideways at every node, so the earthquake shakes it across its plane too, along ${open.across}. For its plane alone name directions ["${own}"].`;
 }
 
 // ─── Load authoring ──────────────────────────────────────────────────────────
@@ -807,37 +939,6 @@ function takeTemperaturesOut(analysis: Doc): { id: number; name: string }[] {
     c.load_case_factors = factors.filter((f) => !isHeat(f));
   }
   return heat.filter((c) => out.has(c.id));
-}
-
-/**
- * Lets the free ends of a plane "XY" model go sideways. build_model holds every
- * node in Z, RX and RY, and a cantilever tip held so passes more than it may in
- * lateral-torsional buckling (0.643 for 0.773, 2026-12-23).
- */
-export function freeEndsSideways(
-  modelJson: unknown,
-  supportedNodes: number[],
-): MutationResult {
-  const parsed = parseModel(modelJson);
-  if (!parsed.ok) return parsed;
-  const structure = (parsed.model.model ?? {}) as Doc;
-  const ends = new Map<number, number>();
-  for (const m of listOf(structure, "members")) {
-    for (const node of [Number(m.start_node_id), Number(m.end_node_id)])
-      ends.set(node, (ends.get(node) ?? 0) + 1);
-  }
-  const free = [...ends]
-    .filter(([node, count]) => count === 1 && !supportedNodes.includes(node))
-    .map(([node]) => node)
-    .sort((a, b) => a - b);
-  if (free.length) {
-    for (const n of listOf(structure, "nodes"))
-      if (free.includes(Number(n.id))) n.nodal_support = null;
-    // "2D" would hold every node again; the others keep their supports.
-    const options = analysisOf(parsed.model).options as Doc;
-    options.dimensionality = "3D";
-  }
-  return { ok: true, model: parsed.model, info: { free_ends: free } };
 }
 
 export type LoadKind =

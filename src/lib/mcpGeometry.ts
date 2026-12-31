@@ -15,7 +15,7 @@
 //     warning. Since 0.2.60/0.2.63 the engine flags it (`singular_model`,
 //     converged:false) once a load excites the free direction, and an in-plane
 //     load on it still gives the right in-plane answer (re-measured on 0.2.71).
-//     plane:"XY" still pins Z/RX/RY at EVERY node, and a global translation
+//     plane:"XY" still pins Z/RX/RY at EVERY joint, and a global translation
 //     direction with no restraint anywhere is still rejected here: refusing
 //     early names the cause, where the flag only says the numbers are unusable.
 //   * `analysis.options.dimensionality` "2D" holds every node out of the
@@ -72,8 +72,20 @@ import {
   type MaterialChoice,
   type MaterialPreset,
 } from "~/lib/mcp-modelBuilders";
+import {
+  DOF_NAMES,
+  FIXED,
+  FREE,
+  holdFlat,
+  type Cond,
+  type Dof6,
+  type DofName,
+} from "~/lib/flatHolds";
 import { idRanges } from "~/lib/idRanges";
 import { getLibrarySection } from "~/lib/librarySections";
+import { loadsAcross } from "~/lib/loadsAcross";
+import { axesOf } from "~/lib/memberAxes";
+import { renewedSection } from "~/lib/olderModels";
 import { freeName } from "~/lib/resultNames";
 import {
   commandsToModelUnits,
@@ -108,7 +120,7 @@ import { springTexts } from "~/lib/springUnits";
 import { isSteel, steelModulusProblem } from "~/lib/steelModulus";
 import { touchProblems } from "~/lib/touchProblems";
 import type { SectionDimensions } from "~/data/sectionDimensions";
-import type { Material, Section, ShapeCommand } from "~/types";
+import type { Material, Member, Node, Section, ShapeCommand } from "~/types";
 import type FERS from "~/types/extendedFERS";
 
 // The FERS document is an open JSON schema that grows with the engine; typing it
@@ -596,6 +608,11 @@ function buildSection(
   const make = MAKE_NOTE[shape];
   if (steel && make && !(given.buckling_curve_y && given.buckling_curve_z))
     notes.push(`Section "${label}": ${make}`);
+  const solved = doc && renewedSection(section as Section, doc as FERS);
+  if (given.buckling_curve_lt && solved && solved !== section)
+    notes.push(
+      `Section "${label}": solved with curve ${String(solved.ec3?.buckling_curve_lt).toLowerCase()} for lateral-torsional buckling, not ${String(given.buckling_curve_lt).toLowerCase()} (EN 1993-1-1 Table 6.4).`,
+    );
 
   const si = numbersNotSi(section, mat, doc);
   if (si.error) return { ok: false, error: si.error };
@@ -1316,7 +1333,7 @@ COLUMN ORIENTATION — READ THIS. FERS's strong bending axis is the LOCAL z axis
 
 SUPPORTS. \`supports\` maps a 1-based node number to a preset or an explicit DOF object: "fixed" (all 6 DOFs), "pinned" (X,Y,Z fixed, rotations free), "slides_x"/"slides_y"/"slides_z" (free along that global axis, the other two translations held), "holds_x"/"holds_y"/"holds_z" (only that translation held), "free". "roller_x|y|z" means slides_* here but holds_* in set_support: use the new names. info.supports states what each one holds. For anything else pass {"X":"fixed","Y":"fixed","RZ":2.5e6} — a NUMBER is a spring stiffness (N/m for X/Y/Z, N·m/rad for RX/RY/RZ). Every reaction, spring or rigid, is the force the support applies to the structure. Any DOF you leave out of an explicit object is written as Free (in raw JSON an absent DOF means FIXED).
 
-PLANE. \`plane\` is "3D" (default) or "XY". "XY" requires every node to have Z = 0 and pins Z, RX and RY at EVERY node, which is what makes a planar model well-posed (essential for a planar truss). An under-restrained model comes back with singular_model in \`errors\`: read \`errors\` before using any number.
+PLANE. \`plane\` is "3D" (default) or "XY". "XY" requires every node to have Z = 0 and pins Z, RX and RY at EVERY joint, which is what makes a planar model well-posed (essential for a planar truss). A free end and a node halfway a straight member stay free ("holds_z" where bracing holds one), and a simple support lets an angle turn sideways. An under-restrained model comes back with singular_model in \`errors\`: read \`errors\` before using any number.
 
 SECTIONS. Give a library name ("IPE300", "HEA200", "CHS 114.3x5", "RHS 100x50x5", "UB 457x191x67", …) in the member row and it is looked up and inserted with all EC3 moduli. For a rectangle or your own numbers, declare it in \`sections\` (same object shape as create_section) and reference it by name. A member naming no section gets the first declared section, else \`default_section\` (IPE300).
 
@@ -1341,16 +1358,6 @@ export interface BuildModelArgs {
   project_name?: unknown;
 }
 
-type DofName = "X" | "Y" | "Z" | "RX" | "RY" | "RZ";
-const DOF_NAMES: DofName[] = ["X", "Y", "Z", "RX", "RY", "RZ"];
-interface Cond {
-  condition_type: "Fixed" | "Free" | "Spring";
-  stiffness: number | null;
-}
-type Dof6 = Record<DofName, Cond>;
-
-const FIXED = (): Cond => ({ condition_type: "Fixed", stiffness: null });
-const FREE = (): Cond => ({ condition_type: "Free", stiffness: null });
 const SPRING = (k: number): Cond => ({
   condition_type: "Spring",
   stiffness: k,
@@ -1857,6 +1864,14 @@ function unitVector(v: number[]): { unit: number[]; norm: number } {
     : { unit: v.map((c) => c / norm), norm };
 }
 
+const setOf = ({ classification }: ParsedMember) => classification || "Members";
+
+/** Whether a load in the plane bends the member out of it too. */
+const bendsSideways = (section: Doc, rotation: number) =>
+  Math.abs(section.i_yz ?? 0) > 1e-6 * Math.sqrt(section.i_y * section.i_z) ||
+  !!section.principal_axis_angle ||
+  (rotation % 90 !== 0 && section.i_y !== section.i_z);
+
 export function buildModel(args: BuildModelArgs): MutationResult {
   // ── plane ──
   const planeRaw =
@@ -2075,35 +2090,38 @@ export function buildModel(args: BuildModelArgs): MutationResult {
     );
   }
 
-  // plane "XY": pin Z/RX/RY at EVERY node. This costs one reaction row per node
-  // and nothing else — the in-plane answer is bit-identical to pinning only the
-  // supports — but it is the only thing standing between a planar truss and a
-  // 16 km out-of-plane displacement reported as converged.
-  if (plane === "XY") {
-    const heldSprings: string[] = [];
-    for (let i = 1; i <= coords.length; i++) {
-      const dofs =
-        perNode.get(i) ??
-        ({
-          X: FREE(),
-          Y: FREE(),
-          Z: FREE(),
-          RX: FREE(),
-          RY: FREE(),
-          RZ: FREE(),
-        } as Dof6);
-      for (const d of ["Z", "RX", "RY"] as const) {
-        if (dofs[d].condition_type === "Spring")
-          heldSprings.push(`${d} at node ${i} (${dofs[d].stiffness})`);
-        dofs[d] = FIXED();
-      }
-      perNode.set(i, dofs);
-    }
-    if (heldSprings.length)
-      notes.push(
-        `Spring not used: ${heldSprings.join(", ")}. A model in the XY plane is held in Z, RX and RY at every node.`,
-      );
-  }
+  const places = new Map(
+    coords.map(([X, Y, Z], i) => [i + 1, { id: i + 1, X, Y, Z } as Node]),
+  );
+  const held =
+    plane === "XY"
+      ? holdFlat(
+          coords,
+          rows.map((row, i) => ({
+            ...row,
+            section: members[i].section,
+            set: setOf(row),
+            axes: axesOf(members[i] as Member, places),
+            bendsSideways: bendsSideways(
+              sections[members[i].section - 1],
+              members[i].rotation_angle,
+            ),
+          })),
+          perNode,
+        )
+      : null;
+  if (held?.splits.length)
+    notes.push(
+      `One straight beam goes on from one classification into another, with nothing that holds it there: node${held.splits.length > 1 ? "s" : ""} ${idRanges(held.splits)}. The checks take each part for a beam by itself, so they pass too much. Give both parts the same classification.`,
+    );
+  if (held?.unused.length)
+    notes.push(
+      `Spring not used: ${held.unused.join(", ")}. A model in the XY plane is held in Z, RX and RY at every joint.`,
+    );
+  if (held?.joints.length)
+    notes.push(
+      `The structure is flat, so every joint is taken as held sideways (z) and against turning out of the plane: node${held.joints.length > 1 ? "s" : ""} ${idRanges(held.joints)}. If the real one has no bracing there, a check passes too much: model that part in 3D.`,
+    );
 
   // Global under-restraint check: a translation direction restrained NOWHERE is
   // a rigid-body mode. The engine would flag the solve as singular_model; saying
@@ -2264,7 +2282,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
   // ── member sets, one per distinct classification ──
   const groups = new Map<string, number[]>();
   for (let i = 0; i < rows.length; i++) {
-    const key = rows[i].classification || "Members";
+    const key = setOf(rows[i]);
     if (!groups.has(key)) groups.set(key, []);
     (groups.get(key) as number[]).push(i + 1);
   }
@@ -2273,7 +2291,7 @@ export function buildModel(args: BuildModelArgs): MutationResult {
       id: i + 1,
       classification,
       member_ids,
-      buckling_restraints: [],
+      buckling_restraints: held?.restraints.get(classification) ?? [],
     }),
   );
 
@@ -2668,9 +2686,9 @@ export function buildModel(args: BuildModelArgs): MutationResult {
     ),
   ) as Doc;
   if (method) options.nonlinear_method = method;
-  // Read by the engine since 0.2.140 ("2D" holds every node out of plane), the
-  // same holds plane:"XY" puts on every node above.
-  options.dimensionality = plane === "XY" ? "2D" : "3D";
+  // Read by the engine since 0.2.140: "2D" holds every node out of plane, also
+  // the ones that plane:"XY" lets go above.
+  options.dimensionality = held && !held.letGo ? "2D" : "3D";
   if (swCaseId !== null) {
     options.enable_self_weight = true;
     options.self_weight_load_case_id = swCaseId;
@@ -2729,7 +2747,11 @@ export function buildModel(args: BuildModelArgs): MutationResult {
       unity_checks: [],
     },
   };
-  warnings.push(...touchProblems(doc as FERS).map((p) => p.message));
+  warnings.push(
+    ...[...touchProblems(doc as FERS), ...loadsAcross(doc as FERS)].map(
+      (p) => p.message,
+    ),
+  );
 
   return {
     ok: true,
@@ -2748,6 +2770,9 @@ export function buildModel(args: BuildModelArgs): MutationResult {
         id: s.id,
         classification: s.classification,
         members: s.member_ids.length,
+        ...(s.buckling_restraints.length && {
+          held_sideways_at: s.buckling_restraints.map((r) => r.node_id),
+        }),
       })),
       restrained_nodes: supportIdOf.size,
       supports: supportRows(presetOf, perNode),

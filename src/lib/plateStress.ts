@@ -1,3 +1,10 @@
+import {
+  axesAgree,
+  turnedForces,
+  turnedPlateResult,
+  type PlateAxes,
+  type PlateFrames,
+} from "~/lib/plateAxes";
 import type { PlateLayerKey } from "~/lib/plateReinforcement";
 import type {
   PlateElement,
@@ -6,17 +13,34 @@ import type {
   Results,
 } from "~/types";
 
+/** A stress at one depth of a plate. */
+export type PlateStress =
+  | "sx"
+  | "sy"
+  | "txy"
+  | "von_mises"
+  | "sigma_1"
+  | "sigma_2";
+
+/** Each face in the colour of its own stress. */
+export type PlateBothFacesContour = `${PlateStress}_faces`;
+
 /**
- * What a plate contour can show. The stresses are invariants, so they read the
- * same whatever each element's local axes are. The resultants are in the
- * element's local axes, which default to its first edge: without a shared
- * `local_x_direction` neighbouring elements disagree on "x" and a contour of
- * nx is noise, so those are only offered when every element sets one.
+ * What a plate contour can show. Von Mises and the principal stresses read the
+ * same in any axes. The others are components: they are read in the axes of
+ * `plateFrames`, never straight from the result (see plateAxes.ts).
  */
 export type PlateContour =
   | "von_mises"
   | "sigma_1"
   | "sigma_2"
+  | "sx_top"
+  | "sy_top"
+  | "txy_top"
+  | "sx_bottom"
+  | "sy_bottom"
+  | "txy_bottom"
+  | PlateBothFacesContour
   | "nx"
   | "ny"
   | "nxy"
@@ -74,14 +98,59 @@ export const PLATE_STRESS_CONTOURS: readonly PlateContour[] = [
   "sigma_2",
 ];
 
-export const PLATE_RESULTANT_CONTOURS: readonly PlateContour[] = [
+export const PLATE_FACE_CONTOURS = {
+  top: ["sx_top", "sy_top", "txy_top"],
+  bottom: ["sx_bottom", "sy_bottom", "txy_bottom"],
+} as const satisfies Record<string, readonly PlateContour[]>;
+
+export type PlateFace = keyof typeof PLATE_FACE_CONTOURS;
+export type PlateFaceContour = (typeof PLATE_FACE_CONTOURS)[PlateFace][number];
+
+export const PLATE_RESULTANT_CONTOURS = [
   "nx",
   "ny",
   "nxy",
   "mx",
   "my",
   "mxy",
+] as const satisfies readonly PlateContour[];
+
+export const PLATE_BOTH_FACES_CONTOURS: readonly PlateBothFacesContour[] = [
+  "sx_faces",
+  "sy_faces",
+  "txy_faces",
+  "von_mises_faces",
+  "sigma_1_faces",
+  "sigma_2_faces",
 ];
+
+export const isBothFacesContour = (
+  c: PlateColouring,
+): c is PlateBothFacesContour => c.endsWith("_faces");
+
+/** The face a contour is of, for one that is of a single face. */
+export const plateContourFace = (c: PlateElementContour): PlateFace | null =>
+  c.endsWith("_top") ? "top" : c.endsWith("_bottom") ? "bottom" : null;
+
+const isResultant = (c: string): c is (typeof FORCES)[number] =>
+  (PLATE_RESULTANT_CONTOURS as readonly string[]).includes(c);
+
+const isStressComponent = (s: PlateStress): boolean =>
+  s === "sx" || s === "sy" || s === "txy";
+
+/** The stress a contour is of, whichever face; null for one of no stress. */
+export const plateContourStress = (
+  c: PlateElementContour,
+): PlateStress | null =>
+  isResultant(c) || isPlateCheckContour(c)
+    ? null
+    : (c.replace(/_(top|bottom|faces)$/, "") as PlateStress);
+
+/** Whether a contour is of a component, which has a direction. */
+export const isPlateComponent = (c: PlateElementContour): c is PlateContour => {
+  const stress = plateContourStress(c);
+  return stress ? isStressComponent(stress) : isResultant(c);
+};
 
 export type PlateContourQuantity =
   | "pressure"
@@ -95,8 +164,7 @@ export function plateContourQuantity(
 ): PlateContourQuantity {
   if (c === "utilization") return "ratio";
   if (isPlateCheckContour(c)) return "areaPerLength";
-  if (c === "von_mises" || c === "sigma_1" || c === "sigma_2")
-    return "pressure";
+  if (plateContourStress(c)) return "pressure";
   return c.startsWith("n") ? "distForce" : "momentPerLength";
 }
 
@@ -105,7 +173,7 @@ export function plateContourQuantity(
  * else has a sign worth colouring.
  */
 export const plateContourSigned = (c: PlateElementContour): boolean =>
-  c !== "von_mises" && !isPlateCheckContour(c);
+  plateContourStress(c) !== "von_mises" && !isPlateCheckContour(c);
 
 const FORCES = ["nx", "ny", "nxy", "mx", "my", "mxy"] as const;
 
@@ -151,26 +219,32 @@ interface Plane {
   txy: number;
 }
 
+/** Where in the thickness: a face, or halfway between them. */
+export type PlateLevel = PlateFace | "middle";
+
 /**
- * Stress on the two faces, σ = N/t ± 6M/t². Which face is "top" depends on the
- * element normal, so callers take the worse face and never name it.
+ * A positive moment is one that sags a plate whose normal points up: tension at
+ * the bottom, the −z side, so the top is N/t − 6M/t².
  */
-export function faceStresses(r: PlateForces, t: number): [Plane, Plane] {
-  const m = 1 / t;
-  const b = 6 / (t * t);
-  return [
-    {
-      sx: r.nx * m + r.mx * b,
-      sy: r.ny * m + r.my * b,
-      txy: r.nxy * m + r.mxy * b,
-    },
-    {
-      sx: r.nx * m - r.mx * b,
-      sy: r.ny * m - r.my * b,
-      txy: r.nxy * m - r.mxy * b,
-    },
-  ];
+const BENDING: Record<PlateLevel, number> = { top: -6, middle: 0, bottom: 6 };
+
+function stressesAt(r: PlateForces, t: number, level: PlateLevel): Plane {
+  const of = (n: number, m: number) => n / t + (BENDING[level] * m) / (t * t);
+  return {
+    sx: of(r.nx, r.mx),
+    sy: of(r.ny, r.my),
+    txy: of(r.nxy, r.mxy),
+  };
 }
+
+/** Stress on the faces. */
+export const faceStresses = (
+  r: PlateForces,
+  t: number,
+): Record<PlateFace, Plane> => ({
+  top: stressesAt(r, t, "top"),
+  bottom: stressesAt(r, t, "bottom"),
+});
 
 const vonMises = ({ sx, sy, txy }: Plane) =>
   Math.sqrt(Math.max(0, sx * sx + sy * sy - sx * sy + 3 * txy * txy));
@@ -178,40 +252,47 @@ const radius = ({ sx, sy, txy }: Plane) => Math.hypot((sx - sy) / 2, txy);
 const principal1 = (p: Plane) => (p.sx + p.sy) / 2 + radius(p);
 const principal2 = (p: Plane) => (p.sx + p.sy) / 2 - radius(p);
 
-/** The value at one point, in the model's own units (F/L², F/L or F·L/L). */
-export function plateValue(
-  r: PlateForces,
-  thickness: number,
-  c: PlateContour,
-): number {
-  switch (c) {
-    case "von_mises": {
-      const [a, b] = faceStresses(r, thickness);
-      return Math.max(vonMises(a), vonMises(b));
-    }
-    case "sigma_1": {
-      const [a, b] = faceStresses(r, thickness);
-      return Math.max(principal1(a), principal1(b));
-    }
-    case "sigma_2": {
-      const [a, b] = faceStresses(r, thickness);
-      return Math.min(principal2(a), principal2(b));
-    }
-    default:
-      return r[c];
-  }
+const STRESS: Record<PlateStress, (p: Plane) => number> = {
+  sx: (p) => p.sx,
+  sy: (p) => p.sy,
+  txy: (p) => p.txy,
+  von_mises: vonMises,
+  sigma_1: principal1,
+  sigma_2: principal2,
+};
+
+/**
+ * How values of several points, faces or result sets combine: the largest von
+ * Mises and σ1, the most compressive σ2, and for a component the signed value
+ * of largest magnitude (as the member envelope does).
+ */
+function worseOf(c: PlateContour): (a: number, b: number) => number {
+  const stress = plateContourStress(c);
+  if (stress === "von_mises" || stress === "sigma_1") return Math.max;
+  return stress === "sigma_2" ? Math.min : larger;
+}
+
+type ReadForces = (r: PlateForces, thickness: number) => number;
+
+function reader(c: PlateContour): ReadForces {
+  if (isResultant(c)) return (r) => r[c];
+  const of = STRESS[plateContourStress(c)!];
+  const face = plateContourFace(c);
+  if (face) return (r, t) => of(stressesAt(r, t, face));
+  const worse = worseOf(c);
+  return (r, t) =>
+    worse(of(stressesAt(r, t, "top")), of(stressesAt(r, t, "bottom")));
 }
 
 /**
- * How values of several points or result sets combine: the largest von Mises
- * and σ1, the most compressive σ2, and for a resultant the signed value of
- * largest magnitude (as the member envelope does).
+ * The value at one point, in the model's own units (F/L², F/L or F·L/L). For a
+ * stress of no single face, on the worse of the two.
  */
-function combine(c: PlateContour, a: number, b: number): number {
-  if (c === "von_mises" || c === "sigma_1") return Math.max(a, b);
-  if (c === "sigma_2") return Math.min(a, b);
-  return larger(a, b);
-}
+export const plateValue = (
+  r: PlateForces,
+  thickness: number,
+  c: PlateContour,
+): number => reader(c)(r, thickness);
 
 /** One contour over the plates. */
 export interface PlateFieldValues {
@@ -226,26 +307,77 @@ export interface PlateFieldValues {
  * envelope is taken of the value itself, not of the resultants: a von Mises of
  * componentwise-enveloped resultants mixes load cases into a stress state none
  * of them produces.
+ *
+ * A component needs `frames`, or it is in each element's own axes, which in a
+ * mesh without a `local_x_direction` differ from one to the next. An element
+ * whose axes are not known has no value then.
  */
 export function plateValues(
   sets: readonly Results[],
   elements: readonly PlateElement[],
   c: PlateContour,
+  frames?: Pick<PlateFrames, "turns">,
+): PlateFieldValues {
+  return gathered(sets, elements, c, frames, reader(c));
+}
+
+/**
+ * The same for each face by itself, and halfway between them: there the edge of
+ * a plate has a von Mises stress of its own, zero in pure bending.
+ */
+export function plateFaceValues(
+  sets: readonly Results[],
+  elements: readonly PlateElement[],
+  c: PlateBothFacesContour,
+  frames?: Pick<PlateFrames, "turns">,
+): Record<PlateLevel, PlateFieldValues> {
+  const of = STRESS[plateContourStress(c)!];
+  const at = (level: PlateLevel) =>
+    gathered(sets, elements, c, frames, (r, t) => of(stressesAt(r, t, level)));
+  return { top: at("top"), middle: at("middle"), bottom: at("bottom") };
+}
+
+/** Per element the worse of its two faces. */
+export function worseFace(
+  c: PlateBothFacesContour,
+  { top, bottom }: Record<PlateFace, PlateFieldValues>,
+): Map<number, number> {
+  const worse = worseOf(c);
+  const out = new Map(top.elements);
+  bottom.elements.forEach((v, id) => {
+    const other = out.get(id);
+    out.set(id, other == null ? v : worse(other, v));
+  });
+  return out;
+}
+
+function gathered(
+  sets: readonly Results[],
+  elements: readonly PlateElement[],
+  c: PlateContour,
+  frames: Pick<PlateFrames, "turns"> | undefined,
+  value: ReadForces,
 ): PlateFieldValues {
   const out: PlateFieldValues = { elements: new Map(), corners: new Map() };
+  const worse = worseOf(c);
   const put = (values: Map<number, number>, id: number, v: number) => {
     const before = values.get(id);
-    values.set(id, before == null ? v : combine(c, before, v));
+    values.set(id, before == null ? v : worse(before, v));
   };
+  const turns = isPlateComponent(c) ? frames?.turns : undefined;
   for (const el of elements) {
+    const turn = turns?.get(el.id);
+    if (turns && !turn) continue;
+    const read = (r: PlateForces) =>
+      value(turn ? turnedForces(r, turn) : r, el.thickness);
     const corners = new Map<number, number>();
     for (const set of sets) {
       const pr = set.plate_results?.[String(el.id)];
       if (!pr) continue;
-      const middle = plateValue(pr.resultants, el.thickness, c);
+      const middle = read(pr.resultants);
       if (Number.isFinite(middle)) put(out.elements, el.id, middle);
       for (const [node, r] of cornerForces(pr)) {
-        const v = plateValue(r, el.thickness, c);
+        const v = read(r);
         if (!Number.isFinite(v)) continue;
         put(out.elements, el.id, v);
         put(corners, node, v);
@@ -298,6 +430,80 @@ export function nodalAverage(
   const out = new Map<number, number>();
   sum.forEach((s, id) => out.set(id, s / weight.get(id)!));
   return out;
+}
+
+/**
+ * The same mean for a value of one face or with a direction, taken only over
+ * the elements at a node that `agree` on both: per element, per node. A stress
+ * is not averaged over a step in thickness either, where it jumps.
+ */
+export function componentAverage(
+  values: PlateFieldValues,
+  elements: readonly PlateElement[],
+  areaOf: (el: PlateElement) => number,
+  { axes }: Pick<PlateFrames, "axes">,
+  isStress: boolean,
+  agree: (a: PlateAxes, b: PlateAxes) => boolean = axesAgree,
+): PlateFieldValues["corners"] {
+  const atNode = new Map<number, PlateElement[]>();
+  const out: PlateFieldValues["corners"] = new Map();
+  for (const el of elements) {
+    if (!values.elements.has(el.id) || !axes.has(el.id)) continue;
+    out.set(el.id, new Map());
+    for (const id of idsOf(el)) {
+      const there = atNode.get(id);
+      if (there) there.push(el);
+      else atNode.set(id, [el]);
+    }
+  }
+  const together = (a: PlateElement, b: PlateElement) =>
+    (!isStress || a.thickness === b.thickness) &&
+    agree(axes.get(a.id)!, axes.get(b.id)!);
+  atNode.forEach((there, node) => {
+    let left = there;
+    while (left.length > 0) {
+      // On a curved sheet the first and the last may differ and still be
+      // joined by those between them.
+      const group = [left[0]!];
+      let rest = left.slice(1);
+      for (let i = 0; i < group.length; i++) {
+        group.push(...rest.filter((el) => together(group[i]!, el)));
+        rest = rest.filter((el) => !group.includes(el));
+      }
+      let sum = 0;
+      let weight = 0;
+      for (const el of group) {
+        const w = Math.max(areaOf(el), 1e-30);
+        sum += w * valueAt(values, el.id, node)!;
+        weight += w;
+      }
+      for (const el of group) out.get(el.id)!.set(node, sum / weight);
+      left = rest;
+    }
+  });
+  return out;
+}
+
+/**
+ * Per plate the forces the tables show, in the axes of `frames`; of several
+ * result sets the largest of each. `null` frames: as the engine gave them.
+ */
+export function shownPlateResults(
+  sets: readonly Results[],
+  frames: Pick<PlateFrames, "turns"> | null,
+): Record<string, PlateResult> {
+  const all: Record<string, PlateResult[]> = {};
+  for (const set of sets)
+    for (const [id, pr] of Object.entries(set.plate_results ?? {})) {
+      const turn = frames?.turns.get(Number(id));
+      (all[id] ??= []).push(turn ? turnedPlateResult(pr, turn) : pr);
+    }
+  return Object.fromEntries(
+    Object.entries(all).map(([id, prs]) => [
+      id,
+      prs.length === 1 ? prs[0]! : envelopePlateResult(prs),
+    ]),
+  );
 }
 
 export interface ContourRange {
@@ -363,10 +569,17 @@ export function engineMixesQuadFrames(
   return a * 1e6 + b * 1e3 + c < 2111;
 }
 
-/** Whether every element sets its own local x, so local resultants line up. */
-export const plateAxesShared = (elements: readonly PlateElement[]): boolean =>
-  elements.length > 0 &&
-  elements.every((el) => (el.local_x_direction?.length ?? 0) === 3);
+/** Whether the components can be read: not from two frames mixed into one. */
+export const hasPlateComponents = (
+  elements: readonly PlateElement[],
+  engine: string | null | undefined,
+): boolean =>
+  !engineMixesQuadFrames(engine) ||
+  elements.every(
+    (el) =>
+      Array.from(el.node_ids ?? []).length !== 4 ||
+      el.local_x_direction?.length === 3,
+  );
 
 // ── Colour bands ─────────────────────────────────────────────────────────────
 // Banded on purpose: a value is read off the legend by its band, as in every

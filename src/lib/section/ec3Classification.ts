@@ -541,9 +541,9 @@ export function curveFields(
   return { buckling_curve_y: y, buckling_curve_z: z, buckling_curve_lt: lt };
 }
 
-/** The solver then takes curve b, which is too favourable for many shapes. */
+/** For one it lacks the solver takes b, which is too favourable for many shapes. */
 export const lacksBucklingCurves = ({ ec3 }: Pick<Section, "ec3">): boolean =>
-  !ec3?.buckling_curve_y || !ec3.buckling_curve_z;
+  !ec3?.buckling_curve_y || !ec3.buckling_curve_z || !ec3.buckling_curve_lt;
 
 /** Those of a solid bar, rectangular or round, in any steel. */
 export const SOLID_BAR_CURVES = curveFields("rect", "hot_rolled", 235e6);
@@ -564,7 +564,7 @@ export function outlineMake(profile: SectionProfile): Fabrication {
   return welded ? "welded" : "hot_rolled";
 }
 
-const KIND_OF: Record<SectionProfile["kind"], SectionKind> = {
+export const PROFILE_KIND: Record<SectionProfile["kind"], SectionKind> = {
   IShape: "i",
   RectHollow: "rhs",
   RoundHollow: "chs",
@@ -582,7 +582,7 @@ export function outlineCurves(
   fy: number,
 ): Curves {
   if (!profile) return curveFields("other", "hot_rolled", fy);
-  return curveFields(KIND_OF[profile.kind], outlineMake(profile), fy, {
+  return curveFields(PROFILE_KIND[profile.kind], outlineMake(profile), fy, {
     h: h ?? undefined,
     b: b ?? undefined,
     t_f: profile.t_f ?? undefined,

@@ -8,6 +8,13 @@ export interface Vec3 {
   Z: number;
 }
 
+export const unit = (axis: keyof Vec3): Vec3 => ({
+  X: 0,
+  Y: 0,
+  Z: 0,
+  [axis]: 1,
+});
+
 export function sub(a: Vec3, b: Vec3): Vec3 {
   return { X: a.X - b.X, Y: a.Y - b.Y, Z: a.Z - b.Z };
 }

@@ -853,11 +853,13 @@ export function loadCase(
 }
 
 /**
- * A nodal support. In-plane DOFs (X, Y, RZ) are set from the args; out-of-plane
- * DOFs (Z, RX, RY) are Fixed. The nodes between supports may leave the plane,
- * which an angle section's principal axes need.
+ * A nodal support. In-plane DOFs (X, Y, RZ) are set from the args; Z and the
+ * twist RX of a beam along X are Fixed. RY is the twist of a frame's column,
+ * which its foot holds, and the sideways turn of a beam's end, which nothing
+ * holds. The nodes between supports may leave the plane, which an angle
+ * section's principal axes need.
  */
-function nodalSupport(id: number, x: Dof, y: Dof, rz: Dof) {
+function nodalSupport(id: number, x: Dof, y: Dof, rz: Dof, ry: Dof = "Fixed") {
   return {
     id,
     classification: null,
@@ -865,10 +867,22 @@ function nodalSupport(id: number, x: Dof, y: Dof, rz: Dof) {
     Y: cond(y),
     Z: cond("Fixed"),
     RX: cond("Fixed"),
-    RY: cond("Fixed"),
+    RY: cond(ry),
     RZ: cond(rz),
     warping_condition: null,
   };
+}
+
+/**
+ * The pin and the roller under a beam. `restrained`: what holds the flange
+ * along the beam holds its ends from turning sideways too.
+ */
+function pinAndRoller(restrained = false) {
+  const ry = restrained ? "Fixed" : "Free";
+  return [
+    nodalSupport(1, "Fixed", "Fixed", "Free", ry),
+    nodalSupport(2, "Free", "Fixed", "Free", ry),
+  ];
 }
 
 /**
@@ -1228,10 +1242,7 @@ export function buildBeam(
   const nodal_supports =
     support === "cantilever"
       ? [nodalSupport(1, "Fixed", "Fixed", "Fixed")]
-      : [
-          nodalSupport(1, "Fixed", "Fixed", "Free"),
-          nodalSupport(2, "Free", "Fixed", "Free"),
-        ];
+      : pinAndRoller();
 
   const loadType = p.loadType ?? "udl";
   const loadKn = p.loadKn ?? 10;
@@ -1762,10 +1773,7 @@ export function buildCheckBeam(
       nodalSupport(2, axial !== 0 ? "Free" : "Fixed", "Fixed", "Fixed"),
     ];
   } else {
-    nodal_supports = [
-      nodalSupport(1, "Fixed", "Fixed", "Free"), // pin
-      nodalSupport(2, "Free", "Fixed", "Free"), // roller
-    ];
+    nodal_supports = pinAndRoller(!ltb);
   }
 
   let distributed_loads: unknown[] = [];
@@ -2026,6 +2034,7 @@ function gqBeam(p: {
   ulsFactor?: number;
   psi2: number;
   duration: LoadDuration | null;
+  restrained?: boolean;
   asce7?: boolean;
 }) {
   const hasQ = p.udl != null || p.point_load != null;
@@ -2055,10 +2064,7 @@ function gqBeam(p: {
             nodalSupport(1, "Fixed", "Fixed", "Fixed"),
             nodalSupport(2, "Fixed", "Fixed", "Fixed"),
           ]
-        : [
-            nodalSupport(1, "Fixed", "Fixed", "Free"),
-            nodalSupport(2, "Free", "Fixed", "Free"),
-          ];
+        : pinAndRoller(p.restrained);
 
   const emptyCase = (id: number, name: string) => ({
     id,
