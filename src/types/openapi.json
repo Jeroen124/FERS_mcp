@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.185"
+    "version": "0.2.186"
   },
   "paths": {},
   "components": {
@@ -3840,7 +3840,7 @@
           "c1": {
             "type": "number",
             "format": "double",
-            "description": "The C1 given, or without one the C1 the solver came to: the equivalent C1\nof the eigenvalue M_cr (M_cr over the uniform-moment M_cr of the same\nlength), or the moment diagram's own where no eigenvalue solve applies."
+            "description": "The C1 given, or without one the C1 the solver came to: the equivalent C1\nof the eigenvalue M_cr (M_cr over the uniform-moment M_cr of the same\nlength), or the moment diagram's own where no eigenvalue solve applies. For\nan `ltb_length` too short to tip it is the least that it can be."
           },
           "chi_lt": {
             "type": "number",
