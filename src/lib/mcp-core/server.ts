@@ -61,8 +61,13 @@ import {
 } from "~/lib/resultVerdict";
 import { ec2ContextOf, summarizeEc2Result } from "~/lib/ec2Summary";
 import { ec5ContextOf, summarizeEc5Result } from "~/lib/ec5Summary";
-import type { LoadDuration } from "~/types";
+import { checkReportHtml } from "~/lib/report/checkReport";
+import type { LoadDuration, ResultsBundle } from "~/types";
+import type FERS from "~/types/extendedFERS";
 import {
+  HOLD_TWIST,
+  HOLD_TWIST_IN_SUPPORTS,
+  type SolveAssumptions,
   solveAssumptions,
   solveAssumptionsOfJson,
 } from "~/lib/solveAssumptions";
@@ -260,7 +265,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.186.0";
+export const SERVER_VERSION = "2.186.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -627,6 +632,19 @@ function outcomeToError(
   }
 }
 
+const reportOf = (solved: Record<string, unknown>) =>
+  checkReportHtml(
+    solved as unknown as FERS,
+    solved.results as ResultsBundle | undefined,
+  );
+
+const withReport = (solved: Record<string, unknown>) => {
+  const report_html = reportOf(solved);
+  return report_html
+    ? { ...solved, results: { ...(solved.results as object), report_html } }
+    : solved;
+};
+
 /**
  * Surface the unity-check RESULTS if the solver populated them; otherwise return
  * the full result.
@@ -666,7 +684,7 @@ function unityView(
       ),
       ...(note ? { note } : {}),
       unity_check_results: list,
-      report_html: includeReport ? (results?.report_html ?? null) : null,
+      report_html: includeReport ? reportOf(result) : null,
       solve_failures: results?.solve_failures ?? [],
     });
     const whole = view(checks);
@@ -1606,13 +1624,12 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       // What the request asked for, whoever ran the solve: Studio's Calculate
       // returns every block, and the filter then changed nothing.
       const blocks = requestedBlocks(detail, resultFilter);
-      const solved = blocks
-        ? keepResultBlocks(
-            outcome.result,
-            blocks,
-            requestsDeflectedShape(request),
-          )
+      const result = includeReport
+        ? withReport(outcome.result)
         : outcome.result;
+      const solved = blocks
+        ? keepResultBlocks(result, blocks, requestsDeflectedShape(request))
+        : result;
       const verdict = resultVerdict(solved.results, verdictContextOf(solved));
       let held = selected ? resolveSelection(solved, selection) : undefined;
       let unanswered: string | undefined;
@@ -1694,6 +1711,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         whole &&
         (deps.answerMaxChars === undefined || text.length <= maxChars)
       ) {
+        const assumptions = solveAssumptions(solved);
         return {
           content: [
             { type: "text", text },
@@ -1701,6 +1719,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
               type: "text",
               text: JSON.stringify({
                 verdict,
+                ...(assumptions ? { assumptions } : {}),
                 note: "The verdict of the document above: with usable false, report no number from it.",
               }),
             },
@@ -2765,12 +2784,14 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       delta_t_z: looseNumber().describe(
         "The same along local z, or over a plate's thickness.",
       ),
-      member_set_id: looseNumber().describe("temperature only."),
+      member_set_id: looseNumber().describe(
+        "distributed, temperature: on every member of this set, as a beam in pieces.",
+      ),
       node: looseNumber().describe(
         "Node id. Required for nodal_force and nodal_moment.",
       ),
       member: looseNumber().describe(
-        "Member id. Required for distributed and member_point_*.",
+        "Member id. Required for member_point_*, and for distributed without member_set_id.",
       ),
       position: looseNumber().describe(
         "Fraction along the member, 0 = start node, 1 = end node. Required for member_point_*. Clamped to [0,1].",
@@ -3646,9 +3667,10 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       edge_support_id: looseNumber().describe(
         "Reuse an existing nodal_supports id for the edge.",
       ),
-      surface_id: looseNumber().describe(
-        "Overwrite this surface id instead of allocating a new one.",
+      join: looseBoolean().describe(
+        "Default true: members that touch the plate are cut and joined. false leaves them whole and loose.",
       ),
+      surface_id: looseNumber().describe("Id of the new surface."),
       name: z.string().optional().describe("Label for the surface."),
       classification: z.string().optional().describe("Free-text group name."),
       reinforcement: jsonString()
@@ -3684,7 +3706,8 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       target_size: looseNumber().describe(
         "Mesh size around the hole, in model length units. Openings force the Delaunay mesher.",
       ),
-      opening_id: looseNumber().describe("Overwrite this opening id."),
+      join: looseBoolean().describe("As on add_plate_surface."),
+      opening_id: looseNumber().describe("Id of the new opening."),
     },
     async (args: Record<string, unknown>) =>
       runMutation(args, (model) =>
@@ -3723,6 +3746,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .string()
         .optional()
         .describe("none | pinned | fixed on the perimeter."),
+      join: looseBoolean().describe("As on add_plate_surface."),
       first_element_id: looseNumber().describe("First id of the new elements."),
       reinforcement: jsonString()
         .optional()
@@ -3798,13 +3822,13 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         }
         try {
           const rendered = await renderReports(args.solved_model);
-          const results = (rendered.results ?? {}) as Record<string, unknown>;
-          if (!results.report_html) {
+          const report_html = reportOf(rendered);
+          if (!report_html) {
             return mkError(
               "The solver produced no report. A report needs solved results plus at least one unity check with a report_template — see get_check_schema.",
             );
           }
-          return mkJson({ report_html: results.report_html });
+          return mkJson({ report_html });
         } catch (err) {
           return mkError(err instanceof Error ? err.message : String(err));
         }
@@ -4262,6 +4286,9 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
             (has("check_beam")
               ? " results.check_beam is check_beam's own answer: each rule's utilization, the deflection under the unfactored load (mm) and the advice."
               : "") +
+            (has("model_warnings")
+              ? " results.model_warnings is what the user is warned of: settle it, or tell them what it means for these numbers."
+              : "") +
             (isCut
               ? ` The whole summary is past one answer, and results.trimmed says what is not here: ${GOVERNING_NOTE.replace("`governing`", "results.governing")}.`
               : "") +
@@ -4408,6 +4435,20 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       ).flatMap((check) => check.per_entity ?? []);
     const round3 = (x: unknown) => Math.round(Number(x) * 1000) / 1000;
 
+    // This set has no set_support.
+    const withoutSetSupport = (assumptions: Partial<SolveAssumptions>) => {
+      const { lateral_torsional_buckling: twist } = assumptions;
+      return twist
+        ? {
+            ...assumptions,
+            lateral_torsional_buckling: twist.replace(
+              HOLD_TWIST,
+              HOLD_TWIST_IN_SUPPORTS,
+            ),
+          }
+        : assumptions;
+    };
+
     // Member groups and combination names, so an answer reads without ids.
     const namesOf = async (ref: unknown) => {
       const classOf = new Map<number, string>();
@@ -4479,7 +4520,9 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           ? { members_left_out: rows.length - shown }
           : {}),
         ...(notes.length ? { notes: notes.slice(0, 5) } : {}),
-        ...(view.assumptions ? { assumptions: view.assumptions } : {}),
+        ...(view.assumptions
+          ? { assumptions: withoutSetSupport(view.assumptions as object) }
+          : {}),
         ...(warnings.length ? { warnings } : {}),
         next: "get_check_steps with this model_ref and a member number shows that member's hand calculation. For a what-if, call check_frame again with the changed inputs.",
       };
@@ -5048,17 +5091,15 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           onto,
         );
         const held = kN(args.beams_held_every_m);
+        // A base plate holds its column against twisting, pinned or not.
+        const base =
+          String(args.base ?? "fixed").toLowerCase() === "pinned"
+            ? { X: "fixed", Y: "fixed", Z: "fixed", RY: "fixed" }
+            : "fixed";
         return handlers.check_frame({
           nodes,
           members,
-          supports: Object.fromEntries(
-            ["1", "2", "3", "4"].map((n) => [
-              n,
-              String(args.base ?? "fixed").toLowerCase() === "pinned"
-                ? "pinned"
-                : "fixed",
-            ]),
-          ),
+          supports: { "1": base, "2": base, "3": base, "4": base },
           loads,
           self_weight: args.self_weight ?? false,
           ...(args.material ? { material: args.material } : {}),

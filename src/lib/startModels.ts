@@ -278,7 +278,6 @@ class SectionTable {
 }
 
 const FIXED: [Dof, Dof, Dof] = ["Fixed", "Fixed", "Fixed"];
-const FREE: [Dof, Dof, Dof] = ["Free", "Free", "Free"];
 // A planar model in XY: held out of plane and against twist at its supports,
 // where its ends turn freely, sideways too.
 const PIN = support(1, FIXED, ["Fixed", "Free", "Free"]);
@@ -441,8 +440,10 @@ export function buildShed(input: ShedParams, projectName: string): Doc {
       };
     });
 
-  const nodal_supports =
-    p.base === "fixed" ? [support(1, FIXED, FIXED)] : [support(1, FIXED, FREE)];
+  // A base plate holds its column against twisting, pinned or not.
+  const nodal_supports = [
+    support(1, FIXED, p.base === "fixed" ? FIXED : ["Free", "Fixed", "Free"]),
+  ];
 
   // Purlins at equal spacing along the rafter, never further apart than
   // PURLIN_SPACING: they give its weak-axis and lateral-torsional lengths.

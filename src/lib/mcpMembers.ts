@@ -42,12 +42,15 @@ import {
   CABLE_SPAN_LOAD,
   type MutationResult,
 } from "~/lib/mcpMutations";
+import { looseEnds } from "~/lib/geometry";
 import { idRanges } from "~/lib/idRanges";
+import { freeEndsIn, linesOf } from "~/lib/memberLines";
 import { getMemberSets } from "~/lib/modelTree";
 import { withEndsOfToday } from "~/lib/olderModels";
 import { parseReleaseAxes, withSchemaVersionAtLeast } from "~/lib/releaseAxes";
 import { assignScissorHinge, clearScissorHinge } from "~/lib/scissorHingeOps";
 import { springTexts, springUnit } from "~/lib/springUnits";
+import { supportsIn } from "~/lib/straightRuns";
 import { restraintsTurned, turnRestraints } from "~/lib/turnedRestraints";
 import type FERS from "~/types/extendedFERS";
 
@@ -378,6 +381,42 @@ ONE-WAY SUPPORTS have a prerequisite this tool checks for you: analysis.options.
 
 Reactions use ONE SIGN CONVENTION for every support type: each row is the force the support applies to the structure, so they sum against the applied load. A stiffness curve (stiffness_curves) makes the spring load-dependent and forces the DOF to Spring. Under a LINEAR order each load case and combination is solved at its own load with the curve iterated to its secant, so results do not superpose: a combination is not the sum of its load cases. NONLINEAR adds second-order effects on top. Its driver (depends_on) is a reaction component of this support, by its size unless signed is true.`;
 
+/** Of a set that ends free, the checks count a support on its way only where the set names it. */
+function holdsToName(data: FERS, nodes: number[]): string[] {
+  const { endsOf, isStraight } = linesOf(data);
+  const { endsBeam } = supportsIn(data);
+  const endsFree = freeEndsIn(data);
+  return getMemberSets(data).flatMap((set) => {
+    const ids = set.member_ids ?? [];
+    if (ids.length < 2 || set.ltb_length != null) return [];
+    if (!isStraight(ids) || !endsFree(ids)) return [];
+    const ends = endsOf(ids);
+    const tips = looseEnds(ends);
+    const named = set.buckling_restraints ?? [];
+    const missing = [...new Set(ends.flat())].filter(
+      (node) =>
+        !tips.includes(node) &&
+        ends.some(
+          ([a, b]) =>
+            (a === node && endsBeam(a, b)) || (b === node && endsBeam(b, a)),
+        ) &&
+        !named.some((r) => r.node_id === node && r.restrains_torsion),
+    );
+    if (!missing.some((node) => nodes.includes(node))) return [];
+    const buckling_restraints = [
+      ...named.map((r) =>
+        missing.includes(r.node_id) ? { ...r, restrains_torsion: true } : r,
+      ),
+      ...missing
+        .filter((node) => !named.some((r) => r.node_id === node))
+        .map((node_id) => ({ node_id, restrains_torsion: true })),
+    ];
+    return [
+      `Member set ${set.id} ends free. Along such a set the lateral-torsional buckling check counts a support only where the set names it: set_member_design ${JSON.stringify({ member_set_ids: [set.id], buckling_restraints })}.`,
+    ];
+  });
+}
+
 export function setSupport(args: SetSupportArgs): MutationResult {
   const parsed = parseModel(args.model);
   if (!parsed.ok) return parsed;
@@ -580,6 +619,8 @@ export function setSupport(args: SetSupportArgs): MutationResult {
     notes.push(
       `The buckling checks still count node${heldInChecks.length > 1 ? "s" : ""} ${idRanges(heldInChecks)} as held (buckling_restraints of the member set), whatever this support leaves free. set_member_design changes that.`,
     );
+
+  notes.push(...holdsToName(doc as FERS, nodeIds.ids));
 
   // ── one-way prerequisites ──
   const oneWayDofs = DOFS.filter((d) => ONE_WAY.has(conditions[d]));

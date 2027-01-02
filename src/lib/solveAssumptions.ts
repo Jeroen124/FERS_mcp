@@ -6,15 +6,26 @@
 // set_analysis, and called FERS's sway (6–7 % above the bending-only reference)
 // trustworthy: nothing they read said shear deformation was on.
 
+import type FERS from "~/types/extendedFERS";
+import { twistNotes } from "./freeToTwist";
+
 type Doc = Record<string, unknown>;
 
 export interface SolveAssumptions {
   order: string;
   shear_deformation: string;
   self_weight: string;
+  /** Only where a support does not do what a check reads into it. */
+  lateral_torsional_buckling?: string;
 }
 
 const SECTION_NAMES_LISTED = 5;
+
+/** What to do about a support that lets a beam twist; the small tool set has no set_support. */
+export const HOLD_TWIST =
+  "set_support holds it: all six as they are now, but Fixed for the rotation about the member (RX along X, RY along Y, RZ along Z).";
+export const HOLD_TWIST_IN_SUPPORTS =
+  'In supports, {"<node>": {"X": "fixed", "Y": "fixed", "Z": "fixed", "RX": "fixed"}} holds a member along X; give RY for a column.';
 
 const hasShearArea = (s: Doc) =>
   [s.a_sy, s.a_sz].some((a) => typeof a === "number" && a > 0);
@@ -60,8 +71,16 @@ function selfWeightText(options: Doc): string {
     : `on, in load case ${String(caseId)}`;
 }
 
+function twistText(d: Doc): string | undefined {
+  const checks = (d.results as Doc | undefined)?.unity_check_results;
+  if (!Array.isArray(checks)) return undefined;
+  const notes = twistNotes(d as unknown as FERS, checks);
+  if (!notes.length) return undefined;
+  return [...notes.map(({ message }) => message), HOLD_TWIST].join(" ");
+}
+
 /**
- * The three choices that move a frame's numbers most without the caller seeing
+ * The choices that move a frame's numbers most without the caller seeing
  * them in the geometry. Undefined for a document without analysis.options (a
  * results block alone, as the browser posts back).
  */
@@ -73,6 +92,7 @@ export function solveAssumptions(doc: unknown): SolveAssumptions | undefined {
     return undefined;
   }
   const sections = (d.model as Doc | undefined)?.sections;
+  const twist = twistText(d);
   return {
     order: orderText(options as Doc),
     shear_deformation: shearText(
@@ -80,6 +100,7 @@ export function solveAssumptions(doc: unknown): SolveAssumptions | undefined {
       Array.isArray(sections) ? (sections as Doc[]) : [],
     ),
     self_weight: selfWeightText(options as Doc),
+    ...(twist ? { lateral_torsional_buckling: twist } : {}),
   };
 }
 

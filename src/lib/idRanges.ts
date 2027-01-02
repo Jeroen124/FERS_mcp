@@ -10,9 +10,11 @@ export function idRuns(ids: readonly number[]): string {
   return out.join(", ");
 }
 
-/** Ids as "1–4, 7", from low to high. */
-export const idRanges = (ids: readonly number[]): string =>
-  idRuns([...new Set(ids)].sort((a, b) => a - b));
+/** Ids as "1–4, 7", from low to high; "1–4, …" where there are more than `most`. */
+export const idRanges = (ids: readonly number[], most = Infinity): string => {
+  const all = [...new Set(ids)].sort((a, b) => a - b);
+  return idRuns(all.slice(0, most)) + (all.length > most ? ", …" : "");
+};
 
 /**
  * The ids that a list as "1–4, 7" names, in its order, and those in it that are not

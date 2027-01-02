@@ -277,6 +277,42 @@ export function verdictContextOf(model: unknown): VerdictContext {
 export const withoutNotes = (message: string): string =>
   message.replace(/\.; .*/, ".");
 
+const REASONS_NAMED = 3;
+
+/** What a check left out, by the engine's reason for it: the commonest first. */
+export function notChecked(
+  perEntity: unknown,
+): { count: number; reason: string | null }[] {
+  const left = list(perEntity)
+    .map(rec)
+    .filter((e) => e.status === "NotChecked");
+  const counts = new Map<string, number>();
+  for (const { message } of left) {
+    if (typeof message !== "string" || !message) continue;
+    const reason = withoutNotes(message);
+    counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  }
+  const named = [...counts]
+    .map(([reason, count]) => ({ count, reason }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, REASONS_NAMED);
+  const rest = left.length - named.reduce((sum, { count }) => sum + count, 0);
+  return rest > 0 ? [...named, { count: rest, reason: null }] : named;
+}
+
+const withoutPrefix = (reason: string) =>
+  reason.replace(/^not checked:\s*/i, "");
+
+/** "3 not checked: … 2 not checked: …" */
+export const notCheckedText = (left: ReturnType<typeof notChecked>): string =>
+  left
+    .map(({ count, reason }) =>
+      reason
+        ? `${count} not checked: ${withoutPrefix(reason)}`
+        : `${count}${left.length > 1 ? " more" : ""} not checked.`,
+    )
+    .join(" ");
+
 /**
  * Why one check does not pass; null when it does. `membersLeftOut: false`
  * reads the check for the members it does cover.
@@ -317,7 +353,7 @@ function checkReason(
   const said = [c.message, gov.message, skipped[0]?.message].find(
     (m): m is string => typeof m === "string" && m !== "",
   );
-  const why = said && withoutNotes(said).replace(/^not checked:\s*/i, "");
+  const why = said && withoutPrefix(withoutNotes(said));
   // A check that selected nothing has an empty trace: NotChecked with the
   // engine's reason since 0.2.144, Green at utilization 0 before.
   const evaluated = list(gov.trace)
@@ -363,9 +399,12 @@ function checkReason(
       kinds.size === 1
         ? (ENTITY_NOUN[[...kinds][0] ?? ""] ?? "member")
         : "part";
-    return undecided(
-      `did not check ${count(skipped.length, noun)}${why ? `: ${why}` : ""}`,
-    );
+    // Not `said`: that can be the note of a member that it did check.
+    const left = notChecked(skipped);
+    const one = withoutPrefix(left[0]!.reason ?? "");
+    const reasons =
+      left.length > 1 ? `. ${notCheckedText(left)}` : one && `: ${one}`;
+    return undecided(`did not check ${count(skipped.length, noun)}${reasons}`);
   }
   if (!evaluated) {
     if (none) {

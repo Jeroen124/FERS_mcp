@@ -57,16 +57,9 @@ export const getWorkPlanes = (data: FERS) =>
   data.model.workspace?.work_planes ?? [];
 export const getEntityGroups = (data: FERS) =>
   data.model.workspace?.entity_groups ?? [];
-/**
- * Nodes that something is built on: a member end, a plate element's corner, or
- * a point on a plate surface's or opening's boundary. Every other node is loose.
- */
-export function connectedNodeIds(data: FERS): Set<number> {
+/** The nodes on a plate element's corner or on a plate surface's or opening's boundary. */
+export function plateNodeIds(data: FERS): Set<number> {
   const ids = new Set<number>();
-  for (const m of getMembers(data)) {
-    ids.add(m.start_node_id);
-    ids.add(m.end_node_id);
-  }
   for (const p of getPlateElements(data)) {
     for (const id of p.node_ids ?? []) ids.add(id);
   }
@@ -75,6 +68,16 @@ export function connectedNodeIds(data: FERS): Set<number> {
     for (const o of s.openings ?? []) {
       for (const id of o.boundary_node_ids ?? []) ids.add(id);
     }
+  }
+  return ids;
+}
+
+/** Nodes that something is built on: a member end or a plate. Every other node is loose. */
+export function connectedNodeIds(data: FERS): Set<number> {
+  const ids = plateNodeIds(data);
+  for (const m of getMembers(data)) {
+    ids.add(m.start_node_id);
+    ids.add(m.end_node_id);
   }
   return ids;
 }

@@ -1514,10 +1514,11 @@ const FIRST_PARTS = [
   "unity_checks",
   "check_beam",
   "errors",
+  "model_warnings",
 ];
 
-type BucklingRun = { modes?: { alpha_cr?: unknown }[] };
-const lowestAlphaCr = ({ modes }: BucklingRun) =>
+export type BucklingRun = { modes?: { alpha_cr?: unknown }[] };
+export const lowestAlphaCr = ({ modes }: BucklingRun) =>
   Math.min(
     Infinity,
     ...(modes ?? [])
@@ -1635,8 +1636,11 @@ function summarizeModal(modal: Record<string, unknown>) {
     period: m.period,
     effective_mass: m.effective_mass,
   }));
-  return modes.length ? { modes } : modal;
+  return modes.length ? { modes, ...warningsIn(modal) } : modal;
 }
+
+const warningsIn = ({ warnings }: Record<string, unknown>) =>
+  Array.isArray(warnings) && warnings.length ? { warnings } : {};
 
 function loadNamesOf(result: Record<string, unknown>): NamedLoads {
   const analysis = (result.analysis ?? {}) as Record<string, unknown>;
@@ -1657,11 +1661,10 @@ function summarizeBuckling(buckling: Record<string, unknown>) {
     classification: m.classification ?? null,
   }));
   if (!modes.length) return buckling;
-  const warnings = buckling.warnings;
   return {
     ...(buckling.reference ? { reference: buckling.reference } : {}),
     modes,
-    ...(Array.isArray(warnings) && warnings.length ? { warnings } : {}),
+    ...warningsIn(buckling),
   };
 }
 

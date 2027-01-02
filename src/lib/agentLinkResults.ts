@@ -37,18 +37,21 @@ export type BeamSummary =
   | AciSummary;
 import { NO_RULE } from "~/lib/checkTrace";
 import {
+  type BucklingRun,
   byteSize,
   digestSolveResult,
   digestWithin,
   governingOverSets,
+  lowestAlphaCr,
 } from "~/lib/mcpResults";
 import {
   checkPasses,
   failedSolveVerdict,
   isQuickChecksCarrier,
+  notChecked,
+  notCheckedText,
   resultVerdict,
   verdictContextOf,
-  withoutNotes,
   type ResultVerdict,
   type VerdictContext,
 } from "~/lib/resultVerdict";
@@ -65,7 +68,13 @@ export interface LinkCheckSummary extends ConcreteDigest {
   governing_entity: unknown;
   governing_combination: string | null;
   /** Entities the check's code does not cover (a steel check on timber), with why. A pass covers only the rest. */
-  not_checked?: { count: number; reason: string | null };
+  not_checked?: ReturnType<typeof notChecked>;
+}
+
+/** What a model is warned of (modelNotes.ts), in the solver's own shape. */
+export interface ModelNote {
+  code: string;
+  message: string;
 }
 
 export interface AgentLinkSummary {
@@ -74,6 +83,8 @@ export interface AgentLinkSummary {
   verdict: ResultVerdict;
   units: { length: string; force: string; stress?: string };
   checks: LinkCheckSummary[];
+  /** The solver's own are in `warnings`. */
+  model_warnings?: ModelNote[];
   /** Over more result sets than one: the largest of each, with the set it is in. */
   governing?: Record<string, unknown>;
   /** Peak values per load case and combination, from digestSolveResult. */
@@ -126,9 +137,7 @@ function summarizeChecks(
       const util = (c.max_utilization ?? gov?.utilization) as unknown;
       const status = (c.status ?? gov?.status ?? null) as string | null;
       const comboId = gov?.governing_combination_id;
-      const skipped = (
-        (c.per_entity ?? []) as { status?: string; message?: string }[]
-      ).filter((e) => e.status === "NotChecked");
+      const left = notChecked(c.per_entity);
       const rule = governingRule(trace);
       return {
         check_id: (c.check_id as string) ?? null,
@@ -144,14 +153,7 @@ function summarizeChecks(
           comboId === undefined || comboId === null
             ? null
             : (combinationNames[String(comboId)] ?? String(comboId)),
-        ...(skipped.length > 0
-          ? {
-              not_checked: {
-                count: skipped.length,
-                reason: skipped[0]?.message ?? null,
-              },
-            }
-          : {}),
+        ...(left.length > 0 ? { not_checked: left } : {}),
         ...concreteDigest(raw, lengthUnit),
       };
     });
@@ -170,6 +172,7 @@ export function summarizeAgentLinkResults(
     loadCombinations?: unknown[];
     /** The document that was solved: the stresses need its sections. */
     solved?: Record<string, unknown>;
+    modelWarnings?: ModelNote[];
   } & VerdictContext = {},
 ): AgentLinkSummary {
   const {
@@ -189,6 +192,9 @@ export function summarizeAgentLinkResults(
     ...digest,
     detail: "summary",
     verdict,
+    ...(opts.modelWarnings?.length
+      ? { model_warnings: opts.modelWarnings }
+      : {}),
     // From the whole results: a summary that has to be cut has lost some sets.
     ...(setCount && setCount > 1
       ? {
@@ -343,10 +349,84 @@ export interface PeakValue {
 export interface LinkHeadline {
   /** Why no number of this solve may be used; then nothing else is shown. */
   stop: string | null;
+  /** Those that fail first, then those without a verdict: few of them are shown. */
   checks: LinkCheckSummary[];
   /** `along`: `at` is a member, and this is how far along it (0 to 1). */
   displacement: (PeakValue & { along?: number }) | null;
   moment: PeakValue | null;
+  /** The gravest first, whether the numbers may be used or not: few of them are shown. */
+  warnings: string[];
+}
+
+/** A model's warning goes before the solver's, but these say less of the numbers. */
+const AFTER_THE_SOLVERS = new Set([
+  "noLoadCases",
+  "zeroLengthMembers",
+  "weakAxisColumns",
+  "disconnectedNodes",
+]);
+/** With these no number is wrong. */
+const LAST = new Set(["emptyLoadCases", "twist.asOne"]);
+
+type Warned = { warnings?: ({ message?: string } | null)[] } | undefined;
+
+/** A check that passes does not say so: none of them reads alpha_cr. */
+function buckles(runs: (BucklingRun & { name?: string })[]): string[] {
+  const [lowest] = runs
+    .map((run) => ({ name: run.name, alpha: lowestAlphaCr(run) }))
+    .sort((a, b) => a.alpha - b.alpha);
+  if (!lowest || lowest.alpha >= 1) return [];
+  return [
+    `alpha_cr is ${lowest.alpha.toFixed(2)}${lowest.name ? ` for ${lowest.name}` : ""}. Below 1 the structure buckles before it carries this load, and no check reads that.`,
+  ];
+}
+
+function warningsOf(s: AgentLinkSummary): string[] {
+  const buckling = (s.buckling_runs ??
+    (s.buckling ? [s.buckling] : [])) as (BucklingRun & Warned)[];
+  const notes = s.model_warnings ?? [];
+  const model = (when: (code: string) => boolean) =>
+    notes.filter(({ code }) => when(code)).map(({ message }) => message);
+  const buckled = buckles(buckling);
+  // No other alpha_cr is shown, nor a frequency: what the solver says of those is for the AI.
+  const solver = (
+    [
+      s,
+      ...(buckled.length > 0 ? buckling : []),
+      s.seismic,
+      s.time_history,
+    ] as Warned[]
+  )
+    .flatMap((part) => part?.warnings ?? [])
+    .flatMap((w) => w?.message || []);
+  const reasons = s.verdict.reasons.map((r) => r.message);
+  return [
+    ...new Set([
+      ...buckled,
+      ...model((code) => !AFTER_THE_SOLVERS.has(code) && !LAST.has(code)),
+      ...solver,
+      ...model((code) => AFTER_THE_SOLVERS.has(code)),
+      ...model((code) => LAST.has(code)),
+    ]),
+    // A reason can be the solver's warning with its code in front.
+  ].filter((message) => !reasons.some((reason) => reason.endsWith(message)));
+}
+
+const inOrder = (checks: LinkCheckSummary[]) => [
+  ...checks.filter((c) => c.passes === false),
+  ...checks.filter((c) => c.passes === null),
+  ...checks.filter((c) => c.passes === true),
+];
+
+/** "and 3 more checks (1 fails)": what a list with the first `shown` leaves out. */
+export function checksLeftOut(
+  checks: LinkCheckSummary[],
+  shown: number,
+): string | null {
+  const more = checks.slice(shown);
+  if (more.length === 0) return null;
+  const failing = more.filter((c) => c.passes === false).length;
+  return `and ${more.length} more check${more.length === 1 ? "" : "s"}${failing ? ` (${failing} ${failing === 1 ? "fails" : "fail"})` : ""}`;
 }
 
 /**
@@ -355,6 +435,8 @@ export interface LinkHeadline {
  * model has none).
  */
 export function linkHeadline(s: AgentLinkSummary): LinkHeadline {
+  const warnings = warningsOf(s);
+  const checks = inOrder(s.checks);
   if (!s.verdict.usable) {
     const why = s.verdict.reasons[0];
     const where = why?.in?.length ? ` (${why.in.join(", ")})` : "";
@@ -362,9 +444,10 @@ export function linkHeadline(s: AgentLinkSummary): LinkHeadline {
       stop: why
         ? `${why.message}${where}`
         : "The solver's results cannot be used.",
-      checks: s.checks,
+      checks,
       displacement: null,
       moment: null,
+      warnings,
     };
   }
   const toM = LENGTH_TO_M[s.units.length];
@@ -450,13 +533,15 @@ export function linkHeadline(s: AgentLinkSummary): LinkHeadline {
       unit: "kN·m",
     };
   }
-  return { stop: null, checks: s.checks, displacement, moment };
+  return { stop: null, checks, displacement, moment, warnings };
 }
 
-/** Why the engine gave a check no verdict, in its own words. */
-export function whyUndecided(c: LinkCheckSummary): string | null {
-  const said = c.status === "NotChecked" ? c.not_checked?.reason : null;
-  return said ? withoutNotes(said) : null;
+/** Why a check has no verdict, on all or on a part of its members, in the engine's words. */
+export function leftOpen(c: LinkCheckSummary): string | null {
+  const left = c.not_checked ?? [];
+  if (c.status === "NotChecked" && left.length < 2)
+    return left[0]?.reason ?? null;
+  return left.length > 0 ? notCheckedText(left) : null;
 }
 
 /** "node 4", or "member 2, 50% along": where the headline displacement is. */

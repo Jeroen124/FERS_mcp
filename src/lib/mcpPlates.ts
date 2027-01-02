@@ -47,7 +47,9 @@
 //     results.<case>.plate_results — hence summarizePlateResults.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { idRanges, idRuns } from "~/lib/idRanges";
 import {
+  analysisOf,
   parseModel,
   parseJsonArg,
   coerceNumber,
@@ -69,9 +71,36 @@ import {
 } from "~/lib/section/modelUnits";
 import { plateMaterialProblem } from "~/lib/materialFamily";
 import { plateThickness } from "~/lib/section/sectionSize";
-import type { Material } from "~/types";
-import { FREE_PLATE_LIMIT, PRO_MEMBER_LIMIT } from "~/lib/limits";
-import { plateElementCount } from "~/lib/plateGeometry";
+import { type Material, MemberType, type PlateSurface } from "~/types";
+import {
+  FREE_MEMBER_LIMIT,
+  FREE_PLATE_LIMIT,
+  PRO_MEMBER_LIMIT,
+} from "~/lib/limits";
+import {
+  firstSets,
+  getMembers,
+  getMemberSets,
+  getNodes,
+  getPlateSurfaces,
+} from "~/lib/modelTree";
+import {
+  PLATE_EDGE_SUPPORT,
+  meshIn,
+  nodesById,
+  nodesOnMesh,
+  onGrid,
+  plateElementCount,
+  type PlateMesh,
+  ringsOf,
+} from "~/lib/plateGeometry";
+import {
+  cutAtMesh,
+  type CutModel,
+  joinToPlate,
+  withEdgeNodes,
+} from "~/lib/plateJoin";
+import { missedByMesh, nodesInUse, touchedBy } from "~/lib/touching";
 import { touchProblems } from "~/lib/touchProblems";
 import type FERS from "~/types/extendedFERS";
 import {
@@ -134,9 +163,104 @@ function freePlateNotes(model: Doc): string[] {
   ];
 }
 
-/** What touches in the model without being joined, in words. */
-const touchNotes = (model: Doc) =>
-  touchProblems(model as unknown as FERS).map(({ message }) => message);
+/** What touches in the model without being joined, in words; nothing of a broken document. */
+function touchNotes(model: Doc): string[] {
+  try {
+    return touchProblems(model as unknown as FERS).map(
+      ({ message }) => message,
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The model with the members that a new plate touches cut and joined to it. An AI's
+ * document can lack a list that Studio's always has: it stays whole then, and
+ * `touchNotes` names what is not joined.
+ */
+function joined(
+  model: Doc,
+  wanted: unknown,
+  join: (data: FERS) => CutModel,
+): CutModel {
+  const data = model as unknown as FERS;
+  const whole = { data, pieces: new Map<number, number[]>() };
+  if (wanted === false) return whole;
+  try {
+    return join(data);
+  } catch {
+    return whole;
+  }
+}
+
+const NAMED = 20;
+/** More cut members than this are not all listed: the answer goes into a chat. */
+const CUTS_LISTED = 100;
+
+/** Which members became which, for whoever goes on with their numbers. */
+function toldOfCuts(model: Doc, { data, pieces }: CutModel) {
+  if (pieces.size === 0) return { notes: [] };
+  const sets = firstSets(getMemberSets(data));
+  const [had, has] = [model as unknown as FERS, data].map(
+    (one) => getMembers(one).length,
+  ) as [number, number];
+  const more = pieces.size - CUTS_LISTED;
+  const cut = [...pieces].slice(0, CUTS_LISTED).map(([id, own]) => {
+    const set = sets.get(own[0]!);
+    const isShared = new Set(set?.member_ids).size > own.length;
+    return [
+      id,
+      {
+        pieces: idRuns(own),
+        ...(set && { [isShared ? "shared_set_id" : "member_set_id"]: set.id }),
+      },
+    ] as const;
+  });
+  const shared = cut.some(([, told]) => "shared_set_id" in told);
+  return {
+    members_cut: Object.fromEntries(cut),
+    notes: [
+      `${pieces.size} member(s) touch the plate and were cut where its mesh has nodes, for it joins a member only at an end of it. members_cut has, by the old id, which is gone, the ids of the pieces from the old start on${more > 0 ? ` (the first ${CUTS_LISTED}; ${more} more follow in the same order)` : ""}. Loads, hinges, sets and checks went along. For a line load on the whole beam give add_load its member_set_id${shared ? "; the set of shared_set_id has other members in it too, so load those pieces one by one" : ""}. A check takes the length of the whole beam for each piece, and the moments of the piece itself. join: false leaves members whole.`,
+      ...(had <= FREE_MEMBER_LIMIT && has > FREE_MEMBER_LIMIT
+        ? [
+            `The model has ${has} members now. A Free account solves up to ${FREE_MEMBER_LIMIT} per model (Pro ${PRO_MEMBER_LIMIT}), and the solve stops with LimitExceeded above that. On Free, use a coarser mesh: it cuts the members into fewer pieces.`,
+          ]
+        : []),
+    ],
+  };
+}
+
+/** What stands on a plate where its mesh has no node for certain. */
+function offMeshNotes(data: FERS, rings: Vec3[][], mesh: PlateMesh): string[] {
+  const missed = missedByMesh(data, rings, mesh);
+  const inUse = new Set(nodesInUse(data).map(({ id }) => id));
+  const nodes = missed.nodes.filter((id) => inUse.has(id));
+  const isRigid = new Set(
+    getMembers(data)
+      .filter((m) => m.member_type === MemberType.Rigid)
+      .map(({ id }) => id),
+  );
+  const rigid = missed.members.filter((id) => isRigid.has(id));
+  const members = missed.members.filter((id) => !isRigid.has(id));
+  const off = [
+    nodes.length > 0 && `node(s) ${idRanges(nodes, NAMED)}`,
+    members.length > 0 &&
+      `member(s) ${idRanges(members, NAMED)} between their ends`,
+  ].filter(Boolean);
+  const notes: string[] = [];
+  if (off.length > 0)
+    notes.push(
+      "u" in mesh
+        ? `The plate does not join ${off.join(" and ")}: they lie on it beside its mesh. Choose divisions that put a row of nodes there (for a joist at 0.8 m on a side of 4 m: 5, 10, ...), or leave it if they only pass each other.`
+        : `The plate does not join ${off.join(" and ")}: a mesh of triangles has a node for certain only at the points of the plate's outline and of its openings. Four-cornered plates with divisions_u/divisions_v join what their grid meets: to join these, make the slab of such plates.`,
+    );
+  if (rigid.length > 0)
+    notes.push(
+      `The plate joins member(s) ${idRanges(rigid, NAMED)} at their ends only: a Rigid member cannot be cut. One of type Normal with a stiff section is cut and carries the plate in between too.`,
+    );
+  return notes;
+}
 
 // ─── Geometry helpers ────────────────────────────────────────────────────────
 
@@ -194,22 +318,42 @@ function polygonArea(pts: Vec3[]): number {
   return len(polygonNormal(pts)) / 2;
 }
 
-/**
- * Bilinear (transfinite) blend of four corners — the exact positions the
- * Structured mesher uses. Any node we want the mesher to reuse instead of
- * duplicating must land on one of these to within its 9-decimal coordinate key.
- */
-function blend4(c: Vec3[], u: number, v: number): Vec3 {
-  const out: Vec3 = [0, 0, 0];
-  for (let k = 0; k < 3; k++) {
-    out[k] =
-      (1 - u) * (1 - v) * c[0]![k]! +
-      u * (1 - v) * c[1]![k]! +
-      u * v * c[2]![k]! +
-      (1 - u) * v * c[3]![k]!;
-  }
-  return out;
+const between = (a: Vec3, b: Vec3, t: number): Vec3 => [
+  a[0] + t * (b[0] - a[0]),
+  a[1] + t * (b[1] - a[1]),
+  a[2] + t * (b[2] - a[2]),
+];
+
+function distanceToLine(p: Vec3, a: Vec3, b: Vec3): number {
+  const along = sub(b, a);
+  const t = dot(sub(p, a), along) / (dot(along, along) || 1);
+  return len(sub(p, between(a, b, Math.min(1, Math.max(0, t)))));
 }
+
+const edgesIn = (ring: Vec3[]) =>
+  ring.map((p, i) => [p, ring[(i + 1) % ring.length]!] as const);
+
+/** How near a line comes to a ring that it does not cross. */
+const gapTo = (a: Vec3, b: Vec3, ring: Vec3[]) =>
+  Math.min(
+    ...edgesIn(ring).flatMap(([p, q]) => [
+      distanceToLine(p, a, b),
+      distanceToLine(a, p, q),
+      distanceToLine(b, p, q),
+    ]),
+  );
+
+/** Whether two plates have a stretch of edge in common, and not only a corner. */
+const shareEdge = (one: Vec3[][], other: Vec3[][], tol: number) =>
+  one.flatMap(edgesIn).some(([a, b]) =>
+    other.flatMap(edgesIn).some(([c, d]) => {
+      const both = [
+        ...[a, b].filter((p) => distanceToLine(p, c, d) <= tol),
+        ...[c, d].filter((p) => distanceToLine(p, a, b) <= tol),
+      ];
+      return both.some((p) => len(sub(p, both[0]!)) > tol);
+    }),
+  );
 
 /** 2-D frame in the polygon's own plane, for point-in-polygon tests. */
 function planeFrame(pts: Vec3[], normal: Vec3) {
@@ -264,16 +408,6 @@ function pointInPolygon2D(pt: [number, number], poly: Array<[number, number]>) {
     }
   }
   return inside;
-}
-
-/** Perpendicular distance from `p` to the segment a–b. */
-function distanceToSegment(p: Vec3, a: Vec3, b: Vec3): number {
-  const ab = sub(b, a);
-  const l2 = dot(ab, ab);
-  if (l2 === 0) return len(sub(p, a));
-  const t = Math.min(Math.max(dot(sub(p, a), ab) / l2, 0), 1);
-  const proj: Vec3 = [a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]];
-  return len(sub(p, proj));
 }
 
 // ─── Node bookkeeping ────────────────────────────────────────────────────────
@@ -383,6 +517,98 @@ function plateEdgeSupport(id: number, kind: "pinned" | "fixed"): Doc {
     RZ: { ...r },
     warping_condition: { ...r },
   };
+}
+
+/** From one node of a plate's mesh to the next one on its edge, both with a support. */
+interface HeldEdge {
+  from: Vec3;
+  to: Vec3;
+  nodes: [number, number];
+  /** The support, where it was made to hold the edge of a plate. */
+  line: number | null;
+}
+
+function heldEdges(model: Doc, ring: Vec3[], mesh: PlateMesh): HeldEdge[] {
+  const lines = new Set(
+    listOf(modelBlock(model), "nodal_supports")
+      .filter((s) => PLATE_EDGE_SUPPORT.test(String(s.classification)))
+      .map((s) => Number(s.id)),
+  );
+  const nodes = new Map(nodesOf(model).map((n) => [coordKey(nodeXYZ(n)), n]));
+  return edgesIn(ring).flatMap(([from, to], i) => {
+    let stops: Vec3[] = [from, to];
+    if ("u" in mesh) {
+      if (ring.length !== 4) return [];
+      const at = onGrid(ring);
+      const cells = i % 2 ? mesh.v : mesh.u;
+      stops = Array.from({ length: cells + 1 }, (_, n) => {
+        const t = (i < 2 ? n : cells - n) / cells;
+        return [at(t, 0), at(1, t), at(t, 1), at(0, t)][i]!;
+      });
+      // Between corners alone, the edge of a plate of triangles is free.
+    } else if (len(sub(to, from)) > mesh.targetSize * (1 + 1e-6)) return [];
+    return edgesIn(stops)
+      .slice(0, -1)
+      .flatMap(([a, b]) => {
+        const [m, n] = [a, b].map((p) => nodes.get(coordKey(p)));
+        if (m?.nodal_support == null || n?.nodal_support == null) return [];
+        const line = [m, n]
+          .map((one) => Number(one.nodal_support))
+          .find((id) => lines.has(id));
+        return [
+          {
+            from: a,
+            to: b,
+            nodes: [Number(m.id), Number(n.id)],
+            line: line ?? null,
+          },
+        ];
+      });
+  });
+}
+
+/**
+ * The mesher puts nodes of its own on an edge whose points are a whole element apart, and along
+ * a support those are free: a clamped slab sagged 24 % too far. With points at most this part of
+ * an element apart it does not, unless a hole is nearer than a third of one: measured on 55
+ * random slabs, engine 0.2.185.
+ */
+const HELD_APART = 0.6;
+const HOLE_TO_HELD = 1 / 3;
+
+/**
+ * Puts a plate and those that share an edge with it in one mesh group, in which the mesher
+ * gives them the same nodes there. On through those without a grid: their own nodes move.
+ */
+function groupWithNeighbours(model: Doc, plate: Doc): number[] {
+  const data = model as unknown as FERS;
+  const nodes = nodesById(data);
+  const all = getPlateSurfaces(data).map((surface) => ({
+    surface: surface as Doc,
+    rings: ringsOf(data, surface, nodes),
+    isGrid: "u" in meshIn(surface),
+  }));
+  const found = all.filter(({ surface }) => surface === plate);
+  const tol = Math.max(1e-9, 1e-6 * extentOf(found[0]!.rings[0]!));
+  for (const { rings, isGrid } of found) {
+    if (isGrid) continue;
+    found.push(
+      ...all.filter(
+        (one) => !found.includes(one) && shareEdge(rings, one.rings, tol),
+      ),
+    );
+  }
+  if (found.length === 1) return [];
+  const had = new Set(found.map(({ surface }) => surface.mesh_group_id));
+  had.delete(null);
+  had.delete(undefined);
+  const group =
+    [...had][0] ??
+    1 + Math.max(0, ...all.map(({ surface }) => surface.mesh_group_id ?? 0));
+  for (const one of all)
+    if (found.includes(one) || had.has(one.surface.mesh_group_id))
+      one.surface.mesh_group_id = group;
+  return found.slice(1).map(({ surface }) => Number(surface.id));
 }
 
 // ─── Enum mapping ────────────────────────────────────────────────────────────
@@ -751,10 +977,11 @@ function ringFromNodeIds(
 // ═════════════════════════════════════════════════════════════════════════════
 
 export const ADD_PLATE_SURFACE_TOOL_DOC =
-  'Add a meshed plate/shell surface (slab, wall, deck, panel) to a FERS model, or with `material` and no model start a plates-only one (no beam needed). You give the corner points; the tool creates the boundary nodes, optionally the full edge-node grid with a support, and appends the PlateSurface to model.plate_surfaces. The SOLVER meshes it at solve time — never author plate_elements for a surface yourself. Load it with add_load kind:"plate_pressure" (surface_id), not with distributed_loads.\n\nMESHING DECIDES WHETHER YOUR MODEL IS CORRECT. The mesher only ever creates NODES and PLATE ELEMENTS: it never splits members and never adds supports, so a plate connects to the rest of the structure ONLY through nodes it shares by exact coordinate. (1) Leave the mesh unset and the surface becomes TWO TRIANGLES spanning the corners — it still solves and reactions still equal q x A; this tool rejects that instead. (2) A supported or member-connected EDGE only exists where a node sits at an exact mesh-grid coordinate: structured meshing has predictable positions so edge_support can pre-create them, unstructured/Delaunay does not, so edge_support with unstructured meshing is rejected. (3) If a beam runs along a plate edge, split that beam into segments ending on the grid, or the plate hangs off its two end nodes only (4.2x too flexible): `notes` names it.\n\nHOW FINE: 8 or more elements across the shortest span put the sag and the moments of a slab within about 3%; use more at a point load, a column or an inner corner. The largest moment or stress of an element is at one of its corners, its middle reads lower: summarize_plate_results reads both.\n\nTHEORY: "auto" (the default) is Mindlin, for thin and thick plates and for concrete, whose check reads the shear. "kirchhoff" leaves the shear deformation and qx/qy out, as thin-plate formulas do.\n\nBOUNDARY POINTS: give the ring OPEN. A closing point that repeats the first is dropped for you (and said so in the notes); any other repeated point is refused, because coincident points collapse onto one node and leave boundary_node_ids with a duplicate id — that solves with no error and is 513% wrong on deflection.\n\nALSO TRUE OF EVERY PLATE: enable_self_weight weighs plates too (density x thickness x g): do NOT add that as a pressure as well. Plates carry geometric stiffness, so alpha_cr includes plate buckling, and each buckling mode gives the plates\' share in participation_by_plate_surface. behavior "membrane" does not remove bending stiffness, it scales it by 1e-6, so an out-of-plane load, its own weight included, gives absurd deflections (warning membrane_sag). Boundary point ORDER sets the element normal and therefore the sign of mx/my/mxy. Keep total model nodes under 20,000: past that the engine runs out of its 4 GB of wasm32 memory, so both meshers are refused once the projected count crosses it (Delaunay makes ~1.7 nodes per target_size^2: target_size 0.035 on a 4 m x 4 m slab crosses it).';
+  'Add a meshed plate/shell surface (slab, wall, deck, panel) to a FERS model, or with `material` and no model start a plates-only one (no beam needed). You give the corner points; the tool creates the boundary nodes, optionally the full edge-node grid with a support, and appends the PlateSurface to model.plate_surfaces. The SOLVER meshes it at solve time — never author plate_elements for a surface yourself. Load it with add_load kind:"plate_pressure" (surface_id), not with distributed_loads.\n\nMESHING DECIDES WHETHER YOUR MODEL IS CORRECT. (1) Leave the mesh unset and the surface becomes TWO TRIANGLES spanning the corners — it still solves and reactions still equal q x A; this tool rejects that instead. (2) A plate joins the rest of the structure ONLY at nodes they share, so this tool CUTS THE MEMBERS THAT TOUCH IT at the nodes of its mesh: a beam in one piece along an edge carries it at its two ends only (4.2x too flexible). `members_cut` has the new ids by the old one; loads, sets and checks go along. (3) A structured mesh joins all that stands on its grid, an unstructured one what stands on its edges; `notes` names what is not joined. edge_support holds the edge nodes of the grid, so it needs the structured one.\n\nHOW FINE: 8 or more elements across the shortest span put the sag and the moments of a slab within about 3%; use more at a point load, a column or an inner corner. The largest moment or stress of an element is at one of its corners, its middle reads lower: summarize_plate_results reads both.\n\nTHEORY: "auto" (the default) is Mindlin, for thin and thick plates and for concrete, whose check reads the shear. "kirchhoff" leaves the shear deformation and qx/qy out, as thin-plate formulas do.\n\nBOUNDARY POINTS: give the ring OPEN. A closing point that repeats the first is dropped for you (and said so in the notes); any other repeated point is refused, because coincident points collapse onto one node and leave boundary_node_ids with a duplicate id — that solves with no error and is 513% wrong on deflection.\n\nALSO TRUE OF EVERY PLATE: enable_self_weight weighs plates too (density x thickness x g): do NOT add that as a pressure as well. Plates carry geometric stiffness, so alpha_cr includes plate buckling, and each buckling mode gives the plates\' share in participation_by_plate_surface. behavior "membrane" does not remove bending stiffness, it scales it by 1e-6, so an out-of-plane load, its own weight included, gives absurd deflections (warning membrane_sag). Boundary point ORDER sets the element normal and therefore the sign of mx/my/mxy. Keep total model nodes under 20,000: past that the engine runs out of its 4 GB of wasm32 memory, so both meshers are refused once the projected count crosses it (Delaunay makes ~1.7 nodes per target_size^2: target_size 0.035 on a 4 m x 4 m slab crosses it).';
 
 export interface AddPlateSurfaceArgs {
   model: unknown;
+  join?: unknown;
   corner_points?: unknown;
   boundary_node_ids?: unknown;
   thickness: unknown;
@@ -785,6 +1012,7 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
   if (!parsed.ok) return parsed;
   const model = parsed.model;
   modelBlock(model);
+  analysisOf(model);
   const told = touchNotes(model);
 
   // ── thickness / material ──
@@ -894,7 +1122,7 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
   if (method === "Structured") {
     if (ring.length !== 4) {
       return fail(
-        `Structured meshing requires exactly 4 boundary points (got ${ring.length}); the solver's own message is "requires exactly 4 boundary nodes (got ${ring.length})". Use mesh_method "unstructured" with a target_size for any other polygon — but note that unstructured edges cannot carry supports or member connections.`,
+        `Structured meshing requires exactly 4 boundary points (got ${ring.length}); the solver's own message is "requires exactly 4 boundary nodes (got ${ring.length})". Use mesh_method "unstructured" with a target_size for any other polygon.`,
       );
     }
     // Infer the missing division count from the edge-length ratio so elements
@@ -950,7 +1178,7 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
     }
     if (edgeSupport !== "none") {
       return fail(
-        `edge_support "${edgeSupport}" requires mesh_method "structured". The Delaunay mesher inserts boundary vertices at unpredictable positions, so pre-created edge nodes would not line up and the plate would hang on its ${ring.length} corner nodes alone — measured 6x too flexible (2.67e-2 m vs 4.38e-3 m) with the reaction total still exactly right.`,
+        `edge_support "${edgeSupport}" requires mesh_method "structured": it holds the nodes of a grid. The Delaunay mesher adds nodes of its own on an edge whose points lie further apart than target_size, and those stay free: held at its ${ring.length} corners alone a slab is 6x too flexible, with the reaction total still exactly right. To hold an edge of another shape, give corner_points along it at most 0.8 target_size apart, and set_support on their nodes.`,
       );
     }
     estimatedMeshNodes = delaunayNodeEstimate(
@@ -1078,13 +1306,14 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
     // corners with the load still balancing perfectly.
     const before = pool.created;
     const { u, v } = mesh.divisions as { u: number; v: number };
+    const at = onGrid(ring);
     for (let i = 0; i <= u; i++) {
-      pool.get(blend4(ring, i / u, 0), supportId);
-      pool.get(blend4(ring, i / u, 1), supportId);
+      pool.get(at(i / u, 0), supportId);
+      pool.get(at(i / u, 1), supportId);
     }
     for (let j = 0; j <= v; j++) {
-      pool.get(blend4(ring, 0, j / v), supportId);
-      pool.get(blend4(ring, 1, j / v), supportId);
+      pool.get(at(0, j / v), supportId);
+      pool.get(at(1, j / v), supportId);
     }
     gridNodesAdded = pool.created - before;
   }
@@ -1122,19 +1351,30 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
   if (stiffnessModifiers) surface.stiffness_modifiers = stiffnessModifiers;
   if (rebar.reinforcement) surface.reinforcement = rebar.reinforcement;
   surfaces.push(surface);
-  notes.push(...freePlateNotes(model));
-  notes.push(...touchNotes(model).filter((note) => !told.includes(note)));
+
+  const plate = surface as unknown as PlateSurface;
+  const cut = joined(model, args.join, (data) => joinToPlate(data, plate));
+  const next = cut.data as unknown as Doc;
+  const { notes: cutNotes, ...toldCuts } = toldOfCuts(model, cut);
+  const made = (modelBlock(next).plate_surfaces as PlateSurface[]).at(-1)!;
+  notes.push(
+    ...freePlateNotes(next),
+    ...cutNotes,
+    ...offMeshNotes(cut.data, ringsOf(cut.data, made), meshIn(made)),
+    ...touchNotes(next).filter((note) => !told.includes(note)),
+  );
 
   return {
     ok: true,
-    model,
+    model: next,
     info: {
       surface_id: id,
+      ...toldCuts,
       theory,
       mesh_method: method,
       mesh: mesh,
-      boundary_node_ids: boundaryIds,
-      nodes_created: pool.created,
+      boundary_node_ids: made.boundary_node_ids,
+      nodes_created: getNodes(cut.data).length - existingNodes,
       nodes_reused: pool.reused,
       edge_grid_nodes_created: gridNodesAdded,
       nodal_support_id: supportId,
@@ -1152,10 +1392,11 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
 // ═════════════════════════════════════════════════════════════════════════════
 
 export const ADD_PLATE_OPENING_TOOL_DOC =
-  "Cut a hole (stairwell, duct, riser) in an existing PlateSurface: creates the hole's boundary nodes and appends a PlateOpening to that surface's `openings`. The hole ring must be coplanar with, and lie strictly inside, the outer boundary; elements whose centroid falls in the hole are dropped, so the applied load drops with the removed area.\n\nHARD CONSTRAINT: openings only work with the Delaunay mesher. The structured mesher rejects them, so this tool switches the surface to mesh method \"Unstructured\" with a target_size and tells you it did. That makes the surface's edge-node positions unpredictable, which is why the tool REFUSES to convert a surface whose structured edge grid is carrying a support: those pre-created edge nodes would be stranded off the new mesh and the plate would silently fall back to hanging on its corners (measured 6x too flexible, with the load still balancing exactly). If you need both an opening and a supported edge, author the surface as unstructured from the start and support it by other means.\n\nTARGET SIZE IS A WHOLE-SURFACE SETTING, so a SMALL hole is the expensive case, not the cheap one: left to default (half the shortest hole edge) a 200 mm duct in a 6 m x 6 m slab asks for ~6100 mesh nodes and the engine aborts on that with a raw wasm trap. The default is therefore clamped to what the node budget allows — which means the hole is resolved coarsely and its stress concentration is NOT converged; model the region around the opening as its own smaller surface if you need it sharp. An explicit target_size that busts the budget is refused rather than clamped.";
+  "Cut a hole (stairwell, duct, riser) in an existing PlateSurface: creates the hole's boundary nodes and appends a PlateOpening to that surface's `openings`. The hole ring must be coplanar with, and lie strictly inside, the outer boundary; elements whose centroid falls in the hole are dropped, so the applied load drops with the removed area.\n\nOpenings only work with the Delaunay mesher, so this tool switches the surface to mesh method \"Unstructured\" with a target_size. The supports and members on its edges stay joined, and members along the hole are cut and joined, as in add_plate_surface. A beam or a column further in under the slab loses its nodes in the mesh, and `notes` names it: to keep it joined, leave the hole out of the slab instead, with four-cornered surfaces around it.\n\nTARGET SIZE IS A WHOLE-SURFACE SETTING, so a SMALL hole is the expensive case: left to default (half the shortest hole edge, finer near a held edge) a 200 mm duct in a 6 m x 6 m slab asks for ~6100 mesh nodes and the engine aborts on that with a raw wasm trap. The default is therefore clamped to what the node budget allows — which means the hole is resolved coarsely and its stress concentration is NOT converged; model the region around the opening as its own smaller surface if you need it sharp. An explicit target_size that busts the budget is refused rather than clamped.";
 
 export interface AddPlateOpeningArgs {
   model: unknown;
+  join?: unknown;
   surface_id: unknown;
   corner_points?: unknown;
   boundary_node_ids?: unknown;
@@ -1167,6 +1408,7 @@ export function addPlateOpening(args: AddPlateOpeningArgs): MutationResult {
   const parsed = parseModel(args.model);
   if (!parsed.ok) return parsed;
   const model = parsed.model;
+  analysisOf(model);
 
   const surfaces = listOf(modelBlock(model), "plate_surfaces");
   const surfaceId = coerceNumber(args.surface_id);
@@ -1192,6 +1434,11 @@ export function addPlateOpening(args: AddPlateOpeningArgs): MutationResult {
   );
   if (!outer.ok) return fail(outer.error);
   const outerNormal = polygonNormal(outer.points);
+  if (!unit(outerNormal)) {
+    return fail(
+      `Plate surface ${surfaceId} has no area: its boundary_node_ids need three or more corners that are not in one line.`,
+    );
+  }
 
   // ── hole ring ──
   const hasCorners = args.corner_points != null && args.corner_points !== "";
@@ -1257,35 +1504,14 @@ export function addPlateOpening(args: AddPlateOpeningArgs): MutationResult {
     }
   }
 
-  // ── refuse to strand a structured edge support ──
-  // add_plate_surface's edge_support pre-creates a node at every structured grid
-  // position on the four edges. Switching the surface to Delaunay moves the mesh
-  // vertices somewhere else, so those nodes stop being part of the plate: the
-  // plate silently falls back to corner support (6x too flexible) and the stranded
-  // nodes become supported islands. That is not something to warn about.
-  const strayEdgeSupported: number[] = [];
-  for (const node of nodesOf(model)) {
-    const id = Number(node.id);
-    if (outerIds.includes(id)) continue;
-    if (node.nodal_support == null) continue;
-    const p = nodeXYZ(node);
-    for (let i = 0; i < outer.points.length; i++) {
-      const a = outer.points[i]!;
-      const b = outer.points[(i + 1) % outer.points.length]!;
-      if (distanceToSegment(p, a, b) <= tol) {
-        strayEdgeSupported.push(id);
-        break;
-      }
-    }
-  }
   const currentMethod = String(
     (surface.mesh as Doc | undefined)?.method ?? "Auto",
   );
-  if (strayEdgeSupported.length && currentMethod === "Structured") {
-    return fail(
-      `Plate surface ${surfaceId} is structured-meshed AND carries ${strayEdgeSupported.length} supported edge node(s) (${strayEdgeSupported.slice(0, 8).join(", ")}${strayEdgeSupported.length > 8 ? ", …" : ""}) pre-created on its mesh grid. Openings force the Delaunay mesher, which places its boundary vertices somewhere else entirely, so those supports would stop touching the plate: it would hang on its ${outerIds.length} corner nodes alone — 6x too flexible, with the reaction total still exactly pressure x area, so nothing would look wrong. Re-author this surface with mesh_method "unstructured" (and support it through nodes that are part of the Delaunay boundary), or drop the opening.`,
-    );
-  }
+  const before = nodesOf(model).length;
+  const told = touchNotes(model);
+  const onMesh = new Set(
+    nodesOnMesh(model as unknown as FERS, surface as PlateSurface),
+  );
 
   // ── create the ring nodes ──
   const pool = nodePool(model);
@@ -1300,7 +1526,19 @@ export function addPlateOpening(args: AddPlateOpeningArgs): MutationResult {
   // it). So the default is CLAMPED to what the node budget allows and said out
   // loud, while an explicit oversized request is refused.
   const requestedTarget = coerceNumber(args.target_size);
-  const defaultTarget = minEdgeLength(hole) / 2;
+  const held = heldEdges(model, outer.points, meshIn(surface as PlateSurface));
+  const toHeld = Math.min(
+    ...held
+      .filter(({ line }) => line !== null)
+      .map(({ from, to }) => gapTo(from, to, hole)),
+  );
+  const halfHole = minEdgeLength(hole) / 2;
+  const mostByHeld = Number((toHeld / HOLE_TO_HELD).toPrecision(6));
+  const defaultTarget = Math.min(halfHole, mostByHeld);
+  const defaultIs =
+    mostByHeld < halfHole
+      ? "three times the hole's distance to a held edge"
+      : "half the shortest hole edge";
   let target = requestedTarget !== undefined ? requestedTarget : defaultTarget;
   if (!(target > 0)) {
     return fail(`target_size must be > 0 (got ${String(args.target_size)}).`);
@@ -1323,6 +1561,22 @@ export function addPlateOpening(args: AddPlateOpeningArgs): MutationResult {
     target = Math.ceil(minSafeTarget * 1e6) / 1e6;
     targetClamped = true;
   }
+  const hadSupport = new Set(
+    nodesOf(model)
+      .filter((n) => n.nodal_support != null)
+      .map((n) => Number(n.id)),
+  );
+  const heldNow: number[] = [];
+  const freeNow: number[] = [];
+  for (const { from, to, nodes, line } of held) {
+    const parts = Math.ceil(len(sub(to, from)) / (HELD_APART * target) - 1e-6);
+    if (line === null && parts > 1) freeNow.push(...nodes);
+    for (let k = 1; line !== null && k < parts; k++) {
+      const { id, created } = pool.get(between(from, to, k / parts), line);
+      onMesh.add(id);
+      if (!created && !hadSupport.has(id)) heldNow.push(id);
+    }
+  }
   const mesh: Doc = { ...((surface.mesh as Doc | undefined) ?? {}) };
   delete mesh.divisions; // meaningless outside Structured, and rejected alongside it
   mesh.method = "Unstructured";
@@ -1340,13 +1594,63 @@ export function addPlateOpening(args: AddPlateOpeningArgs): MutationResult {
     );
   }
   openings.push({ id: openingId, boundary_node_ids: holeIds });
+  const neighbours = groupWithNeighbours(model, surface);
+
+  // What the grid joined at its edges stays on the mesh as points of the outline, or
+  // the plate would hang on its corners.
+  const holed = model as unknown as FERS;
+  const kept = withEdgeNodes(
+    holed,
+    new Set([surface.id]),
+    nodesInUse(holed).filter(({ id }) => onMesh.has(id)),
+  );
+  const at = surfaces.indexOf(surface);
+  const cut = joined(kept as unknown as Doc, args.join, (data) =>
+    joinToPlate(data, getPlateSurfaces(data)[at]!),
+  );
+  const { data } = cut;
+  const plate = getPlateSurfaces(data)[at]!;
+  const { notes: cutNotes, ...toldCuts } = toldOfCuts(model, cut);
 
   const notes: string[] = [];
   if (currentMethod !== "Unstructured") {
     notes.push(
-      `Mesh method switched from "${currentMethod}" to "Unstructured" (target_size ${target}). The structured mesher rejects openings outright with "PlateSurface ${surfaceId} Structured meshing does not support openings." Node positions on this surface are now unpredictable, so nothing can be connected or supported at a specific edge point.`,
+      `Mesh method switched from "${currentMethod}" to "Unstructured" (target_size ${target}). The structured mesher rejects openings outright with "PlateSurface ${surfaceId} Structured meshing does not support openings."`,
     );
   }
+  notes.push(...cutNotes);
+  const onEdges = plate.boundary_node_ids.length - outerIds.length;
+  if (onEdges > 0) {
+    notes.push(
+      `${onEdges} node(s) on its edges are points of its outline now (boundary_node_ids): where a member, a support or another plate joins it. The mesh keeps each of them, whatever the target_size.`,
+    );
+  }
+  if (neighbours.length > 0) {
+    notes.push(
+      `Plate surface(s) ${idRanges(neighbours, NAMED)} go on at its edges and have mesh_group_id ${surface.mesh_group_id} with it now, which gives their meshes the same nodes there.`,
+    );
+  }
+  if (heldNow.length > 0) {
+    notes.push(
+      `Node(s) ${idRanges(heldNow, NAMED)} stood between two held nodes of an edge, and have its support too now.`,
+    );
+  }
+  if (freeNow.length > 0) {
+    notes.push(
+      `Node(s) ${idRanges(freeNow, NAMED)} on its edges keep their support, and the finer mesh has free nodes between them. That is right over columns. Along a wall or a clamped edge it is too flexible: make the plate with edge_support there, and cut the hole in that.`,
+    );
+  }
+  if (target * HOLE_TO_HELD > toHeld * 1.001) {
+    notes.push(
+      `The hole is ${Number(toHeld.toPrecision(3))} from a held edge, less than a third of target_size. The mesh can then have a free node on that edge, and the largest moment there reads too high. target_size ${Number((mostByHeld * 0.9995).toPrecision(3))} or less puts that right.`,
+    );
+  }
+  notes.push(
+    ...offMeshNotes(data, ringsOf(data, plate), meshIn(plate)),
+    ...touchNotes(data as unknown as Doc).filter(
+      (note) => !told.includes(note),
+    ),
+  );
   if (holeNorm.closingPointDropped) {
     notes.push(
       "The opening ring was CLOSED (last point repeats the first); the repeat was dropped. Left in, the two points collapse onto one node and the opening's boundary_node_ids come back with a duplicate id, which the schema forbids and the solver accepts silently.",
@@ -1354,26 +1658,27 @@ export function addPlateOpening(args: AddPlateOpeningArgs): MutationResult {
   }
   if (targetClamped) {
     notes.push(
-      `target_size was CLAMPED to ${target} — half the shortest hole edge would have been ${defaultTarget}, which applied to the whole ${surfaceArea.toFixed(3)}-unit surface is roughly ${delaunayNodeEstimate(surfaceArea, defaultTarget, outerIds.length)} mesh nodes, past the ${MAX_TOTAL_NODES}-node ceiling (further on, the engine runs out of memory and aborts with a raw "unreachable" wasm trap). The hole is therefore resolved COARSELY: its stress concentration is not converged. If you need it sharp, model the region around the opening as its own smaller surface.`,
+      `target_size was CLAMPED to ${target} — ${defaultIs} would have been ${defaultTarget}, which applied to the whole ${surfaceArea.toFixed(3)}-unit surface is roughly ${delaunayNodeEstimate(surfaceArea, defaultTarget, outerIds.length)} mesh nodes, past the ${MAX_TOTAL_NODES}-node ceiling (further on, the engine runs out of memory and aborts with a raw "unreachable" wasm trap). The hole is therefore resolved COARSELY: its stress concentration is not converged. If you need it sharp, model the region around the opening as its own smaller surface.`,
     );
   } else if (requestedTarget === undefined) {
     notes.push(
-      `target_size defaulted to ${target} (half the shortest hole edge). Without interior refinement the Delaunay mesher resolves the hole with a handful of huge triangles.`,
+      `target_size defaulted to ${target} (${defaultIs}). Without interior refinement the Delaunay mesher resolves the hole with a handful of huge triangles.`,
     );
   }
-  notes.push(...freePlateNotes(model));
+  notes.push(...freePlateNotes(data as unknown as Doc));
   notes.push(
     `Load drops with the removed area: elements whose centroid falls in the hole are discarded, so a pressure that produced q x A_gross now produces q x (A_gross - A_hole).`,
   );
 
   return {
     ok: true,
-    model,
+    model: data as unknown as Doc,
     info: {
       surface_id: surfaceId,
       opening_id: openingId,
-      opening_boundary_node_ids: holeIds,
-      nodes_created: pool.created,
+      ...toldCuts,
+      opening_boundary_node_ids: plate.openings!.at(-1)!.boundary_node_ids,
+      nodes_created: getNodes(data).length - before,
       nodes_reused: pool.reused,
       mesh_method_before: currentMethod,
       mesh_method_after: "Unstructured",
@@ -1396,10 +1701,11 @@ export function addPlateOpening(args: AddPlateOpeningArgs): MutationResult {
 // ═════════════════════════════════════════════════════════════════════════════
 
 export const ADD_PLATE_GRID_ELEMENTS_TOOL_DOC =
-  'Author plate elements EXPLICITLY (model.plate_elements) as a regular quad grid over four corners, instead of letting the solver mesh a PlateSurface. Creates the nodes, optionally supports the perimeter, and writes one 4-node PlateElement per cell. It gives the same results as the equivalent structured surface mesh.\n\nUSE IT when you need stable, known plate element ids: mesh-generated ids start at max(explicit id)+1 and are known only after a solve (results.plate_mesh), so an element-targeted pressure on a generated id is a silent no-op. Unity checks read these and a meshed PlateSurface alike.\n\nCOST: verbosity. An N x N grid emits (N+1)^2 nodes and N^2 elements inline, so keep total model nodes under 20,000 (much larger models run the engine out of memory). Load the grid with ONE add_load kind:"surface" whose polygon covers it, rather than N^2 individual pressures. Theory and mesh size as for add_plate_surface.';
+  'Author plate elements EXPLICITLY (model.plate_elements) as a regular quad grid over four corners, instead of letting the solver mesh a PlateSurface. Creates the nodes, optionally supports the perimeter, and writes one 4-node PlateElement per cell. It gives the same results as the equivalent structured surface mesh.\n\nMembers that touch it are cut and joined, as in add_plate_surface.\n\nUSE IT when you need stable, known plate element ids: mesh-generated ids start at max(explicit id)+1 and are known only after a solve (results.plate_mesh), so an element-targeted pressure on a generated id is a silent no-op. Unity checks read these and a meshed PlateSurface alike.\n\nCOST: verbosity. An N x N grid emits (N+1)^2 nodes and N^2 elements inline, so keep total model nodes under 20,000 (much larger models run the engine out of memory). Load the grid with ONE add_load kind:"surface" whose polygon covers it, rather than N^2 individual pressures. Theory and mesh size as for add_plate_surface.';
 
 export interface AddPlateGridElementsArgs {
   model: unknown;
+  join?: unknown;
   corner_points: unknown;
   divisions_u: unknown;
   divisions_v: unknown;
@@ -1421,6 +1727,7 @@ export function addPlateGridElements(
   if (!parsed.ok) return parsed;
   const model = parsed.model;
   modelBlock(model);
+  analysisOf(model);
   const told = touchNotes(model);
 
   const pts = parsePoints(args.corner_points, "corner_points");
@@ -1500,14 +1807,13 @@ export function addPlateGridElements(
 
   // ── nodes: full (u+1) x (v+1) lattice ──
   const pool = nodePool(model);
+  const at = onGrid(ring);
   const grid: number[][] = [];
   for (let i = 0; i <= u; i++) {
     const col: number[] = [];
     for (let j = 0; j <= v; j++) {
       const onEdge = i === 0 || i === u || j === 0 || j === v;
-      col.push(
-        pool.get(blend4(ring, i / u, j / v), onEdge ? supportId : null).id,
-      );
+      col.push(pool.get(at(i / u, j / v), onEdge ? supportId : null).id);
     }
     grid.push(col);
   }
@@ -1552,16 +1858,24 @@ export function addPlateGridElements(
     }
   }
 
+  const cut = joined(model, args.join, (data) =>
+    cutAtMesh(data, touchedBy(data, [ring], { u, v })),
+  );
+  const next = cut.data as unknown as Doc;
+  const { notes: cutNotes, ...toldCuts } = toldOfCuts(model, cut);
   const gridNotes = [
     ...odd.notes,
     ...freePlateNotes(model),
-    ...touchNotes(model).filter((note) => !told.includes(note)),
+    ...cutNotes,
+    ...offMeshNotes(cut.data, [ring], { u, v }),
+    ...touchNotes(next).filter((note) => !told.includes(note)),
   ];
   return {
     ok: true,
-    model,
+    model: next,
     info: {
       element_ids: { first: firstId, last: id - 1, count: u * v },
+      ...toldCuts,
       theory,
       nodes_created: pool.created,
       nodes_reused: pool.reused,

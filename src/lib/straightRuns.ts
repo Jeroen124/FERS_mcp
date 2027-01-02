@@ -108,6 +108,9 @@ export function supportsIn(data: FERS) {
   };
 }
 
+/** Whether a member that meets others at a node holds one that comes from a node there. */
+type Holds = (id: number, at: number, from: number) => boolean;
+
 export interface StraightRuns {
   /**
    * Member id → the members end to end with it, nearly in line and with nothing
@@ -125,6 +128,10 @@ export interface StraightRuns {
    * over it in one piece. The solver ends a run there, and only says so in a note.
    */
   beams: Map<number, number[]>;
+  /** The same, on past the members that do not hold them there. */
+  beamsPast: (holds: Holds) => Map<number, number[]>;
+  /** Whether what goes from a node to another ends free, as a bracket does. */
+  hangs: (node: number, at: number) => boolean;
   /**
    * Whether the solver finds shorter lengths on a run once it is a member set. A
    * bracket at the end of a set holds that end, one at the end of a run does not,
@@ -216,11 +223,15 @@ export function straightRunsOf(data: FERS): StraightRuns {
   };
 
   /** The node that the line from `from` goes on to past `at`, a support there or not. */
-  const inLine = (from: number, at: number): number | null => {
+  const inLine = (from: number, at: number, holds?: Holds): number | null => {
     const to = next(from, at);
     if (to === null || next(to, at) !== from || onPlates.has(at)) return null;
     const rest = around.get(at)!.filter((n) => n !== from && n !== to);
-    return rest.every((node) => hangs(node, at)) ? to : null;
+    const isPassed = (node: number) =>
+      holds
+        ? !between.get(keyOf(at, node))!.some((id) => holds(id, at, from))
+        : hangs(node, at);
+    return rest.every(isPassed) ? to : null;
   };
 
   const isStraight = (path: number[]) => {
@@ -249,13 +260,16 @@ export function straightRunsOf(data: FERS): StraightRuns {
   };
 
   /** The runs that end where the support at a node `ends` the members on either side. */
-  const runsThatEnd = (ends: (at: number, to: number) => boolean) => {
+  const runsThatEnd = (
+    ends: (at: number, to: number) => boolean,
+    holds?: Holds,
+  ) => {
     const runs = new Map<number, number[]>();
     const seen = new Set<string>();
     const follow = (from: number, at: number) => {
       const found: number[] = [];
       for (;;) {
-        const to = inLine(from, at);
+        const to = inLine(from, at, holds);
         if (to === null || seen.has(keyOf(at, to))) return found;
         if (ends(at, from) && ends(at, to)) return found;
         seen.add(keyOf(at, to));
@@ -298,6 +312,8 @@ export function straightRunsOf(data: FERS): StraightRuns {
   return {
     runs: runsThatEnd(holdsAcross),
     beams: runsThatEnd(endsBeam),
+    beamsPast: (holds) => runsThatEnd(endsBeam, holds),
+    hangs,
     isShorterAsSet,
   };
 }

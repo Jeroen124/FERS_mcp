@@ -79,7 +79,7 @@ import {
   temperatureProblems,
   usualExpansion,
 } from "~/lib/temperatureLoads";
-import { getPlateSurfaces } from "~/lib/modelTree";
+import { getMemberSets, getPlateSurfaces } from "~/lib/modelTree";
 import {
   carriedBy,
   carriersText,
@@ -150,7 +150,7 @@ export function parseJsonArg(
 }
 
 /** `analysis`, created if absent. */
-function analysisOf(model: Doc): Doc {
+export function analysisOf(model: Doc): Doc {
   if (!model.analysis || typeof model.analysis !== "object")
     model.analysis = {};
   return model.analysis as Doc;
@@ -1041,6 +1041,8 @@ export function addLoad(args: AddLoadArgs): MutationResult {
 
   const record: Doc = { magnitude };
   let told: Doc = {};
+  /** The members of a set that each get this load. */
+  let each: number[] = [];
 
   switch (kind) {
     case "nodal_force":
@@ -1060,16 +1062,31 @@ export function addLoad(args: AddLoadArgs): MutationResult {
       break;
     }
     case "distributed": {
+      const setId = coerceNumber(args.member_set_id) || undefined;
       const member = coerceNumber(args.member);
-      if (member === undefined)
-        return fail('kind "distributed" requires `member`.');
-      const members = memberIdsOf(model);
-      if (members.size && !members.has(member)) {
-        return fail(`member ${member} does not exist in this model.`);
-      }
-      if (isCable(model, member)) {
+      if ((member === undefined) === (setId === undefined))
         return fail(
-          `member ${member} is a Cable, and the solve rejects a distributed load on one. ${CABLE_SPAN_LOAD}.`,
+          'kind "distributed" requires `member`, or `member_set_id` for the same load on every member of that set.',
+        );
+      const members = memberIdsOf(model);
+      if (setId === undefined) {
+        if (members.size && !members.has(member!))
+          return fail(`member ${member} does not exist in this model.`);
+        each = [member!];
+      } else {
+        const sets = members.size
+          ? getMemberSets(model as unknown as FERS)
+          : [];
+        each = [
+          ...new Set(sets.find(({ id }) => id === setId)?.member_ids),
+        ].filter((id) => members.has(id));
+        if (each.length === 0)
+          return fail(`No member set ${setId} with members in this model.`);
+      }
+      const cable = each.find((id) => isCable(model, id));
+      if (cable !== undefined) {
+        return fail(
+          `member ${cable} is a Cable, and the solve rejects a distributed load on one. ${CABLE_SPAN_LOAD}.`,
         );
       }
       const startFrac = coerceNumber(args.start_frac) ?? 0;
@@ -1079,13 +1096,25 @@ export function addLoad(args: AddLoadArgs): MutationResult {
           `start_frac (${startFrac}) must be >= 0, less than end_frac (${endFrac}), and end_frac <= 1.`,
         );
       }
-      record.member = member;
+      // All three are required with no serde default; omitting one is a hard
+      // InvalidJson. A uniform load simply repeats the magnitude.
+      const endMagnitude = coerceNumber(args.end_magnitude) ?? magnitude;
+      if (
+        setId !== undefined &&
+        (startFrac !== 0 || endFrac !== 1 || endMagnitude !== magnitude)
+      )
+        return fail(
+          "On a member set a distributed load is the same over the whole length: start_frac, end_frac and end_magnitude count per member, so give those with `member`, one call each.",
+        );
+      record.member = each[0];
       record.direction = unit;
       record.start_frac = startFrac;
       record.end_frac = endFrac;
-      // All three are required with no serde default; omitting one is a hard
-      // InvalidJson. A uniform load simply repeats the magnitude.
-      record.end_magnitude = coerceNumber(args.end_magnitude) ?? magnitude;
+      record.end_magnitude = endMagnitude;
+      if (setId !== undefined)
+        told = {
+          note: `The same load on each of the ${each.length} member(s) of set ${setId}: ${idRanges(each, 20)}.`,
+        };
       break;
     }
     case "member_point_force":
@@ -1190,6 +1219,11 @@ export function addLoad(args: AddLoadArgs): MutationResult {
   record.id = nextId(arr);
   const followKind = kindFollower(analysis, lc);
   arr.push(record);
+  each
+    .slice(1)
+    .forEach((member, i) =>
+      arr.push({ ...record, id: Number(record.id) + 1 + i, member }),
+    );
   const note = [told.note, followKind()].filter(Boolean).join(" ");
 
   return {
@@ -1197,6 +1231,9 @@ export function addLoad(args: AddLoadArgs): MutationResult {
     model,
     info: {
       load_id: record.id,
+      ...(each.length > 1 && {
+        load_ids: `${record.id}–${Number(record.id) + each.length - 1}`,
+      }),
       added_to: `analysis.load_cases[id=${caseId}].${arrayKey}`,
       ...told,
       ...(note && { note }),
