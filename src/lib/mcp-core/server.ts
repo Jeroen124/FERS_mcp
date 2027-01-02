@@ -282,7 +282,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.187.1";
+export const SERVER_VERSION = "1.0.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -4301,7 +4301,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
   if (sandboxToken) {
     defineTool(
       "get_usage",
-      `Check your FERS tier and how solves run on this server: member limits, licence state and where results come from. With sandbox_token: true, a Pro account also gets a solve token for 15 minutes, for a code sandbox that cannot reach ferscloud.com: set it as FERS_SOLVE_TOKEN there (or run_analysis(solve_token=...), FERS 0.2.0+) to solve beyond ${FREE_MEMBER_LIMIT} members. It sits in the transcript, so ask only when a model needs it.`,
+      `Check your FERS tier and how solves run on this server: member limits, licence state and where results come from. With sandbox_token: true, a Pro account also gets a solve token for 15 minutes, for a code sandbox that cannot reach ferscloud.com: set it as FERS_SOLVE_TOKEN there (or run_analysis(solve_token=...) in Python) to solve beyond ${FREE_MEMBER_LIMIT} members. It sits in the transcript, so ask only when a model needs it.`,
       {
         sandbox_token: z
           .boolean()

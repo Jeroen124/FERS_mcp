@@ -192,7 +192,7 @@ const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
   {
     root: "ScissorHinge",
     topic: "geometry",
-    what: "A continuous beam that turns or slides on the members it crosses (engine 0.2.68): releases about global or User axes, put on a MemberSet. Same tristate: null = held, 0.0 = free, > 0 = spring. See set_scissor_hinge.",
+    what: "A continuous beam that turns or slides on the members it crosses: releases about global or User axes, put on a MemberSet. Same tristate: null = held, 0.0 = free, > 0 = spring. See set_scissor_hinge.",
   },
   {
     root: "PlateSurface",

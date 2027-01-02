@@ -1173,7 +1173,7 @@ export function addPlateSurface(args: AddPlateSurfaceArgs): MutationResult {
     mesh.element_shape = shape.value ?? "Auto";
     if (method === "Auto") {
       notes.push(
-        'mesh_method "auto" is the Delaunay mesher in 0.2.52 — identical to "unstructured", NOT a choice between the two.',
+        'mesh_method "auto" is the Delaunay mesher — identical to "unstructured", NOT a choice between the two.',
       );
     }
     if (edgeSupport !== "none") {

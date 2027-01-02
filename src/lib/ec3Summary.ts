@@ -643,7 +643,7 @@ export function summarizeEc3Result(
     // or the section lacks LTB data, so don't present the version cause as fact.
     summary.note = ctx.restrained
       ? "LTB (§6.3.2) not evaluated — compression flange taken as continuously laterally restrained (restrained=true)."
-      : "LTB (§6.3.2) does not appear in the check trace — possible causes: no major-axis bending, the section lacks the LTB data (warping constant/moduli), or the solver predates the LTB fix (< 0.2.42).";
+      : "LTB (§6.3.2) does not appear in the check trace — possible causes: no major-axis bending, or the section lacks the LTB data (warping constant/moduli).";
   }
   return summary;
 }

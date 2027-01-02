@@ -630,7 +630,7 @@ function validateScissorHinges(doc: Doc, problems: ValidationProblem[]) {
   if (usesNewFeatures && typeof declared === "number" && declared < 3) {
     problems.push({
       path: "schema_version",
-      message: `${declared}, but the model uses scissor hinges or member-hinge rotation axes (engine 0.2.68): declare 3, so an older engine refuses the model instead of ignoring them`,
+      message: `${declared}, but the model uses scissor hinges or member-hinge rotation axes: declare 3, so an older engine refuses the model instead of ignoring them`,
       severity: "warning",
     });
   }

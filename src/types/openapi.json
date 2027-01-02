@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.187"
+    "version": "1.0.0"
   },
   "paths": {},
   "components": {
@@ -427,7 +427,7 @@
           },
           "include_shear_center_coupling": {
             "type": "boolean",
-            "description": "When false, suppresses shear-center eccentricity coupling (T^T·K·T\ntransformation) by clearing y_s/z_s for all sections.  Some commercial\nsolvers do not apply this coupling; disabling it improves agreement.",
+            "description": "When false, suppresses shear-center eccentricity coupling (T^T·K·T\ntransformation) by clearing y_s/z_s for all sections, to compare with a\ncalculation that leaves this coupling out.",
             "default": true
           },
           "include_shear_deformation": {
@@ -465,7 +465,7 @@
               },
               {
                 "$ref": "#/components/schemas/NonlinearMethod",
-                "description": "Which second-order formulation to use. Read only when `order` is\n`Nonlinear`.\n\n**Optional, and the difference between absent and present matters.** A\nmodel that names `COROTATIONAL` gets it even where it carries member\nhinges; a model that says nothing gets the historical behaviour, which is\ncorotational on a plain frame and Total-Lagrangian P-Delta once any hinge\nis present. That asymmetry is deliberate: the corotational and P-Delta\nanswers differ by about 1e-4 relative on a hinged connector model, and a\ncaller who never expressed a preference should not have their numbers move\nunder them. Use [`Self::nonlinear_method`] rather than reading the field."
+                "description": "Which second-order formulation to use. Read only when `order` is\n`Nonlinear`.\n\n**Optional, and the difference between absent and present matters.** A\nmodel that names `COROTATIONAL` gets it even where it carries member\nhinges; a model that says nothing is solved corotationally on a plain\nframe and with Total-Lagrangian P-Delta once any hinge is present.\nThat asymmetry is deliberate: the corotational and P-Delta\nanswers differ by about 1e-4 relative on a hinged connector model, and a\ncaller who never expressed a preference should not have their numbers move\nunder them. Use [`Self::nonlinear_method`] rather than reading the field."
               }
             ]
           },
@@ -474,18 +474,18 @@
           },
           "pdelta_formulation": {
             "$ref": "#/components/schemas/PdeltaFormulation",
-            "description": "Controls the geometric stiffness matrix formulation for P-Delta analysis.\n`Consistent` (default) uses full Przemieniecki K_g; `Simplified` uses\nP/L-only diagonal terms matching commercial solvers.\nOnly affects second-order (nonlinear) analysis: linear buckling always\nuses the consistent K_g."
+            "description": "Controls the geometric stiffness matrix formulation for P-Delta analysis.\n`Consistent` (default) uses full Przemieniecki K_g; `Simplified` uses\nP/L-only diagonal terms.\nOnly affects second-order (nonlinear) analysis: linear buckling always\nuses the consistent K_g."
           },
           "pdelta_mode": {
             "$ref": "#/components/schemas/PdeltaMode",
-            "description": "High-level P-Delta strategy.  `Full` (default) amplifies all directions.\n`InPlaneOnly` auto-detects the out-of-plane axis by counting unique node\ncoordinate layers per axis and suppresses the thin one, matching\ncommercial solver behavior.\nOverrides `pdelta_suppress_axes` when set to `InPlaneOnly`.\nOnly affects second-order (nonlinear) analysis."
+            "description": "High-level P-Delta strategy.  `Full` (default) amplifies all directions.\n`InPlaneOnly` auto-detects the out-of-plane axis by counting unique node\ncoordinate layers per axis and suppresses the thin one.\nOverrides `pdelta_suppress_axes` when set to `InPlaneOnly`.\nOnly affects second-order (nonlinear) analysis."
           },
           "pdelta_suppress_axes": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Global translational axes to exclude from P-Delta amplification.\nOnly affects second-order (nonlinear) analysis.\n\nWhen a structure is near buckling in an out-of-plane direction,\nthe consistent P-Delta amplification can produce forces that differ\nsignificantly from commercial solvers which\ntypically only amplify in-plane sway.\n\nSet to `[\"Z\"]` for in-plane frames where Z is out-of-plane,\nor `[\"X\",\"Z\"]` to limit P-Delta to Y-sway only.  Empty (default) means\nall translational directions are amplified.\n\nMaps to global DOFs: \"X\"→0,7  \"Y\"→1,8  \"Z\"→2,9  per element.\n\nThis is a P-Delta convergence aid, not a physical property: it is\ndeliberately ignored by linear buckling, where suppressing an axis would\nerase that axis's modes and inflate α_cr."
+            "description": "Global translational axes to exclude from P-Delta amplification.\nOnly affects second-order (nonlinear) analysis.\n\nWhen a structure is near buckling in an out-of-plane direction,\nthe consistent P-Delta amplification can produce much larger forces\nthan a calculation that amplifies in-plane sway only.\n\nSet to `[\"Z\"]` for in-plane frames where Z is out-of-plane,\nor `[\"X\",\"Z\"]` to limit P-Delta to Y-sway only.  Empty (default) means\nall translational directions are amplified.\n\nMaps to global DOFs: \"X\"→0,7  \"Y\"→1,8  \"Z\"→2,9  per element.\n\nThis is a P-Delta convergence aid, not a physical property: it is\ndeliberately ignored by linear buckling, where suppressing an axis would\nerase that axis's modes and inflate α_cr."
           },
           "render_unity_reports": {
             "type": "boolean",
@@ -500,7 +500,7 @@
             "items": {
               "$ref": "#/components/schemas/ResultBlock"
             },
-            "description": "Whitelist of result blocks to emit. `None`/absent (default) = full output\n(backward compatible). When present, only the listed blocks are emitted:\nscalar force/displacement blocks are omitted from member results; list/map\nblocks (`section_forces`, `internal_force_series`, `displacement_nodes`,\n`reaction_nodes`, and of a solid body `displacements` and `stresses`) are\nemitted empty. Applies to load cases and load combinations alike. Unity checks, `summary`, `solver_diagnostics`,\n`errors_and_warnings`, plate/modal/buckling/seismic/time-history results and\n`report_html` are never filtered, and unity checks always evaluate on the\nfull results (the filter is applied after them, just before\nserialization). `member_displacements` stays governed solely by\n`include_member_deflected_shape`. An empty list is a maximal strip."
+            "description": "Whitelist of result blocks to emit. `None`/absent (default) = full output.\nWhen present, only the listed blocks are emitted:\nscalar force/displacement blocks are omitted from member results; list/map\nblocks (`section_forces`, `internal_force_series`, `displacement_nodes`,\n`reaction_nodes`, and of a solid body `displacements` and `stresses`) are\nemitted empty. Applies to load cases and load combinations alike. Unity checks, `summary`, `solver_diagnostics`,\n`errors_and_warnings`, plate/modal/buckling/seismic/time-history results and\n`report_html` are never filtered, and unity checks always evaluate on the\nfull results (the filter is applied after them, just before\nserialization). `member_displacements` stays governed solely by\n`include_member_deflected_shape`. An empty list is a maximal strip."
           },
           "result_requests": {
             "type": [
@@ -896,7 +896,7 @@
       },
       "BucklingAnalysisSettings": {
         "type": "object",
-        "description": "Request for a linear (eigenvalue) buckling analysis: solve\n`K·φ = λ·(−K_g)·φ` where `K_g` is the geometric stiffness from the\nreference load's first-order stress state. Reports the lowest positive\ncritical load factors `α_cr = λ` and their buckling mode shapes.\n\nExactly one reference form must be given: `reference` (single),\n`references` (explicit list), or `all_combinations: true` (every load\ncombination in the model). With more than one effective reference, each\nruns as its own analysis — its own StiffnessCurve support/hinge\nlinearization and its own geometric stiffness — and the per-reference\nresults are reported in `results.buckling_runs` (with\n`results.buckling` carrying the first successful run for backward\ncompatibility).\n\n**The eigenvalue is mesh-sensitive, unlike the rest of the bundle.**\nReactions and the internal forces recovered along a member come out exact on\none element for a straight prismatic member; α_cr does not. A buckling\nhalf-wave cannot form on a single cubic element — its consistent geometric\nstiffness gives `12EI/L²` against Euler's `π²EI/L²`, so α_cr comes out about\n**21 % high, which is unconservative**. Two elements per member are within\n0.75 %, four within 0.05 %. Mesh compressed members into at least four\nelements, or set `elements_per_member` to have this analysis do it; the solve\nstays in the millisecond range. A run left on one element\nraises `buckling_unrefined_mesh` in [`crate::models::results::modalresult::BucklingResults::warnings`].\n\n`K_g` holds each beam's axial force, bending moments and torque, so a beam\nin bending buckles sideways with a twist (lateral torsional buckling) where\nnothing holds it. That mode needs more elements than a column's: about 1.5 %\nhigh on six, 0.4 % on twelve, and a beam left as one element between\nsupports that hold its twist does not show it at all\n(`buckling_bending_unrefined`). A distributed load or member point load\nwith an `offset` counts with its height above the shear centre, along the\nload: on a top flange it lowers the factor, on a bottom flange it raises\nit. Any other load counts as acting at the shear centre. The monosymmetry\nterm of a section bent in its plane of symmetry is not included.\n\nA beam in bending whose twist the model does not hold has no lateral\ntorsional strength: it turns about its own axis as a whole, at a factor\nthat can lie far below the frame's, and those modes then come first.\n`buckling_twist_unheld` names such members. They lie on a straight line of\nmembers that the supports, members and release springs joined to it hold\nagainst turning with less than 10 % of the line's own torsional stiffness\nbetween them, `G·J` over their spacing: the line then turns at a tenth or\nless of the factor it reaches with its twist held there. A line whose\nturn, with the height of its loads counted, would come above ten times the\nlowest factor found is left out. What holds\na line is read with the parts joined to it held themselves, so a line on\nparts that turn with it can go unnamed. A caller that reads the lowest\nfactor as the frame's holds the twist in the model, picks the mode by\n`participation_by_member_set`, or sets `include_moment_terms` to false.",
+        "description": "Request for a linear (eigenvalue) buckling analysis: solve\n`K·φ = λ·(−K_g)·φ` where `K_g` is the geometric stiffness from the\nreference load's first-order stress state. Reports the lowest positive\ncritical load factors `α_cr = λ` and their buckling mode shapes.\n\nExactly one reference form must be given: `reference` (single),\n`references` (explicit list), or `all_combinations: true` (every load\ncombination in the model). With more than one effective reference, each\nruns as its own analysis — its own StiffnessCurve support/hinge\nlinearization and its own geometric stiffness — and the per-reference\nresults are reported in `results.buckling_runs` (with\n`results.buckling` carrying the first successful run).\n\n**The eigenvalue is mesh-sensitive, unlike the rest of the bundle.**\nReactions and the internal forces recovered along a member come out exact on\none element for a straight prismatic member; α_cr does not. A buckling\nhalf-wave cannot form on a single cubic element — its consistent geometric\nstiffness gives `12EI/L²` against Euler's `π²EI/L²`, so α_cr comes out about\n**21 % high, which is unconservative**. Two elements per member are within\n0.75 %, four within 0.05 %. Mesh compressed members into at least four\nelements, or set `elements_per_member` to have this analysis do it; the solve\nstays in the millisecond range. A run left on one element\nraises `buckling_unrefined_mesh` in [`crate::models::results::modalresult::BucklingResults::warnings`].\n\n`K_g` holds each beam's axial force, bending moments and torque, so a beam\nin bending buckles sideways with a twist (lateral torsional buckling) where\nnothing holds it. That mode needs more elements than a column's: about 1.5 %\nhigh on six, 0.4 % on twelve, and a beam left as one element between\nsupports that hold its twist does not show it at all\n(`buckling_bending_unrefined`). A distributed load or member point load\nwith an `offset` counts with its height above the shear centre, along the\nload: on a top flange it lowers the factor, on a bottom flange it raises\nit. Any other load counts as acting at the shear centre. The monosymmetry\nterm of a section bent in its plane of symmetry is not included.\n\nA beam in bending whose twist the model does not hold has no lateral\ntorsional strength: it turns about its own axis as a whole, at a factor\nthat can lie far below the frame's, and those modes then come first.\n`buckling_twist_unheld` names such members. They lie on a straight line of\nmembers that the supports, members and release springs joined to it hold\nagainst turning with less than 10 % of the line's own torsional stiffness\nbetween them, `G·J` over their spacing: the line then turns at a tenth or\nless of the factor it reaches with its twist held there. A line whose\nturn, with the height of its loads counted, would come above ten times the\nlowest factor found is left out. What holds\na line is read with the parts joined to it held themselves, so a line on\nparts that turn with it can go unnamed. A caller that reads the lowest\nfactor as the frame's holds the twist in the model, picks the mode by\n`participation_by_member_set`, or sets `include_moment_terms` to false.",
         "required": [
           "num_modes"
         ],
@@ -923,7 +923,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether `K_g` holds each beam's bending moments and torque beside its\naxial force. Omitted or true: it does, and a beam in bending buckles\nsideways with a twist, but for one that can spin about its own axis with\nthe joints at its ends (`buckling_twist_free`): its bending would turn it\nover under any load, so it is left out. false: axial forces only, as\nbefore 0.2.138. No lateral torsional buckling is found then, the height of\na load with an `offset` does not count, and a beam in bending whose twist\nthe model does not hold (`buckling_twist_unheld`) does not give the lowest\nfactor. A section's shear-centre offset counts either way."
+            "description": "Whether `K_g` holds each beam's bending moments and torque beside its\naxial force. Omitted or true: it does, and a beam in bending buckles\nsideways with a twist, but for one that can spin about its own axis with\nthe joints at its ends (`buckling_twist_free`): its bending would turn it\nover under any load, so it is left out. false: axial forces only.\nNo lateral torsional buckling is found then, the height of\na load with an `offset` does not count, and a beam in bending whose twist\nthe model does not hold (`buckling_twist_unheld`) does not give the lowest\nfactor. A section's shear-centre offset counts either way."
           },
           "max_iterations": {
             "type": [
@@ -1059,7 +1059,7 @@
           },
           "displacements": {
             "type": "object",
-            "description": "Buckling mode shape: per-node displacement pattern, normalized so the\nlargest translational component is 1 model length unit (1 mm in a mm\nmodel); rotations in radians belong to that translation. Before 0.2.105\nthe rotations were those of a 1 m translation in every unit system.\nA mode in which no node moves has a largest rotation of 1 rad instead.",
+            "description": "Buckling mode shape: per-node displacement pattern, normalized so the\nlargest translational component is 1 model length unit (1 mm in a mm\nmodel); rotations in radians belong to that translation.\nA mode in which no node moves has a largest rotation of 1 rad instead.",
             "additionalProperties": {
               "$ref": "#/components/schemas/NodeDisplacement"
             },
@@ -1613,7 +1613,7 @@
       },
       "Dimensionality": {
         "type": "string",
-        "description": "The formulation is always the full 3D beam and plate. Under `2D` (since\n0.2.140) every node is held out of the model's plane: for an XY model `Z`,\n`RX` and `RY`, at every node, not just at the supports. The plane is read off\nthe nodes (all at one Z: XY; one Y: XZ; one X: YZ; on one line along X or Y:\nXY). The holds report no reactions. Nodes in no such plane are solved in 3D\nwith the warning `dimensionality_2d_plane_unknown`, and a load out of the\nplane, which the holds take, gets `dimensionality_2d_out_of_plane_load`.\nBefore 0.2.140 `2D` held nothing.\n\nPython:\nclass Dimensionality(Enum):\n    TWO_DIMENSIONAL = \"2D\"\n    THREE_DIMENSIONAL = \"3D\"",
+        "description": "The formulation is always the full 3D beam and plate. Under `2D`\nevery node is held out of the model's plane: for an XY model `Z`,\n`RX` and `RY`, at every node, not just at the supports. The plane is read off\nthe nodes (all at one Z: XY; one Y: XZ; one X: YZ; on one line along X or Y:\nXY). The holds report no reactions. Nodes in no such plane are solved in 3D\nwith the warning `dimensionality_2d_plane_unknown`, and a load out of the\nplane, which the holds take, gets `dimensionality_2d_out_of_plane_load`.\n\nPython:\nclass Dimensionality(Enum):\n    TWO_DIMENSIONAL = \"2D\"\n    THREE_DIMENSIONAL = \"3D\"",
         "enum": [
           "2D",
           "3D"
@@ -1689,7 +1689,7 @@
               "type": "number",
               "format": "double"
             },
-            "description": "Where the load acts in the cross-section, from the member's axis:\n`[y, z]` along the member's local axes, in length units. Omitted or\n`[0, 0]`: on the axis, with the results of an engine before 0.2.139.\n\nA solve carries the load to the axis with the moment `arm × load` per\nunit length: a torque for the part of the load across the member, a\nbending moment for the part along it. A buckling analysis also counts\nthe load's height above the shear centre, along the load: a load that\npoints at the shear centre pushes the twist on, one that points away\nfrom it holds it back. A member without bending stiffness takes the\nload on its axis. In a second-order solve the arm turns with the\nmember's chord, not with its twist. The steel check's `z_g` is its own\ninput.",
+            "description": "Where the load acts in the cross-section, from the member's axis:\n`[y, z]` along the member's local axes, in length units. Omitted or\n`[0, 0]`: on the axis.\n\nA solve carries the load to the axis with the moment `arm × load` per\nunit length: a torque for the part of the load across the member, a\nbending moment for the part along it. A buckling analysis also counts\nthe load's height above the shear centre, along the load: a load that\npoints at the shear centre pushes the twist on, one that points away\nfrom it holds it back. A member without bending stiffness takes the\nload on its axis. In a second-order solve the arm turns with the\nmember's chord, not with its twist. The steel check's `z_g` is its own\ninput.",
             "maxItems": 2,
             "minItems": 2
           },
@@ -3762,7 +3762,7 @@
       },
       "LoadCaseSolveFailure": {
         "type": "object",
-        "description": "A load case that failed its own second-order solve (`solve_loadcases` with a\nnonlinear order). It is absent from `ResultsBundle::loadcases`; the load\ncombinations are still solved, cold-started where this case would have fed\ntheir warm start. Until 0.2.70 one such failure aborted the whole analysis.",
+        "description": "A load case that failed its own second-order solve (`solve_loadcases` with a\nnonlinear order). It is absent from `ResultsBundle::loadcases`; the load\ncombinations are still solved, cold-started where this case would have fed\ntheir warm start.",
         "required": [
           "load_case_id",
           "name",
@@ -4394,7 +4394,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Connector **design capacities** — the connection's rated shear, moment and\nbimoment resistance (e.g. an EN 15512 beam-end-connector test value).\n\n**The solver does not read these, deliberately.** They are inputs to code\nchecking, not to the analysis: a capacity is a resistance to compare a\ndemand against, not a stiffness. Nothing here caps, redistributes or warns\n— a hinge carrying a capacity solves exactly as one without.\n\nTo express a connector that actually *stops taking moment* during the\nsolve, give it a [`crate::models::moment_rotation::MomentRotationCurve`]\nwith `end: Yielding`; that is the analysis-side feature and it is\nunrelated to these fields.\n\nNot yet reachable from a unity check either: `QuantitySource` can read a\n`Section` or `Material` property but has no hinge source, so a check\ncannot name one of these today. That is the work these fields are waiting\non — see `Feedback_Folder/member-hinge-secant-state-and-damping/`.\n\nUnits follow the model's own (normalized to SI internally, like every\nother force/moment quantity)."
+            "description": "Connector **design capacities** — the connection's rated shear, moment and\nbimoment resistance (e.g. an EN 15512 beam-end-connector test value).\n\n**The solver does not read these, deliberately.** They are inputs to code\nchecking, not to the analysis: a capacity is a resistance to compare a\ndemand against, not a stiffness. Nothing here caps, redistributes or warns\n— a hinge carrying a capacity solves exactly as one without.\n\nTo express a connector that actually *stops taking moment* during the\nsolve, give it a [`crate::models::moment_rotation::MomentRotationCurve`]\nwith `end: Yielding`; that is the analysis-side feature and it is\nunrelated to these fields.\n\nNo unity check can read them either: `QuantitySource` reads a `Section`\nor `Material` property and has no hinge source.\n\nUnits follow the model's own (normalized to SI internally, like every\nother force/moment quantity)."
           },
           "max_tension_vy": {
             "type": [
@@ -4960,7 +4960,7 @@
           },
           "signed": {
             "type": "boolean",
-            "description": "When `true`, the curve is driven by the SIGNED force, so tension and\ncompression can have different stiffness (points may span negative\nforce). When `false` (default), the curve is driven by `|force|`\n(symmetric in tension/compression — the legacy behaviour)."
+            "description": "When `true`, the curve is driven by the SIGNED force, so tension and\ncompression can have different stiffness (points may span negative\nforce). When `false` (default), the curve is driven by `|force|`\n(symmetric in tension/compression)."
           }
         },
         "additionalProperties": false
@@ -5028,7 +5028,7 @@
               },
               {
                 "$ref": "#/components/schemas/EigenLoadRef",
-                "description": "Load state at which force-dependent stiffness is linearized: with a\nreference, StiffnessCurve supports and member hinges enter the modal\nK at their secant under this load (and tension/compression members at\nthat load's engagement state) instead of at force = 0. A column base\nplate is nearly rigid under load but nearly pinned unloaded — the\nloaded state is usually the one whose frequencies matter. Omitted:\nthe historical zero-force linearization."
+                "description": "Load state at which force-dependent stiffness is linearized: with a\nreference, StiffnessCurve supports and member hinges enter the modal\nK at their secant under this load (and tension/compression members at\nthat load's engagement state) instead of at force = 0. A column base\nplate is nearly rigid under load but nearly pinned unloaded — the\nloaded state is usually the one whose frequencies matter. Omitted:\nat force = 0."
               }
             ]
           },
@@ -5094,7 +5094,7 @@
           },
           "displacements": {
             "type": "object",
-            "description": "Mode shape: per-node displacement pattern, normalized so the largest\ntranslational component is 1 model length unit (1 mm in a mm model);\nrotations in radians belong to that translation. Before 0.2.105 the\nrotations were those of a 1 m translation in every unit system.\nA mode in which no node moves has a largest rotation of 1 rad instead.",
+            "description": "Mode shape: per-node displacement pattern, normalized so the largest\ntranslational component is 1 model length unit (1 mm in a mm model);\nrotations in radians belong to that translation.\nA mode in which no node moves has a largest rotation of 1 rad instead.",
             "additionalProperties": {
               "$ref": "#/components/schemas/NodeDisplacement"
             },
@@ -5146,7 +5146,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Period `T = 1 / f` (s), or `null` for a **rigid-body mode**.\n\nA free-free structure has zero-frequency modes whose period is infinite, and\nJSON has no `Infinity`. This was an `f64` until 0.2.56, so the serializer\nwrote `null` into a field that could not deserialize it and the engine\nemitted documents it could not read back."
+            "description": "Period `T = 1 / f` (s), or `null` for a **rigid-body mode**.\n\nA free-free structure has zero-frequency modes whose period is infinite, and\nJSON has no `Infinity`."
           }
         }
       },
@@ -5602,7 +5602,7 @@
       },
       "NodeForces": {
         "type": "object",
-        "description": "A 6-DOF force/moment set (plus warping bimoment) in a given frame (global or\nmember-local, set by the field that owns it). Axial is tension-positive.",
+        "description": "A 6-DOF force/moment set (plus warping bimoment) in a given frame (global or\nmember-local, set by the field that owns it). Of a member these are the forces\non it, so in its local frame tension is a negative `fx` at its start, along it\n(`section_forces`, `internal_force_series`) and in its envelopes, and a positive\n`fx` at its end.",
         "required": [
           "fx",
           "fy",
@@ -5620,7 +5620,7 @@
           "fx": {
             "type": "number",
             "format": "double",
-            "description": "Axial force (tension-positive)."
+            "description": "Force along the x axis: a member's axial force, with the sign given above."
           },
           "fy": {
             "type": "number",
@@ -5728,7 +5728,7 @@
       },
       "NonlinearMethod": {
         "type": "string",
-        "description": "Controls the nonlinear formulation used for second-order analysis.\n\n- **PDelta**: Total-Lagrangian P-Δ.  Geometric stiffness is added to the\n  original-frame elastic stiffness. This is the approach used by most\n  commercial solvers.  Accurate for moderate\n  rotations (< ~10°) but increasingly approximate for larger rotations.\n\n- **Corotational** (default): Load-incremental corotational Newton-Raphson.\n  The element frame tracks the deformed geometry, so internal forces and\n  equilibrium are self-consistent even for large rotations (> 15°).\n  For small rotations the results converge to P-Delta.\n\nPython:\nclass NonlinearMethod(Enum):\n    P_DELTA = \"P_DELTA\"\n    COROTATIONAL = \"COROTATIONAL\"",
+        "description": "Controls the nonlinear formulation used for second-order analysis.\n\n- **PDelta**: Total-Lagrangian P-Δ.  Geometric stiffness is added to the\n  original-frame elastic stiffness.  Accurate for moderate rotations\n  (< ~10°) but increasingly approximate for larger ones.\n\n- **Corotational** (default): Load-incremental corotational Newton-Raphson.\n  The element frame tracks the deformed geometry, so internal forces and\n  equilibrium are self-consistent even for large rotations (> 15°).\n  For small rotations the results converge to P-Delta.\n\nPython:\nclass NonlinearMethod(Enum):\n    P_DELTA = \"P_DELTA\"\n    COROTATIONAL = \"COROTATIONAL\"",
         "enum": [
           "P_DELTA",
           "COROTATIONAL"
@@ -5824,7 +5824,7 @@
       },
       "PdeltaFormulation": {
         "type": "string",
-        "description": "Controls the geometric stiffness (K_g) formulation for P-Delta analysis.\n\n- **Consistent** (default): Full Przemieniecki K_g with 6/5·P/L translation\n  terms, bending-axial rotational coupling (P/10, PL/15, PL/30), and\n  Wagner torsion.  Most accurate near buckling and for lateral-torsional\n  stability; captures both global P-Δ and local P-δ effects.\n\n- **Simplified**: Diagonal P/L terms for transverse translations only —\n  no rotational coupling, no Wagner torsion.  Matches the P-Delta\n  formulation used by most commercial solvers.\n  Captures global P-Δ (sway) but not local P-δ (member curvature).\n\nPython:\nclass PdeltaFormulation(Enum):\n    CONSISTENT = \"CONSISTENT\"\n    SIMPLIFIED = \"SIMPLIFIED\"",
+        "description": "Controls the geometric stiffness (K_g) formulation for P-Delta analysis.\n\n- **Consistent** (default): Full Przemieniecki K_g with 6/5·P/L translation\n  terms, bending-axial rotational coupling (P/10, PL/15, PL/30), and\n  Wagner torsion.  Most accurate near buckling and for lateral-torsional\n  stability; captures both global P-Δ and local P-δ effects.\n\n- **Simplified**: Diagonal P/L terms for transverse translations only —\n  no rotational coupling, no Wagner torsion.\n  Captures global P-Δ (sway) but not local P-δ (member curvature).\n\nPython:\nclass PdeltaFormulation(Enum):\n    CONSISTENT = \"CONSISTENT\"\n    SIMPLIFIED = \"SIMPLIFIED\"",
         "enum": [
           "CONSISTENT",
           "SIMPLIFIED"
@@ -5832,7 +5832,7 @@
       },
       "PdeltaMode": {
         "type": "string",
-        "description": "Controls the P-Delta amplification strategy.\n\n- **Full** (default): All 3D translational directions are amplified by\n  geometric stiffness.  Most rigorous for general 3D structures.\n\n- **InPlaneOnly**: Automatically detects the structural plane from the\n  model's bounding box and suppresses P-Delta amplification in the\n  thinnest (out-of-plane) direction.  Matches the in-plane-only sway\n  approach used by most commercial solvers.\n  If the model is truly 3D (all three axes have similar extent), no\n  axis is suppressed.\n\nPython:\nclass PdeltaMode(Enum):\n    FULL = \"FULL\"\n    IN_PLANE_ONLY = \"IN_PLANE_ONLY\"",
+        "description": "Controls the P-Delta amplification strategy.\n\n- **Full** (default): All 3D translational directions are amplified by\n  geometric stiffness.  Most rigorous for general 3D structures.\n\n- **InPlaneOnly**: Automatically detects the structural plane from the\n  model's bounding box and suppresses P-Delta amplification in the\n  thinnest (out-of-plane) direction, so only sway in the plane counts.\n  If the model is truly 3D (all three axes have similar extent), no\n  axis is suppressed.\n\nPython:\nclass PdeltaMode(Enum):\n    FULL = \"FULL\"\n    IN_PLANE_ONLY = \"IN_PLANE_ONLY\"",
         "enum": [
           "FULL",
           "IN_PLANE_ONLY"
@@ -8266,7 +8266,7 @@
               },
               {
                 "$ref": "#/components/schemas/EigenLoadRef",
-                "description": "Load state at which force-dependent stiffness is linearized: with a\nreference, StiffnessCurve supports and member hinges enter the seismic\neigen K at their secant under this load (and tension/compression\nmembers at that load's engagement state) instead of at force = 0 —\ntypically the gravity state whose base plates are engaged. Omitted:\nthe historical zero-force linearization."
+                "description": "Load state at which force-dependent stiffness is linearized: with a\nreference, StiffnessCurve supports and member hinges enter the seismic\neigen K at their secant under this load (and tension/compression\nmembers at that load's engagement state) instead of at force = 0 —\ntypically the gravity state whose base plates are engaged. Omitted:\nat force = 0."
               }
             ]
           },
@@ -9558,7 +9558,7 @@
           },
           "signed": {
             "type": "boolean",
-            "description": "When `true`, the curve is driven by the SIGNED reaction, so tension and\ncompression can have different stiffness (points may span negative\nforce). When `false` (default), the curve is driven by `|force|`\n(symmetric — the legacy behaviour)."
+            "description": "When `true`, the curve is driven by the SIGNED reaction, so tension and\ncompression can have different stiffness (points may span negative\nforce). When `false` (default), the curve is driven by `|force|`\n(symmetric)."
           }
         },
         "additionalProperties": false

@@ -111,7 +111,7 @@ function sandboxRecipe(a: SolveInBrowserArgs) {
         ];
   return {
     when: "You can run Python with internet access (Claude's code execution, a terminal): solve there and quote the numbers in the chat.",
-    steps: ['pip install "FERS>=0.2"', source, run, ...resize],
+    steps: ['pip install "FERS>=1.0"', source, run, ...resize],
     ...(inline ? { model: JSON.parse(a.modelJson!) as unknown } : {}),
   };
 }
