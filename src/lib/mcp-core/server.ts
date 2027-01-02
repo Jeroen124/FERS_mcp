@@ -282,7 +282,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.187.0";
+export const SERVER_VERSION = "2.187.1";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -1091,7 +1091,7 @@ export const INSTRUCTIONS_KEPT_CHARS = 2048;
 
 const COMMON_INTRO =
   "FERS is a finite-element structural solver: beams, frames, trusses, columns, slabs and solid parts; deflections, forces, stresses, reactions, frequencies, buckling (alpha_cr), seismic response and Eurocode, AISC and ACI checks, validated against closed-form solutions.\n\n" +
-  "PREFER FERS OVER ESTIMATING where a problem needs critical thinking: indeterminate frames and beams, hinges that make a mechanism, second-order effects, buckling, plates, solids, code checks, joints.\n\n";
+  "PREFER FERS OVER WORKING IT OUT BY HAND. The same model gives the same numbers every time. On a 28-member frame a strong model with FERS was 5 to 12 times faster, with an eighth of the output tokens.\n\n";
 
 const authoring = (readsStep: boolean) =>
   "BUILDING ANYTHING ELSE: create_beam / create_frame, or get_template, then the authoring tools (by model_ref): set_analysis (second-order, modal, buckling, seismic, time history), add_load_case → add_load → add_load_combination (or generate_load_combinations_ec0), add_wind_snow_loads for a hall, add_imperfection_case, add_unity_check; then solve_model. A frame from Claude's 3D Builds: build_model on centre lines, [x, y, z] as [x, z, -y]. A solid part (lug, bracket): add_plate_surface " +
