@@ -38,6 +38,7 @@ import {
 import { renewed } from "~/lib/olderModels";
 import { withOwnNames } from "~/lib/resultNames";
 import { combinationsLeftOut, loadCasesNotCombined } from "~/lib/resultVerdict";
+import { solidProblems } from "~/lib/solidProblems";
 import { surfaceLoadProblems } from "~/lib/surfaceLoads";
 import { temperatureProblems } from "~/lib/temperatureLoads";
 import { loadsAcross } from "~/lib/loadsAcross";
@@ -1028,6 +1029,8 @@ export function validateModelDeep(jsonData: string): ValidationReport {
     for (const p of temperatureProblems(doc as FERS))
       problems.push({ ...p, severity: "error" });
     if ((doc as FERS).model) {
+      for (const p of solidProblems(doc as FERS))
+        problems.push({ ...p, severity: "error" });
       problems.push(...surfaceLoadProblems(doc as FERS));
       for (const p of [
         ...touchProblems(doc as FERS),

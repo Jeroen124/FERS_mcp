@@ -36,6 +36,9 @@ export type BeamSummary =
   | AiscSummary
   | AciSummary;
 import { NO_RULE } from "~/lib/checkTrace";
+import { isEndless } from "~/lib/resultVerdict";
+import { wayToFit, type SolidSetDigest } from "~/lib/mcpSolidResults";
+import { getPressureScaleFactor } from "~/utils/unit-conversion-functions";
 import {
   type BucklingRun,
   byteSize,
@@ -101,7 +104,7 @@ interface TraceStep {
 }
 
 const r3 = (x: unknown): number | null =>
-  typeof x === "number" && Number.isFinite(x)
+  typeof x === "number" && Number.isFinite(x) && !isEndless(x)
     ? Math.round(x * 1000) / 1000
     : null;
 
@@ -111,6 +114,11 @@ function governingRule(trace: TraceStep[] | undefined): string | null {
   const steps = trace ?? [];
   const gov = steps.find((s) => s.label === "Governing");
   if (typeof gov?.formula === "string" && gov.formula) return gov.formula;
+  // A Generic check has one rule; its other steps are the values that go into it.
+  const [demand, capacity] = ["Demand", "Capacity"].map(
+    (label) => steps.find((s) => s.label === label)?.formula,
+  );
+  if (demand && capacity) return `${demand} ≤ ${capacity}`;
   let best: TraceStep | undefined;
   for (const s of steps) {
     if (typeof s.value !== "number" || !s.label || NO_RULE.has(s.label))
@@ -207,7 +215,9 @@ export function summarizeAgentLinkResults(
     units: {
       length: opts.units?.length ?? "m",
       force: opts.units?.force ?? "N",
-      ...(digest.stress_convention || digest.plate_convention
+      ...(digest.stress_convention ||
+      digest.plate_convention ||
+      digest.solid_convention
         ? { stress: opts.units?.stress ?? "Pa" }
         : {}),
     },
@@ -243,11 +253,13 @@ export function agentLinkAnswer(posted: unknown, max: number): unknown {
 /**
  * The summary of a solve the engine refused as a whole: no numbers, and a
  * verdict that says why. Without it the chat that made the link heard nothing
- * and get_results kept answering "waiting" (until 2026-12-13).
+ * and get_results kept answering "waiting" (until 2026-12-13). `refusal` is
+ * the engine's own text, where `message` is written for the reader of a page.
  */
 export function failedSolveSummary(
   message: string,
   solveJson: string,
+  refusal = message,
 ): AgentLinkSummary {
   const { units } = summaryContextOf(solveJson);
   let hasChecks = false;
@@ -261,7 +273,10 @@ export function failedSolveSummary(
   }
   return {
     ...summarizeAgentLinkResults({}, { units }),
-    verdict: failedSolveVerdict(message, hasChecks),
+    verdict: failedSolveVerdict(
+      [message, wayToFit(refusal)].filter(Boolean).join(" "),
+      hasChecks,
+    ),
   };
 }
 
@@ -339,7 +354,7 @@ const FORCE_TO_N: Record<string, number> = {
 };
 
 export interface PeakValue {
-  /** Already converted for display: mm, kN·m and kN when the units are known. */
+  /** Already converted for display: mm, kN·m, kN and N/mm² when the units are known. */
   value: number;
   unit: string;
   at: string | null;
@@ -351,11 +366,91 @@ export interface LinkHeadline {
   stop: string | null;
   /** Those that fail first, then those without a verdict: few of them are shown. */
   checks: LinkCheckSummary[];
-  /** `along`: `at` is a member, and this is how far along it (0 to 1). */
-  displacement: (PeakValue & { along?: number }) | null;
+  /** `along`: `at` is a member, and this is how far along it (0 to 1). `onSolid`: it is a place on a body. */
+  displacement: (PeakValue & { along?: number; onSolid?: true }) | null;
   moment: PeakValue | null;
+  /**
+   * The greatest von Mises stress of the solid bodies away from sharp places. `off`: how far it may
+   * be off; `timesDefault`: how many times too large the elements there are.
+   */
+  stress?: PeakValue & { off?: number; timesDefault?: number };
+  /** The greatest force of each support of the solid bodies. */
+  reactions?: PeakValue[];
   /** The gravest first, whether the numbers may be used or not: few of them are shown. */
   warnings: string[];
+}
+
+const MAX_REACTIONS_SHOWN = 4;
+
+/** What the card shows of solid bodies; undefined where the model has none. */
+function solidHeadline(
+  sets: Record<string, Record<string, unknown>>,
+  units: AgentLinkSummary["units"],
+): Pick<LinkHeadline, "displacement" | "stress" | "reactions"> | undefined {
+  const bodies = Object.entries(sets).flatMap(([result, set]) =>
+    Object.entries((set as Partial<SolidSetDigest>).solid_bodies ?? {}).map(
+      ([id, body]) => ({ result, id, body }),
+    ),
+  );
+  if (!bodies.length) return undefined;
+  const isOnlyOne = new Set(bodies.map(({ id }) => id)).size === 1;
+  const place = (id: string, faces: number[] | undefined, before = "") =>
+    `${before}${faces?.length ? `face${faces.length > 1 ? "s" : ""} ${faces.join(", ")}` : "inside the body"}${isOnlyOne ? "" : ` of solid ${id}`}`;
+  const greatest = (key: "von_mises" | "displacement") =>
+    bodies.reduce((a, b) => (b.body[key].value > a.body[key].value ? b : a));
+
+  const toMm = LENGTH_TO_M[units.length];
+  const toN = FORCE_TO_N[units.force];
+  const moved = greatest("displacement");
+  const stressed = greatest("von_mises");
+  const peak = stressed.body.von_mises;
+  const toStress = getPressureScaleFactor(units.stress ?? "Pa") / 1e6;
+
+  const held = new Map<string, PeakValue>();
+  for (const { result, id, body } of bodies)
+    for (const [support, reaction] of Object.entries(body.reactions ?? {})) {
+      const force = Math.hypot(
+        reaction.fx ?? 0,
+        reaction.fy ?? 0,
+        reaction.fz ?? 0,
+      );
+      const key = `${id} ${support}`;
+      if (held.has(key) && held.get(key)!.value >= force) continue;
+      held.set(key, {
+        value: force,
+        unit: units.force,
+        at: reaction.on_faces
+          ? place(id, reaction.on_faces, `support ${support} on `)
+          : `support ${support}`,
+        result,
+      });
+    }
+  const reactions = [...held.values()]
+    .sort((a, b) => b.value - a.value)
+    .slice(0, MAX_REACTIONS_SHOWN)
+    .map((row) =>
+      toN ? { ...row, value: (row.value * toN) / 1000, unit: "kN" } : row,
+    );
+  return {
+    displacement: {
+      value: moved.body.displacement.value * (toMm ? toMm / 0.001 : 1),
+      unit: toMm ? "mm" : units.length,
+      at: place(moved.id, moved.body.displacement.faces),
+      onSolid: true,
+      result: moved.result,
+    },
+    stress: {
+      value: peak.value * toStress,
+      ...(peak.mesh_error ? { off: peak.mesh_error * toStress } : {}),
+      ...(peak.elements_times_default
+        ? { timesDefault: peak.elements_times_default }
+        : {}),
+      unit: "N/mm²",
+      at: place(stressed.id, peak.faces),
+      result: stressed.result,
+    },
+    ...(reactions.length ? { reactions } : {}),
+  };
 }
 
 /** A model's warning goes before the solver's, but these say less of the numbers. */
@@ -460,6 +555,9 @@ export function linkHeadline(s: AgentLinkSummary): LinkHeadline {
       ? combos
       : ((s.load_cases ?? {}) as Record<string, Record<string, unknown>>);
 
+  const solids = solidHeadline(sets, s.units);
+  if (solids) return { stop: null, checks, moment: null, warnings, ...solids };
+
   let displacement: LinkHeadline["displacement"] = null;
   let moment: PeakValue | null = null;
   for (const [name, res] of Object.entries(sets)) {
@@ -544,11 +642,18 @@ export function leftOpen(c: LinkCheckSummary): string | null {
   return left.length > 0 ? notCheckedText(left) : null;
 }
 
-/** "node 4", or "member 2, 50% along": where the headline displacement is. */
+/** What to say beside a stress of elements that are far too large for it. */
+export function tooLow(stress: LinkHeadline["stress"]): string | null {
+  return stress?.timesDefault
+    ? `The elements are ${stress.timesDefault} times the default size, so it can be 10 to 30 % too low.`
+    : null;
+}
+
+/** "node 4", "member 2, 50% along" or "face 7": where the headline displacement is. */
 export function displacementPlace(
   d: NonNullable<LinkHeadline["displacement"]>,
 ): string | null {
-  if (d.at === null) return null;
+  if (d.at === null || d.onSolid) return d.at;
   return d.along === undefined
     ? `node ${d.at}`
     : `member ${d.at}, ${Math.round(d.along * 100)}% along`;

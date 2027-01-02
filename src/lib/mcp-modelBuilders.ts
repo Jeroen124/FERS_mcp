@@ -31,6 +31,8 @@ import type {
   MaterialFamily,
   SectionReinforcement,
 } from "~/types";
+import type FERS from "~/types/extendedFERS";
+import { describeSolids } from "./solidWords";
 import { solveAssumptions } from "./solveAssumptions";
 import { expansionPerCelsius } from "./thermalExpansion";
 
@@ -1105,7 +1107,7 @@ export function describeModel(
       ? { member_ids: ranges }
       : { member_count: ids.length };
   };
-  return {
+  const frame = () => ({
     node_count: nodes.length,
     member_count: members.length,
     ...(listed
@@ -1132,6 +1134,11 @@ export function describeModel(
       ...(list(m.materials).length > 1 ? { material: s.material } : {}),
       ...(sections.length > 1 ? membersOf(s.id) : {}),
     })),
+  });
+  const solids = describeSolids(model as unknown as FERS);
+  return {
+    ...(nodes.length || !list(m.solid_bodies).length ? frame() : {}),
+    ...solids,
     materials: materialRows(list(m.materials)),
     load_cases: list(a.load_cases).map((c) => ({ id: c.id, name: c.name })),
     load_combinations: list(a.load_combinations).map((c) => ({

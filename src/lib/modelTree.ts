@@ -51,6 +51,10 @@ export const getScissorHinges = (data: FERS) => data.model.scissor_hinges ?? [];
 export const getShapePaths = (data: FERS) => data.model.shape_paths ?? [];
 export const getPlateSurfaces = (data: FERS) => data.model.plate_surfaces ?? [];
 export const getPlateElements = (data: FERS) => data.model.plate_elements ?? [];
+// The same list at every render: the scene lays its shadows anew for another one.
+const NO_SOLIDS: readonly never[] = [];
+export const getSolidBodies = (data: FERS) =>
+  data.model.solid_bodies ?? (NO_SOLIDS as never[]);
 export const getWorkAxes = (data: FERS) =>
   data.model.workspace?.work_axes ?? [];
 export const getWorkPlanes = (data: FERS) =>

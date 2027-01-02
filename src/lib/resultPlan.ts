@@ -13,9 +13,10 @@
  * ({@link loadResultSet}): read back from the solver that still holds the
  * solve, or else by solving that set alone ({@link detailModel}).
  */
-import type { NodeDisplacement, Results } from "~/types";
+import type { NodeDisplacement, Results, SolidBody } from "~/types";
 
 import type { ResultBlock } from "./mcpResults";
+import { placesOnOutside } from "./solid/model";
 
 export type ResultPlan = "full" | "lean";
 
@@ -25,6 +26,9 @@ export type ResultPlan = "full" | "lean";
  * always did.
  */
 export const LEAN_FROM_MEMBER_SETS = 25_000;
+
+/** The same for solids, in places on their outside: some 90 bytes of JSON each. */
+export const LEAN_FROM_PLACE_SETS = 1_000_000;
 
 /** What every result set keeps in a lean solve. */
 export const LEAN_BLOCKS: readonly ResultBlock[] = [
@@ -39,7 +43,10 @@ interface Named {
 }
 
 interface PlannedModel {
-  model?: { members?: unknown[] | null } | null;
+  model?: {
+    members?: unknown[] | null;
+    solid_bodies?: SolidBody[] | null;
+  } | null;
   analysis?: {
     options?: { solve_loadcases?: boolean | null } | null;
     load_cases?: Named[] | null;
@@ -60,7 +67,13 @@ export function resultSetCount(model: PlannedModel): number {
 
 export function planResults(model: PlannedModel): ResultPlan {
   const members = model.model?.members?.length ?? 0;
-  return members * resultSetCount(model) >= LEAN_FROM_MEMBER_SETS
+  const places = (model.model?.solid_bodies ?? []).reduce(
+    (sum, body) => sum + placesOnOutside(body),
+    0,
+  );
+  const sets = resultSetCount(model);
+  return members * sets >= LEAN_FROM_MEMBER_SETS ||
+    places * sets >= LEAN_FROM_PLACE_SETS
     ? "lean"
     : "full";
 }

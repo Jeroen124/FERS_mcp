@@ -23,6 +23,10 @@ export const isQuickChecksCarrier = (check: unknown): boolean =>
   check !== null &&
   (check as Rec).check_id === QUICK_CHECKS_CARRIER_ID;
 
+/** The solver writes a demand against no capacity as the largest number there is. */
+export const isEndless = (utilization: number): boolean =>
+  utilization >= Number.MAX_VALUE;
+
 export type VerdictCode =
   | "mechanism"
   | "solver_errors"
@@ -120,6 +124,7 @@ const ENTITY_NOUN: Record<string, string> = {
   plate_element_id: "plate element",
   plate_surface_id: "plate surface",
   node_id: "node",
+  solid_body_id: "solid body",
 };
 // The engine reads enum values in any case and with or without separators.
 const flat = (x: unknown) =>
@@ -331,9 +336,11 @@ function checkReason(
     return {
       code: "check_fails",
       message:
-        typeof util === "number"
-          ? `${label}: utilization ${util.toFixed(3)}`
-          : `${label} is Red`,
+        typeof util !== "number"
+          ? `${label} is Red`
+          : isEndless(util)
+            ? `${label}: utilization without an end${gov.capacity === 0 ? ", for the capacity is 0" : ""}`
+            : `${label}: utilization ${util.toFixed(3)}`,
     };
   }
   const undecided = (message: string): VerdictReason => ({

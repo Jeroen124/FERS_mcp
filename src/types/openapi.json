@@ -7,7 +7,7 @@
       "name": "PolyForm-Strict-1.0.0",
       "url": "https://polyformproject.org/licenses/strict/1.0.0"
     },
-    "version": "0.2.186"
+    "version": "0.2.187"
   },
   "paths": {},
   "components": {
@@ -397,7 +397,7 @@
           },
           "enable_self_weight": {
             "type": "boolean",
-            "description": "When true, the engine generates self-weight (dead load) for every member\nfrom its material density and cross-sectional area, and for every plate\nfrom its density and thickness, collected into a self-weight load case\n(see `self_weight_load_case_id`).  Cable members\ncarry their weight intrinsically in the catenary formulation and are\ntherefore excluded from the generated self-weight load.\nA load combination carries self-weight only if it includes that load\ncase. When the model has combinations and none of them does, every\ncombination carries the warning `self_weight_not_in_combinations`.",
+            "description": "When true, the engine generates self-weight (dead load) for every member\nfrom its material density and cross-sectional area, for every plate\nfrom its density and thickness, and for every solid body from its density\nand volume, collected into a self-weight load case\n(see `self_weight_load_case_id`).  Cable members\ncarry their weight intrinsically in the catenary formulation and are\ntherefore excluded from the generated self-weight load.\nA load combination carries self-weight only if it includes that load\ncase. When the model has combinations and none of them does, every\ncombination carries the warning `self_weight_not_in_combinations`.",
             "default": false
           },
           "gravity_direction": {
@@ -412,7 +412,7 @@
           "gravity_factor": {
             "type": "number",
             "format": "double",
-            "description": "Signed gravitational acceleration magnitude in **m/s² (SI)**, the same in\nevery unit system (it is NOT rescaled with the model's length unit).\nDefault `-9.81`.  Self-weight per unit length is\n`w = density · area · |gravity_factor|` applied along `gravity_direction`\n(a plate: `density · thickness · |gravity_factor|` per unit area),\nand a member `weight` override maps to modal mass as `weight / |gravity_factor|`.",
+            "description": "Signed gravitational acceleration magnitude in **m/s² (SI)**, the same in\nevery unit system (it is NOT rescaled with the model's length unit).\nDefault `-9.81`.  Self-weight per unit length is\n`w = density · area · |gravity_factor|` applied along `gravity_direction`\n(a plate: `density · thickness · |gravity_factor|` per unit area, a solid body:\n`density · |gravity_factor|` per unit volume),\nand a member `weight` override maps to modal mass as `weight / |gravity_factor|`.",
             "default": -9.81
           },
           "include_member_deflected_shape": {
@@ -500,7 +500,7 @@
             "items": {
               "$ref": "#/components/schemas/ResultBlock"
             },
-            "description": "Whitelist of result blocks to emit. `None`/absent (default) = full output\n(backward compatible). When present, only the listed blocks are emitted:\nscalar force/displacement blocks are omitted from member results; list/map\nblocks (`section_forces`, `internal_force_series`, `displacement_nodes`,\n`reaction_nodes`) are emitted empty. Applies to load cases and load\ncombinations alike. Unity checks, `summary`, `solver_diagnostics`,\n`errors_and_warnings`, plate/modal/buckling/seismic/time-history results and\n`report_html` are never filtered, and unity checks always evaluate on the\nfull results (the filter is applied after them, just before\nserialization). `member_displacements` stays governed solely by\n`include_member_deflected_shape`. An empty list is a maximal strip."
+            "description": "Whitelist of result blocks to emit. `None`/absent (default) = full output\n(backward compatible). When present, only the listed blocks are emitted:\nscalar force/displacement blocks are omitted from member results; list/map\nblocks (`section_forces`, `internal_force_series`, `displacement_nodes`,\n`reaction_nodes`, and of a solid body `displacements` and `stresses`) are\nemitted empty. Applies to load cases and load combinations alike. Unity checks, `summary`, `solver_diagnostics`,\n`errors_and_warnings`, plate/modal/buckling/seismic/time-history results and\n`report_html` are never filtered, and unity checks always evaluate on the\nfull results (the filter is applied after them, just before\nserialization). `member_displacements` stays governed solely by\n`include_member_deflected_shape`. An empty list is a maximal strip."
           },
           "result_requests": {
             "type": [
@@ -2529,6 +2529,27 @@
           },
           {
             "type": "object",
+            "required": [
+              "solid_body_id",
+              "type"
+            ],
+            "properties": {
+              "solid_body_id": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "SolidBody"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
             "description": "A column or point support under a slab (punching: EN 1992-1-1 §6.4,\nACI 318-19 §22.6).",
             "required": [
               "node_id",
@@ -2723,6 +2744,47 @@
                 "type": "string",
                 "enum": [
                   "PlateElements"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Solid bodies, for a `Generic` check.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "AllSolids"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "ids",
+              "type"
+            ],
+            "properties": {
+              "ids": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "minItems": 1
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "SolidBodies"
                 ]
               }
             },
@@ -3567,7 +3629,7 @@
       },
       "LoadCase": {
         "type": "object",
-        "description": "A named collection of loads (nodal, distributed, surface, member point loads/moments, plate pressures, temperature loads, imperfections).",
+        "description": "A named collection of loads (nodal, distributed, surface, member point loads/moments, plate pressures, loads on solids, temperature loads, imperfections).",
         "required": [
           "id",
           "name"
@@ -3654,6 +3716,13 @@
             "description": "EN 1990 quasi-permanent factor ψ2 of this case's action: the share that\ncreeps in the timber check, and the quasi-permanent load of the concrete\ncheck's crack width and deflection. ACI 318 reads it as the sustained\nshare of the load (§24.2.4). Omitted: 1.0.",
             "maximum": 1,
             "minimum": 0
+          },
+          "solid_loads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SolidLoad"
+            },
+            "default": []
           },
           "surface_loads": {
             "type": "array",
@@ -3950,7 +4019,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Coefficient of linear thermal expansion α, per degree of the model's\n`temperatureUnit`: steel 0.000012 per °C, or 0.0000065 per °F. A member or\nplate under a temperature load needs it; nothing else reads it.",
+            "description": "Coefficient of linear thermal expansion α, per degree of the model's\n`temperatureUnit`: steel 0.000012 per °C, or 0.0000065 per °F. A member, a\nplate or a solid under a temperature load needs it; nothing else reads it.",
             "maximum": 0.001,
             "minimum": -0.001
           },
@@ -5083,7 +5152,7 @@
       },
       "Model": {
         "type": "object",
-        "description": "The structural model: nodes, members, plates and their supporting\ndefinitions (materials, sections, supports, hinges, shape paths).",
+        "description": "The structural model: nodes, members, plates, solids and their supporting\ndefinitions (materials, sections, supports, hinges, shape paths).",
         "required": [
           "nodes",
           "members",
@@ -5172,6 +5241,14 @@
             "items": {
               "$ref": "#/components/schemas/ShapePath"
             },
+            "default": []
+          },
+          "solid_bodies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SolidBody"
+            },
+            "description": "Parts that are as thick as they are wide. A model with them has no members and\nno plates.",
             "default": []
           },
           "workspace": {
@@ -6565,14 +6642,14 @@
           },
           {
             "type": "object",
-            "description": "A nodal displacement of the entity (member end / governing node).",
+            "description": "A nodal displacement of the entity (member end / governing node). Of a solid body\nthe greatest on its outside; it has no rotations.",
             "required": [
               "Displacement"
             ],
             "properties": {
               "Displacement": {
                 "type": "object",
-                "description": "A nodal displacement of the entity (member end / governing node).",
+                "description": "A nodal displacement of the entity (member end / governing node). Of a solid body\nthe greatest on its outside; it has no rotations.",
                 "required": [
                   "component"
                 ],
@@ -6753,6 +6830,43 @@
                 "properties": {
                   "measure": {
                     "$ref": "#/components/schemas/PlateStressMeasure"
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "A stress of a solid body, anywhere in it or at some of its faces.",
+            "required": [
+              "SolidStress"
+            ],
+            "properties": {
+              "SolidStress": {
+                "type": "object",
+                "description": "A stress of a solid body, anywhere in it or at some of its faces.",
+                "required": [
+                  "measure"
+                ],
+                "properties": {
+                  "exclude_singularities": {
+                    "type": "boolean",
+                    "description": "Reads past the places where a finer mesh only makes a stress higher: at a\nsharp inner edge and where a support ends. Check those by hand.",
+                    "default": false
+                  },
+                  "faces": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "format": "int32",
+                      "minimum": 0
+                    },
+                    "description": "Only at these faces. Empty: the whole body.",
+                    "default": []
+                  },
+                  "measure": {
+                    "$ref": "#/components/schemas/SolidStressMeasure"
                   }
                 }
               }
@@ -7117,7 +7231,7 @@
       },
       "ResultBlock": {
         "type": "string",
-        "description": "Selectable result-block groups for [`AnalysisOptions::result_filter`].\nWire tokens are snake_case, mirroring the JSON result field names they govern.\n\nPython:\nclass ResultBlock(Enum):\n    LOCAL_ENVELOPES = \"local_envelopes\"\n    GLOBAL_ENVELOPES = \"global_envelopes\"\n    LOCAL_END_FORCES = \"local_end_forces\"\n    GLOBAL_END_FORCES = \"global_end_forces\"\n    SECTION_FORCES = \"section_forces\"\n    INTERNAL_FORCE_SERIES = \"internal_force_series\"\n    LOCAL_DISPLACEMENTS = \"local_displacements\"\n    NODE_DISPLACEMENTS = \"node_displacements\"\n    REACTIONS = \"reactions\"",
+        "description": "Selectable result-block groups for [`AnalysisOptions::result_filter`].\nWire tokens are snake_case, mirroring the JSON result field names they govern.\n\nPython:\nclass ResultBlock(Enum):\n    LOCAL_ENVELOPES = \"local_envelopes\"\n    GLOBAL_ENVELOPES = \"global_envelopes\"\n    LOCAL_END_FORCES = \"local_end_forces\"\n    GLOBAL_END_FORCES = \"global_end_forces\"\n    SECTION_FORCES = \"section_forces\"\n    INTERNAL_FORCE_SERIES = \"internal_force_series\"\n    LOCAL_DISPLACEMENTS = \"local_displacements\"\n    NODE_DISPLACEMENTS = \"node_displacements\"\n    REACTIONS = \"reactions\"\n    SOLID_FIELDS = \"solid_fields\"",
         "enum": [
           "local_envelopes",
           "global_envelopes",
@@ -7127,7 +7241,8 @@
           "internal_force_series",
           "local_displacements",
           "node_displacements",
-          "reactions"
+          "reactions",
+          "solid_fields"
         ]
       },
       "ResultComponent": {
@@ -7167,7 +7282,7 @@
         "properties": {
           "block": {
             "$ref": "#/components/schemas/ResultBlock",
-            "description": "The block to return. `section_forces` and `internal_force_series` have a\nvarying number of stations per member and cannot be requested."
+            "description": "The block to return. `section_forces` and `internal_force_series` have a\nvarying number of stations per member and cannot be requested, and no more can\n`solid_fields`, which is of no member and no node."
           },
           "components": {
             "type": "array",
@@ -7329,7 +7444,7 @@
       },
       "Results": {
         "type": "object",
-        "description": "Results for a single load case or combination: displacements, reactions, member and plate results.",
+        "description": "Results for a single load case or combination: displacements, reactions, member, plate and solid results.",
         "required": [
           "name",
           "result_type",
@@ -7388,6 +7503,17 @@
           },
           "result_type": {
             "$ref": "#/components/schemas/ResultType"
+          },
+          "solid_results": {
+            "type": "object",
+            "description": "By the id of the solid body. In the model's units from the start.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SolidResult"
+            },
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            }
           },
           "solver_diagnostics": {
             "$ref": "#/components/schemas/SolverDiagnostics",
@@ -7517,6 +7643,13 @@
               "$ref": "#/components/schemas/ResultSelection"
             },
             "description": "The results `analysis.options.result_requests` asked for, one entry per\nrequest and group of result sets. Present only when requests were given."
+          },
+          "solid_meshes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SolidMeshResult"
+            },
+            "description": "The elements the solver made of each of `model.solid_bodies`: where the values of\ntheir `solid_results` are."
           },
           "solve_failures": {
             "type": "array",
@@ -8517,6 +8650,665 @@
         },
         "additionalProperties": false
       },
+      "SolidBody": {
+        "type": "object",
+        "description": "A body that is as thick as it is wide, such as a lug, a bracket, a base plate or a\ncasting: its outside, what it is made of and what holds it. The solve divides it into\ntetrahedra of ten nodes. Solids are solved to first order, each body by itself and in a\nmodel without members and plates.",
+        "required": [
+          "id",
+          "material",
+          "points",
+          "triangles",
+          "triangle_faces"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "material": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Alike in every direction: G between E/3 and E/2.",
+            "minimum": 0
+          },
+          "mesh": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SolidMeshSettings"
+              }
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Vector3"
+            },
+            "description": "The points of the outside."
+          },
+          "supports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SolidSupport"
+            },
+            "default": []
+          },
+          "triangle_faces": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The number of the face that each triangle is of. A face is flat or bends without\nan edge in it, and is what a support, a load, a size and a check name. Draw a bend in\npieces that turn by 5 degrees or less: between larger ones small elements find an edge."
+          },
+          "triangles": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "description": "The outside in triangles that close all around: three places in `points` each,\ncounted from 0, counterclockwise seen from outside. Triangles that meet share\ntheir points. A closed surface inside the outer one is a hollow."
+          }
+        }
+      },
+      "SolidFacePeaks": {
+        "type": "object",
+        "description": "The greatest stresses at one face of a body.",
+        "required": [
+          "face",
+          "peaks"
+        ],
+        "properties": {
+          "face": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "peaks": {
+            "$ref": "#/components/schemas/SolidStressPeaks"
+          },
+          "peaks_elsewhere": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SolidStressPeaks",
+                "description": "The greatest away from the `singular_points`, when one of `peaks` is at one. Absent\nthen where every point of the face is one."
+              }
+            ]
+          }
+        }
+      },
+      "SolidFaceSize": {
+        "type": "object",
+        "required": [
+          "faces",
+          "size"
+        ],
+        "properties": {
+          "faces": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "minItems": 1
+          },
+          "size": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "SolidHold": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "On springs, in force per area and per length: `normal` square to the face,\n`tangential` along it.",
+            "required": [
+              "normal",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Springs"
+                ]
+              },
+              "normal": {
+                "type": "number",
+                "format": "double",
+                "minimum": 0
+              },
+              "tangential": {
+                "type": "number",
+                "format": "double",
+                "default": 0.0,
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Along the global axes that are true.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "X": {
+                "type": "boolean",
+                "default": false
+              },
+              "Y": {
+                "type": "boolean",
+                "default": false
+              },
+              "Z": {
+                "type": "boolean",
+                "default": false
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Axes"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Square to the face alone, which slides along itself, as on a smooth plate.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Sliding"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "As `Sliding`, for a flat face in the plane of symmetry of a part that is drawn by\nhalf: it may pull there.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Symmetry"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "In every direction, as where the part is welded to something far stiffer.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Fixed"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        ],
+        "description": "How a [`SolidSupport`] holds. Every kind pushes and pulls: nothing lifts off, and the\nresult warns where a `Sliding` or a `Springs` support would have to pull."
+      },
+      "SolidLoad": {
+        "type": "object",
+        "description": "A load on faces of a solid body.",
+        "required": [
+          "id",
+          "solid_body_id",
+          "faces",
+          "load"
+        ],
+        "properties": {
+          "faces": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "minItems": 1
+          },
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "load": {
+            "$ref": "#/components/schemas/SolidLoadKind"
+          },
+          "solid_body_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "SolidLoadKind": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Square to the faces everywhere, into the body where it is above zero. Force per\narea, in the model's force and length units (as a surface load).",
+            "required": [
+              "magnitude",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Pressure"
+                ]
+              },
+              "magnitude": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "One force, spread over the faces together. Spread evenly it acts in the middle of\ntheir area; `at` moves it to another point, and it is then spread as over a stiff\nplate on them.",
+            "required": [
+              "magnitude",
+              "direction",
+              "kind"
+            ],
+            "properties": {
+              "at": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Vector3"
+                  }
+                ]
+              },
+              "direction": {
+                "$ref": "#/components/schemas/Vector3"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Force"
+                ]
+              },
+              "magnitude": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "One moment about `direction`, spread as over a stiff plate on the faces.",
+            "required": [
+              "magnitude",
+              "direction",
+              "kind"
+            ],
+            "properties": {
+              "direction": {
+                "$ref": "#/components/schemas/Vector3"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Moment"
+                ]
+              },
+              "magnitude": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "The force of a pin or a bolt on the wall of its hole: it presses on the half that it\nis pushed against, most in the middle and nothing at the sides. On walls that lie\napart, as in the two cheeks of a fork, it presses alike per width: give each a pin of\nits own where you know what it takes. Of a part that is drawn by half, cut through\nthe hole and held there by a `Symmetry`, it is the force on that half.",
+            "required": [
+              "magnitude",
+              "direction",
+              "kind"
+            ],
+            "properties": {
+              "direction": {
+                "$ref": "#/components/schemas/Vector3"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Pin"
+                ]
+              },
+              "magnitude": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "additionalProperties": false
+          }
+        ],
+        "description": "What a [`SolidLoad`] does to its faces. `direction` gives a direction only: its length\ndoes not count."
+      },
+      "SolidMeshResult": {
+        "type": "object",
+        "description": "The elements that the solver made of a solid body, in the model's units: how many, and\nwhere the outside of the body is that its `solid_results` give values for.",
+        "required": [
+          "solid_body_id",
+          "size",
+          "default_size",
+          "element_count",
+          "node_count",
+          "volume",
+          "points",
+          "triangles",
+          "triangle_faces"
+        ],
+        "properties": {
+          "default_size": {
+            "type": "number",
+            "format": "double",
+            "description": "The size that FERS takes for this body by itself where that does not give too many\nelements. Much larger ones show too little stress."
+          },
+          "element_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "node_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Vector3"
+            },
+            "description": "The nodes on the outside."
+          },
+          "singular_points": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The places in `points` where the theory gives a stress without a limit, and those\nbeside them: at a sharp inner edge and where a support ends. Smaller elements only\nmake the stress higher there."
+          },
+          "size": {
+            "type": "number",
+            "format": "double",
+            "description": "The size of the elements away from what asks for smaller ones, given or chosen."
+          },
+          "solid_body_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "triangle_faces": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The number of the face that each of `triangles` is of."
+          },
+          "triangles": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "description": "The outside in triangles of six nodes, places in `points` counted from 0: three\ncorners counterclockwise seen from outside, then the middles of the first side\n(corner 0 to 1), the second and the third."
+          },
+          "volume": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "SolidMeshSettings": {
+        "type": "object",
+        "description": "How fine a body is divided.",
+        "properties": {
+          "face_sizes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SolidFaceSize"
+            },
+            "description": "Smaller elements where a stress has to be right: at a hole, in a fillet. A size above\nthat of the body changes nothing.",
+            "default": []
+          },
+          "size": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Length of an element's edges, away from what asks for smaller ones: a thin wall,\na bend, a sharp inner edge, the end of a support, a face with a size of its own.\nOmitted: from the volume and the outside.",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "SolidPeak": {
+        "type": "object",
+        "description": "The greatest of something in a body, and where.",
+        "required": [
+          "value",
+          "location",
+          "faces"
+        ],
+        "properties": {
+          "faces": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The faces that the place is on; none inside the body."
+          },
+          "location": {
+            "$ref": "#/components/schemas/NodeLocation"
+          },
+          "mesh_error": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "About how far `value` may be off because the elements there are too large for it, in\nthe unit of `value`: an estimate, from how much they disagree. Absent for a\ndisplacement and where the stress has no limit."
+          },
+          "singular": {
+            "type": "boolean",
+            "description": "It is a stress at one of the `singular_points`, or inside the body beside one.",
+            "default": false
+          },
+          "value": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "SolidResult": {
+        "type": "object",
+        "description": "What a solid body does under one load case or combination. Stresses are in the model's\n`pressureUnit`.",
+        "required": [
+          "solid_body_id",
+          "peaks",
+          "displacement",
+          "face_peaks",
+          "reactions"
+        ],
+        "properties": {
+          "displacement": {
+            "$ref": "#/components/schemas/SolidPeak"
+          },
+          "displacements": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "description": "Along X, Y and Z, at each of the `points` of the body's mesh. Empty when\n`result_filter` leaves `solid_fields` out."
+          },
+          "face_peaks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SolidFacePeaks"
+            }
+          },
+          "peaks": {
+            "$ref": "#/components/schemas/SolidStressPeaks",
+            "description": "The greatest stresses anywhere in the body."
+          },
+          "peaks_elsewhere": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SolidStressPeaks",
+                "description": "The greatest away from the `singular_points`, when one of `peaks` is at one."
+              }
+            ]
+          },
+          "reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReactionNodeResult"
+            },
+            "description": "Per support, what it does to the body: a force, and a moment about `location`, the\nmiddle of what it holds. `support_id` is the id of the [`SolidSupport`].\n\n[`SolidSupport`]: crate::models::solids::solidbody::SolidSupport"
+          },
+          "solid_body_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "stresses": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "description": "The stresses xx, yy, zz, xy, yz and zx in the global axes, tension above zero, at\neach of the `points` of the body's mesh. Empty when `result_filter` leaves\n`solid_fields` out."
+          }
+        }
+      },
+      "SolidStressMeasure": {
+        "type": "string",
+        "description": "A stress measure of a solid body: the greatest, for `PrincipalMin` the least.",
+        "enum": [
+          "VonMises",
+          "PrincipalMax",
+          "PrincipalMin"
+        ]
+      },
+      "SolidStressPeaks": {
+        "type": "object",
+        "required": [
+          "von_mises",
+          "principal_max",
+          "principal_min"
+        ],
+        "properties": {
+          "principal_max": {
+            "$ref": "#/components/schemas/SolidPeak",
+            "description": "The greatest principal stress: the most tension."
+          },
+          "principal_min": {
+            "$ref": "#/components/schemas/SolidPeak",
+            "description": "The least principal stress: the most compression, below zero."
+          },
+          "von_mises": {
+            "$ref": "#/components/schemas/SolidPeak"
+          }
+        }
+      },
+      "SolidSupport": {
+        "type": "object",
+        "description": "Holds a body at some of its faces.",
+        "required": [
+          "id",
+          "faces",
+          "hold"
+        ],
+        "properties": {
+          "faces": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "minItems": 1
+          },
+          "hold": {
+            "$ref": "#/components/schemas/SolidHold"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "shared_edge": {
+            "type": "boolean",
+            "description": "Holds only the edge that `faces` share, not the faces themselves.",
+            "default": false
+          }
+        }
+      },
       "SolveFailure": {
         "type": "object",
         "description": "A load combination that failed to solve (e.g. second-order non-convergence).\nFailed combinations are absent from `ResultsBundle::loadcombinations`, so a\nnon-empty failure list means the result set is INCOMPLETE. Consumers must\nsurface this: non-convergence is often the physical signature of\ninstability — i.e. exactly the governing case.",
@@ -8872,6 +9664,13 @@
             "description": "The change at the centroid, the same over the whole section or thickness;\nnegative is cooling. In the degrees of `temperatureUnit`.",
             "default": 0.0
           },
+          "delta_t_formula": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A change that differs from place to place, for a solid body: a formula in `X`,\n`Y` and `Z`, the global coordinates in the model's length unit, such as\n`sqrt(X^2 + Y^2) + Z`. It adds to `delta_t`."
+          },
           "delta_t_y": {
             "type": "number",
             "format": "double",
@@ -8985,6 +9784,27 @@
           {
             "type": "object",
             "required": [
+              "solid_body_id",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "SolidBody"
+                ]
+              },
+              "solid_body_id": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
               "kind"
             ],
             "properties": {
@@ -8998,7 +9818,7 @@
             "additionalProperties": false
           }
         ],
-        "description": "What a [`TemperatureLoad`] heats. `Model` is every member and plate; a rigid\nmember has no material to expand and is passed over."
+        "description": "What a [`TemperatureLoad`] heats. `Model` is every member, plate and solid; a rigid\nmember has no material to expand and is passed over."
       },
       "TemperatureUnit": {
         "type": "string",

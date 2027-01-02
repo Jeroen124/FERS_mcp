@@ -67,7 +67,7 @@ export function makeLocalEngine(opts: LocalEngineOptions): LocalEngine {
         err instanceof SolverError &&
         message.includes(MEMBER_LIMIT_ERROR_SUBSTRING)
       ) {
-        message = `${message} ${opts.tierHint()}`;
+        message = `${message.replace(/\.$/, "")}. ${opts.tierHint()}`;
       }
       return { kind: "solver_error", message };
     }

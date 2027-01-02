@@ -13,10 +13,11 @@ export type LoadKind =
   | "member-point-load"
   | "member-point-moment"
   | "distributed"
-  | "surface";
+  | "surface"
+  | "solid";
 
-export interface LoadRef {
-  kind: LoadKind;
+export interface LoadRef<Kind extends LoadKind = LoadKind> {
+  kind: Kind;
   id: number;
   loadCaseId: number;
 }
@@ -27,7 +28,8 @@ type ArrayKey =
   | "member_point_loads"
   | "member_point_moments"
   | "distributed_loads"
-  | "surface_loads";
+  | "surface_loads"
+  | "solid_loads";
 
 export interface LoadKindMeta {
   arrayKey: ArrayKey;
@@ -79,6 +81,12 @@ export const LOAD_KIND_META: Record<LoadKind, LoadKindMeta> = {
     label: "Surface Load",
     labelKey: "loads.kind.surface",
     tableKey: "surfaceloads",
+  },
+  solid: {
+    arrayKey: "solid_loads",
+    label: "Load on a Face",
+    labelKey: "loads.kind.solid",
+    tableKey: "solidloads",
   },
 };
 

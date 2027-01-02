@@ -7,6 +7,7 @@ export const LOAD_KEYS = [
   "member_point_moments",
   "surface_loads",
   "temperature_loads",
+  "solid_loads",
 ] as const;
 export type LoadKey = (typeof LOAD_KEYS)[number];
 

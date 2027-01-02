@@ -287,6 +287,7 @@ export const SAID: Record<string, Row[]> = {
       "ground_motions ground_motion accelerogram accelerograms transient",
       "time_history",
     ],
+    ["mesh mesh_size element_size size face_sizes", "solid_mesh"],
   ],
   add_load_case: [
     [
@@ -315,8 +316,14 @@ export const SAID: Record<string, Row[]> = {
       "delta_t dt temperature temperature_change temperature_difference delta_temperature",
       "magnitude",
     ],
-    ["gradient temperature_gradient", "delta_t_y delta_t_z"],
+    ["gradient temperature_gradient", "delta_t_y delta_t_z delta_t_formula"],
     ["member_set set_id", "member_set_id"],
+    ["face face_id face_ids hole holes", "faces"],
+    ["body body_id solid solid_id", "solid_body_id"],
+    [
+      "point application_point",
+      ({ kind }) => (/member_point/i.test(String(kind)) ? "position" : "at"),
+    ],
     along("x"),
     along("y"),
     along("z"),
@@ -373,6 +380,10 @@ export const SAID: Record<string, Row[]> = {
     ["mx", "RX"],
     ["my", "RY"],
     ["mz", "RZ"],
+    ["hold", "preset"],
+    ["face face_id face_ids hole holes", "faces"],
+    ["edge", "shared_edge"],
+    ["body body_id solid solid_id", "solid_body_id"],
   ],
   set_member: [
     [
@@ -411,6 +422,12 @@ export const SAID: Record<string, Row[]> = {
       "id name applies_to spec kind code members member_ids",
       { says: "a check's own fields go inside `check`." },
     ],
+    [
+      "solid_stress limit limit_MPa gamma faces measure",
+      {
+        says: 'it goes inside `check`: {"solid_stress":"VonMises","limit_MPa":235}.',
+      },
+    ],
   ],
   generate_load_combinations_ec0: [
     [
@@ -437,7 +454,10 @@ export const SAID: Record<string, Row[]> = {
       },
     ],
   ],
-  add_plate_surface: [["mesh_size element_size", "target_size divisions_u"]],
+  add_plate_surface: [
+    ["mesh_size element_size", "target_size divisions_u"],
+    ["outline holes part solid_part", "solid"],
+  ],
   import_ifc: [
     ["file path file_path filename file_name", "path file"],
     ["tolerance", "gap_mm"],
@@ -445,6 +465,8 @@ export const SAID: Record<string, Row[]> = {
   import_step: [
     ["file path file_path filename file_name", "path file"],
     ["tolerance", "gap_mm"],
+    ["part part_name part_number body as_solid", "solid"],
+    ["grade", "material"],
   ],
   check_frame: [
     [`load_cases ${LOADS} wind_load point_load`, "loads"],

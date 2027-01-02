@@ -8,8 +8,10 @@
 import type { SolveAssumptions } from "~/lib/solveAssumptions";
 import {
   FREE_MEMBER_LIMIT,
+  FREE_SOLID_LIMIT,
   FREE_TIER_USE,
   PRO_MEMBER_LIMIT,
+  PRO_SOLID_LIMIT,
   PRO_TIER_USE,
 } from "~/lib/limits";
 import { CHAT_RESULTS_SUGGESTED_WAIT_S } from "./chatApp";
@@ -37,6 +39,19 @@ export function countMembers(modelJson: string): number | null {
   }
 }
 
+/** The bodies of a model of solid parts, whose elements the solve counts. */
+export function countSolids(modelJson: string): number {
+  try {
+    const doc = JSON.parse(modelJson) as {
+      model?: { solid_bodies?: unknown };
+    };
+    const bodies = doc.model?.solid_bodies;
+    return Array.isArray(bodies) ? bodies.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * Up to this size the model rides along inline, because the sandbox cannot
  * fetch the draft: Claude.ai's code sandbox reaches PyPI but not ferscloud.com.
@@ -48,6 +63,10 @@ export interface SolveInBrowserArgs {
   expiresAt: Date;
   modelRef: string;
   members: number | null;
+  /** Bodies, of a model of solid parts: nearly all triangles, so the answer does not repeat it. */
+  solids?: number;
+  /** load_model gives the whole of it. */
+  loadable?: boolean;
   validation?: { valid: boolean; warnings: unknown[] };
   /** The model, when the agent does not already hold it (a model_ref, a builder). */
   modelJson?: string;
@@ -70,13 +89,16 @@ function sandboxRecipe(a: SolveInBrowserArgs) {
     a.modelJson === undefined
       ? 0
       : new TextEncoder().encode(a.modelJson).length;
-  const inline = a.modelJson !== undefined && bytes <= INLINE_MODEL_MAX_BYTES;
+  const inline =
+    a.modelJson !== undefined && !a.solids && bytes <= INLINE_MODEL_MAX_BYTES;
   const source =
     a.modelJson === undefined
       ? "Save the model JSON you passed to this tool as model.json."
       : inline
         ? "Save `model` below as model.json."
-        : `The model is ${Math.ceil(bytes / 1024)} kB, too large to send here: rebuild it in the sandbox, or use open_url.`;
+        : a.solids && a.loadable
+          ? "Save what load_model returns for this model_ref as model.json."
+          : `The model is ${Math.ceil(bytes / 1024)} kB, too large to send here: ${a.solids ? "" : "rebuild it in the sandbox, or "}use open_url.`;
   const run = a.checks
     ? "fers check model.json: each check's utilization and a verdict. Exit 0: every check passes; 6: one fails; 5: nothing decided, not a pass; 4: do not use the numbers."
     : "fers solve model.json --out results.json, then read results.loadcases / results.loadcombinations by name. Exit 4: do not use the numbers.";
@@ -108,12 +130,19 @@ export function solveInBrowserPayload(a: SolveInBrowserArgs) {
     next_step: a.chatApp ? CARD_STEP : LINK_STEP,
     expires_at: a.expiresAt.toISOString(),
     model_ref: a.modelRef,
-    members: a.members,
+    ...(a.solids ? { solid_bodies: a.solids } : { members: a.members }),
     ...(a.assumptions ? { assumptions: a.assumptions } : {}),
     tier: {
-      free_member_limit: FREE_MEMBER_LIMIT,
+      ...(a.solids
+        ? {
+            free_solid_element_limit: FREE_SOLID_LIMIT,
+            pro_solid_element_limit: PRO_SOLID_LIMIT,
+          }
+        : {
+            free_member_limit: FREE_MEMBER_LIMIT,
+            pro_member_limit: PRO_MEMBER_LIMIT,
+          }),
       free_use: FREE_TIER_USE,
-      pro_member_limit: PRO_MEMBER_LIMIT,
       pro_use: PRO_TIER_USE,
       solves_at:
         "the tier of the account that made the link, for this model only",

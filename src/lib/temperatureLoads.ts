@@ -1,6 +1,6 @@
 /**
  * Temperature loads by what they heat: a member, a set, a surface, a plate
- * element or the whole model. The solver's `functions/temperature.rs` has the
+ * element, a solid body or the whole model. The solver's `functions/temperature.rs` has the
  * same rules.
  */
 import {
@@ -10,11 +10,17 @@ import {
   type PlateElement,
   type PlateSurface,
   type Section,
+  type SolidBody,
   type TemperatureLoad,
   type TemperatureTarget,
 } from "~/types";
 import type FERS from "~/types/extendedFERS";
 import { getTemperatureScaleFactor } from "~/utils/unit-conversion-functions";
+import {
+  FORMULA_FUNCTIONS,
+  formulaProblem,
+  type FormulaProblem,
+} from "./checkFormula";
 import { isConcrete, isTimber } from "./materialFamily";
 import {
   getMaterials,
@@ -23,6 +29,7 @@ import {
   getPlateElements,
   getPlateSurfaces,
   getSections,
+  getSolidBodies,
   memberIndex,
 } from "./modelTree";
 import { stressToSI } from "./section/modelUnits";
@@ -61,6 +68,20 @@ export function heatedPlates(
   }
 }
 
+export const SOLID_GRADIENT =
+  'A solid has no thickness that delta_t_y and delta_t_z go over. Give it a delta_t_formula of its global coordinates, such as "20 + 0.5 * Z"';
+
+/** The solid bodies a load heats. */
+export const heatedSolids = (
+  data: FERS,
+  target: TemperatureTarget,
+): SolidBody[] =>
+  getSolidBodies(data).filter(
+    ({ id }) =>
+      target.kind === "Model" ||
+      (target.kind === "SolidBody" && target.solid_body_id === id),
+  );
+
 /** What a load heats, in English: for the report and the connector. */
 export function targetName(target: TemperatureTarget): string {
   switch (target.kind) {
@@ -72,6 +93,8 @@ export function targetName(target: TemperatureTarget): string {
       return `plate surface ${target.surface_id}`;
     case "Element":
       return `plate element ${target.plate_element_id}`;
+    case "SolidBody":
+      return `solid body ${target.solid_body_id}`;
     default:
       return "whole model";
   }
@@ -96,6 +119,9 @@ export function materialsReached(
       if (load.delta_t || (load.delta_t_z && behavior !== "Membrane"))
         reached.add(material);
     }
+    if (load.delta_t || load.delta_t_formula)
+      for (const { material } of heatedSolids(data, load.target))
+        reached.add(material);
   }
   return getMaterials(data).filter((m) => reached.has(m.id));
 }
@@ -127,6 +153,27 @@ export const degreeOf = (data: FERS): "°C" | "°F" =>
     ? "°C"
     : "°F";
 
+function unreadable(problem: FormulaProblem): string {
+  switch (problem.kind) {
+    case "empty":
+      return "it is empty";
+    case "character":
+      return `no formula has the sign "${problem.text}"`;
+    case "number":
+      return `"${problem.text}" is no number`;
+    case "brackets":
+      return "its brackets do not match";
+    case "function":
+      return `there is no ${problem.text}(), only ${FORMULA_FUNCTIONS.join(", ")}`;
+    case "variable":
+      return /^[xyz]$/.test(problem.text)
+        ? `write "${problem.text}" as a capital`
+        : `"${problem.text}" stands for nothing in it`;
+    case "malformed":
+      return "something is missing in it";
+  }
+}
+
 /**
  * What the solver refuses of the temperature loads, for an agent: it does not see
  * what a browser's solve says.
@@ -148,9 +195,19 @@ export function temperatureProblems(
           );
           return;
         }
+        if (target.kind === "SolidBody") refuse(SOLID_GRADIENT);
         for (const m of heatedMembers(data, target))
           if (m.member_type === MemberType.Normal) bent.add(m.section);
       }
+      const formula = load.delta_t_formula;
+      if (formula && !heatedSolids(data, target).length)
+        refuse("only a solid body reads a delta_t_formula");
+      const wrong =
+        formula == null ? null : formulaProblem(formula, ["X", "Y", "Z"]);
+      if (wrong)
+        refuse(
+          `delta_t_formula "${formula}" cannot be read: ${unreadable(wrong)}. It is a formula in X, Y and Z, the coordinates in the model's length unit, such as "20 + 0.5 * Z"`,
+        );
       if (
         load.delta_t_y &&
         (target.kind === "Surface" || target.kind === "Element")

@@ -21,7 +21,10 @@
 // Without them the default truss reads 6.8 and the default beam 3.0: the
 // lengths of whole chords, not anything about the structures. The start
 // screen says the same in one line (StartChooser).
+//
+// The lug is a solid and has no members: its check is of its own stress.
 
+import { stressCheck } from "~/lib/checkFormula";
 import { startCombinations } from "~/lib/generatedCombinations";
 import {
   ec3MemberCheck,
@@ -35,11 +38,15 @@ import {
   type Dof,
 } from "~/lib/mcp-modelBuilders";
 import { START_MODEL_KEY } from "~/lib/recordKeys";
+import { defaultSize, surfaceOf } from "~/lib/solid/model";
+import type { ClosedSurface } from "~/lib/solid/outline";
+import { drawingOf, standing } from "~/lib/solid/shapes";
 import { getSteelSection, steelSectionName } from "~/lib/steelSections";
 import { expansionPerCelsius } from "~/lib/thermalExpansion";
 import { FERSFromJSON, type FERS, type NodalSupport } from "~/types";
 
-export type StartModelKind = "shed" | "truss" | "beam";
+export const START_KINDS = ["shed", "truss", "beam", "lug"] as const;
+export type StartModelKind = (typeof START_KINDS)[number];
 export type SteelGrade = "S235" | "S355";
 
 export interface ShedParams {
@@ -82,10 +89,25 @@ export interface BeamParams {
   section: string;
 }
 
+export interface LugParams {
+  /** mm, as every length of a lug. */
+  width: number;
+  /** From its foot to the middle of the hole. */
+  height: number;
+  thickness: number;
+  hole: number;
+  /** kN, by a pin in the hole. */
+  pull: number;
+  /** Above the horizontal: 90 is straight up. */
+  pullDeg: number;
+  grade: SteelGrade;
+}
+
 export type StartParams = {
   shed: ShedParams;
   truss: TrussParams;
   beam: BeamParams;
+  lug: LugParams;
 };
 
 export const START_DEFAULTS: StartParams = {
@@ -121,10 +143,21 @@ export const START_DEFAULTS: StartParams = {
     grade: "S235",
     section: "IPE300",
   },
+  lug: {
+    width: 80,
+    height: 90,
+    thickness: 20,
+    hole: 26,
+    pull: 40,
+    pullDeg: 60,
+    grade: "S355",
+  },
 };
 
+type Limits = readonly [number, number];
+
 /** [min, max] of every number a form may send; anything else is clamped. */
-export const START_LIMITS = {
+const START_LIMITS = {
   shed: {
     span: [4, 40],
     eavesHeight: [2.5, 15],
@@ -147,11 +180,41 @@ export const START_LIMITS = {
     deadLoad: [0, 100],
     imposedLoad: [0, 100],
   },
+  lug: { width: [20, 1000], pull: [0, 10_000], pullDeg: [-90, 90] },
 } as const satisfies {
-  [K in StartModelKind]: Partial<
-    Record<keyof StartParams[K], readonly [number, number]>
-  >;
+  [K in StartModelKind]: Partial<Record<keyof StartParams[K], Limits>>;
 };
+
+/** `value`, or the nearest that the limits allow. */
+const within = ([low, high]: Limits, value: unknown): number => {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(high, Math.max(low, number)) : low;
+};
+
+/**
+ * The limits as they are beside the other numbers: the sizes of a lug go with
+ * its width and hole, so that its mesh stays within the Free limit.
+ */
+export function limitsOf<K extends StartModelKind>(
+  kind: K,
+  p: StartParams[K],
+): Partial<Record<string, Limits>> {
+  if (kind !== "lug") return START_LIMITS[kind];
+  const lug = p as LugParams;
+  const width = within(START_LIMITS.lug.width, lug.width);
+  const times = (factor: number, size: number) =>
+    Number((factor * size).toPrecision(3));
+  const holes: Limits = [times(0.2, width), times(0.7, width)];
+  return {
+    ...START_LIMITS.lug,
+    height: [times(0.6, width), times(2, width)],
+    thickness: [
+      times(0.1, width),
+      Math.min(times(0.6, width), times(1.5, within(holes, lug.hole))),
+    ],
+    hole: holes,
+  };
+}
 
 /** Fields that are whole numbers. */
 const COUNTS = new Set(["bays", "panels", "spans"]);
@@ -161,16 +224,10 @@ export function clampParams<K extends StartModelKind>(
   kind: K,
   p: StartParams[K],
 ): StartParams[K] {
-  const limits = START_LIMITS[kind] as Record<
-    string,
-    readonly [number, number]
-  >;
   const out: Record<string, unknown> = { ...p };
-  for (const [key, [lo, hi]] of Object.entries(limits)) {
-    const raw = Number(out[key]);
-    const v = Number.isFinite(raw) ? raw : lo;
-    const clamped = Math.min(hi, Math.max(lo, v));
-    out[key] = COUNTS.has(key) ? Math.round(clamped) : clamped;
+  for (const [key, limits] of Object.entries(limitsOf(kind, p))) {
+    const number = within(limits!, out[key]);
+    out[key] = COUNTS.has(key) ? Math.round(number) : number;
   }
   return out as unknown as StartParams[K];
 }
@@ -188,7 +245,7 @@ export function sectionNamesOf<K extends StartModelKind>(
     const t = p as TrussParams;
     return [t.chord, t.web];
   }
-  return [(p as BeamParams).section];
+  return kind === "beam" ? [(p as BeamParams).section] : [];
 }
 
 /** The names a form holds that the library does not know. */
@@ -669,23 +726,120 @@ export function buildContinuousBeam(
   );
 }
 
+/** The faces of a lug, as `drawingOf` draws its sides. */
+export const LUG_FACES = { foot: 3, hole: 8 } as const;
+
+const metres = (mm: number) => mm / 1000;
+
+export const surfaceOfLug = (p: LugParams): ClosedSurface =>
+  standing(
+    drawingOf("lug", {
+      width: metres(p.width),
+      height: metres(p.height),
+      thickness: metres(p.thickness),
+      hole: metres(p.hole),
+    }),
+    true,
+    null,
+  );
+
+/** In mm, with the solver's default for this lug. */
+function sizeInHole(p: LugParams, plain: number): number {
+  const edge =
+    (0.32 - (0.16 * p.hole) / p.width) * Math.sqrt(p.hole * p.thickness);
+  // One element follows 22.5° of a hole, also at a size below the default. For fewer of them
+  // around it the size has to be so many times the default, whatever it is in millimetres.
+  const turn = (edge / (0.5 * p.hole)) * (180 / Math.PI);
+  return turn > 22.5 ? Math.max(edge, (plain * turn) / 22.5) : edge;
+}
+
+/**
+ * A lifting lug in XY, held at its foot and pulled by a pin in its hole.
+ *
+ * Its elements are small in the hole, where the stress is greatest, and as
+ * large as they can be elsewhere. That gives any lug of the form 430 to 950 of
+ * them, and mostly a peak within 5 % of that of a fine mesh. In a lug twice as
+ * high as it is wide the foot can govern, with a stress up to 15 % too low: the
+ * solver says so.
+ */
+export function buildLug(input: LugParams, projectName: string): Doc {
+  const p = clampParams("lug", input);
+  const size = (mm: number) => metres(Number(mm.toPrecision(2)));
+  const pull = (p.pullDeg * Math.PI) / 180;
+  const surface = surfaceOf(surfaceOfLug(p));
+  return document(
+    projectName,
+    {
+      nodes: [],
+      members: [],
+      member_sets: [],
+      materials: [material(1, GRADE_PRESET[p.grade])],
+      sections: [],
+      nodal_supports: [],
+      solid_bodies: [
+        {
+          id: 1,
+          name: "",
+          material: 1,
+          ...surface,
+          mesh: {
+            size: size(0.5 * p.width),
+            face_sizes: [
+              {
+                faces: [LUG_FACES.hole],
+                size: size(sizeInHole(p, 1000 * defaultSize(surface))),
+              },
+            ],
+          },
+          supports: [
+            { id: 1, faces: [LUG_FACES.foot], hold: { kind: "Fixed" } },
+          ],
+        },
+      ],
+    },
+    {
+      ...analysis("Q", [
+        loadCase(1, "G - Permanent"),
+        loadCase(2, "Q - Pull", {
+          solid_loads: [
+            {
+              id: 1,
+              solid_body_id: 1,
+              faces: [LUG_FACES.hole],
+              load: {
+                kind: "Pin",
+                magnitude: kN(p.pull),
+                direction: [round(Math.cos(pull)), round(Math.sin(pull)), 0],
+              },
+            },
+          ],
+        }),
+      ]),
+      unity_checks: [stressCheck("stress-1")],
+    },
+  );
+}
+
+const BUILD: {
+  [K in StartModelKind]: (params: StartParams[K], name: string) => Doc;
+} = {
+  shed: buildShed,
+  truss: buildTruss,
+  beam: buildContinuousBeam,
+  lug: buildLug,
+};
+
 export function buildStartModel<K extends StartModelKind>(
   kind: K,
   params: StartParams[K],
   projectName: string,
 ): Doc {
-  const doc =
-    kind === "shed"
-      ? buildShed(params as ShedParams, projectName)
-      : kind === "truss"
-        ? buildTruss(params as TrussParams, projectName)
-        : buildContinuousBeam(params as BeamParams, projectName);
   return {
-    ...doc,
+    ...BUILD[kind](params, projectName),
     [START_MODEL_KEY]: {
       kind,
       params: clampParams(kind, params),
-      ...(kind !== "shed" && { free_ends: true }),
+      ...((kind === "truss" || kind === "beam") && { free_ends: true }),
     },
   };
 }
@@ -712,8 +866,8 @@ export function startModelOf(doc: unknown): StartModelRecord | null {
   if (!doc || typeof doc !== "object") return null;
   const raw = (doc as Doc)[START_MODEL_KEY] as Doc | null | undefined;
   if (!raw || typeof raw !== "object") return null;
-  const kind = raw.kind;
-  if (kind !== "shed" && kind !== "truss" && kind !== "beam") return null;
+  const kind = START_KINDS.find((known) => known === raw.kind);
+  if (!kind) return null;
   if (!raw.params || typeof raw.params !== "object") return null;
   // A field added after the model was made takes its default.
   const params = clampParams(kind, {
@@ -744,7 +898,8 @@ export function withStartModel<T extends object>(
  */
 export function withFreeEnds<T extends object>(model: T): T {
   const record = startModelOf(model);
-  if (!record || record.kind === "shed" || record.free_ends) return model;
+  if (!record || record.free_ends) return model;
+  if (record.kind !== "truss" && record.kind !== "beam") return model;
   const doc = (model as { model?: FERS["model"] }).model;
   const ofForm = (id: unknown) => id === PIN.id || id === ROLLER.id;
   const ends = (doc?.nodes ?? []).filter((n) => ofForm(n.nodal_support));

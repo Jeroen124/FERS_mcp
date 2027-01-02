@@ -31,6 +31,19 @@ export const ENTERPRISE_MEMBER_LIMIT = 1_000_000;
 export const FREE_PLATE_LIMIT = FREE_MEMBER_LIMIT;
 
 /**
+ * Solid elements: ten times the members on every plan, counted apart from them
+ * and over all bodies together, while the engine divides them.
+ */
+export const FREE_SOLID_LIMIT = 10 * FREE_MEMBER_LIMIT;
+export const PRO_SOLID_LIMIT = 10 * PRO_MEMBER_LIMIT;
+
+/**
+ * Solid elements of a thick part for which a browser tab has memory (38,000 in
+ * a cube, 60,000 in a thinner plate). Python has the whole computer's.
+ */
+export const BROWSER_SOLID_ELEMENTS = 40_000;
+
+/**
  * Free is for non-commercial use; commercial use needs a paid plan at any model
  * size. The engine only counts members, so the use is enforced by the licence
  * (PolyForm Strict from engine 0.2.70) and the terms. The free calculators stay
@@ -93,7 +106,7 @@ export const FREE_CLOUD_STORAGE = false;
 
 /**
  * Substring the WASM solver includes in its error string when a model exceeds
- * its plan's members or plate elements. Must match the engine's limits.rs.
+ * its plan's members, plate or solid elements. Must match the engine's limits.rs.
  */
 export const MEMBER_LIMIT_ERROR_SUBSTRING = "exceeds allowed maximum";
 
@@ -103,23 +116,29 @@ export const MEMBER_LIMIT_ERROR_SUBSTRING = "exceeds allowed maximum";
  * maximum is the tier the token actually granted, which a page cannot know
  * beforehand.
  */
-export function limitOfError(message: string): {
-  of: "members" | "plate elements";
-  count: number;
-  max: number;
-} | null {
+export function limitOfError(message: string): OverLimit | null {
   const m =
-    /Number of (members|plate elements) \((\d+)\) exceeds allowed maximum of (\d+)/.exec(
+    /Number of (members|plate elements|solid elements) \((\d+)\) exceeds allowed maximum of (\d+)/.exec(
       message,
     );
   return m
     ? {
-        of: m[1] as "members" | "plate elements",
+        of: m[1] as OverLimit["of"],
         count: Number(m[2]),
         max: Number(m[3]),
       }
     : null;
 }
+
+export interface OverLimit {
+  of: "members" | "plate elements" | "solid elements";
+  count: number;
+  max: number;
+}
+
+/** Whether the limit is the free tier's own, which a paid plan lifts. */
+export const isFreeLimit = ({ of, max }: OverLimit): boolean =>
+  max <= (of === "solid elements" ? FREE_SOLID_LIMIT : FREE_MEMBER_LIMIT);
 
 /**
  * Maximum size (in bytes) of a saved model JSON payload — checked on the inputs

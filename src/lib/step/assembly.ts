@@ -6,21 +6,25 @@
 import type { V3 } from "~/lib/ifc/types";
 
 import {
+  asEnum,
   asList,
   asNumber,
   asRef,
   asString,
   part,
+  Part21Error,
   type Entity,
-  type Param,
+  type SimpleEntity,
 } from "./part21";
 
-/** A rigid placement: world = o + x·p₀ + y·p₁ + z·p₂ [m]. */
+/** A placement: world = o + times · (x·p₀ + y·p₁ + z·p₂) [m]. */
 export interface Frame {
   o: V3;
   x: V3;
   y: V3;
   z: V3;
+  /** Where the file draws a part larger or smaller than it is, else left out. */
+  times?: number;
 }
 
 export const IDENTITY: Frame = {
@@ -48,22 +52,25 @@ export const applyDir = (f: Frame, d: V3): V3 => [
 ];
 export const applyPoint = (f: Frame, p: V3): V3 => {
   const d = applyDir(f, p);
-  return [f.o[0] + d[0], f.o[1] + d[1], f.o[2] + d[2]];
+  const k = f.times ?? 1;
+  return [f.o[0] + k * d[0], f.o[1] + k * d[1], f.o[2] + k * d[2]];
 };
+const scaled = (times: number) => (times === 1 ? {} : { times });
 export const compose = (outer: Frame, inner: Frame): Frame => ({
   o: applyPoint(outer, inner.o),
   x: applyDir(outer, inner.x),
   y: applyDir(outer, inner.y),
   z: applyDir(outer, inner.z),
+  ...scaled((outer.times ?? 1) * (inner.times ?? 1)),
 });
 export const invert = (f: Frame): Frame => {
   // The transpose of the rotation, and −Rᵀo.
   const x: V3 = [f.x[0], f.y[0], f.z[0]];
   const y: V3 = [f.x[1], f.y[1], f.z[1]];
   const z: V3 = [f.x[2], f.y[2], f.z[2]];
-  const r = { o: [0, 0, 0] as V3, x, y, z };
-  const o = applyDir(r, f.o);
-  return { o: [-o[0], -o[1], -o[2]], x, y, z };
+  const k = 1 / (f.times ?? 1);
+  const o = applyDir({ o: [0, 0, 0], x, y, z }, f.o);
+  return { o: [-k * o[0], -k * o[1], -k * o[2]], x, y, z, ...scaled(k) };
 };
 
 export type Entities = Map<number, Entity>;
@@ -118,56 +125,82 @@ const PREFIX: Record<string, number> = {
   NANO: 1e-9,
 };
 
-/** SI size of a unit, metre or gram: SI with a prefix, or converted (an inch is 25.4 mm). */
-function unitSize(
-  ents: Entities,
-  ref: number | null,
-  depth = 0,
-): number | null {
-  const e = ref != null ? ents.get(ref) : undefined;
-  if (!e || depth > 4) return null;
-  const si = part(e, "SI_UNIT");
-  if (si) {
-    const prefix = si.args[0];
-    const p =
-      prefix && typeof prefix === "object" && "enum" in prefix
-        ? (PREFIX[prefix.enum] ?? 1)
-        : 1;
-    return p;
-  }
-  const conv = part(e, "CONVERSION_BASED_UNIT");
-  if (conv) {
-    const m = ents.get(asRef(conv.args[1]) ?? -1);
-    if (!m) return null;
-    const value = asNumber(m.args[0]);
-    const base = unitSize(ents, asRef(m.args[1]), depth + 1);
-    return value != null && base != null ? value * base : null;
-  }
-  return null;
+type Measured = "length" | "angle";
+interface Unit {
+  /** In SI, metre or gram. */
+  size: number;
+  of?: Measured;
 }
 
+/**
+ * A unit: SI with a prefix, or converted (an inch is 25.4 mm). Each of its entities is
+ * written as one, with what it inherits first, or spread over its types.
+ */
+function unitAt(ents: Entities, ref: number | null, depth = 0): Unit | null {
+  const e = ref != null ? ents.get(ref) : undefined;
+  if (!e || depth > 4) return null;
+  const said: Measured | undefined = part(e, "LENGTH_UNIT")
+    ? "length"
+    : part(e, "PLANE_ANGLE_UNIT")
+      ? "angle"
+      : undefined;
+  const si = part(e, "SI_UNIT");
+  if (si) {
+    const [prefix, name] = si.args.slice(-2).map(asEnum);
+    const of = { METRE: "length", RADIAN: "angle" }[name ?? ""] as
+      | Measured
+      | undefined;
+    return { size: PREFIX[prefix ?? ""] ?? 1, of: said ?? of };
+  }
+  const converted = part(e, "CONVERSION_BASED_UNIT");
+  const factor = ents.get(asRef(converted?.args.at(-1)) ?? -1);
+  const measure = part(factor, "MEASURE_WITH_UNIT") ?? factor;
+  const value = asNumber(measure?.args[0]);
+  const base = unitAt(ents, asRef(measure?.args[1]), depth + 1);
+  return value && base
+    ? { size: value * base.size, of: said ?? base.of }
+    : null;
+}
+
+/** Name, items and context of a representation, also where it is spread over its types. */
+const representation = (e: Entity | undefined): SimpleEntity | undefined =>
+  part(e, "REPRESENTATION") ?? e;
+
+/** What FERS reads a file in that does not say its unit. */
+const MILLIMETRE = 1e-3;
+
 export class StepUnitCache {
-  private byContext = new Map<number, number>();
+  private byContext = new Map<string, number | null>();
   constructor(private ents: Entities) {}
+
+  private sizeOf(rep: Entity | undefined, of: Measured): number | null {
+    const at = asRef(representation(rep)?.args[2]);
+    if (at == null) return null;
+    const key = `${of} ${at}`;
+    const known = this.byContext.get(key);
+    if (known !== undefined) return known;
+    const context = part(this.ents.get(at), "GLOBAL_UNIT_ASSIGNED_CONTEXT");
+    const unit = asList(context?.args.at(-1))
+      .map((u) => unitAt(this.ents, asRef(u)))
+      .find((u) => u?.of === of);
+    const size = unit?.size ?? null;
+    this.byContext.set(key, size);
+    return size;
+  }
+
+  /** Radians per unit of angle of a representation. */
+  angleOf(rep: Entity | undefined): number {
+    return this.sizeOf(rep, "angle") ?? 1;
+  }
+
+  /** Whether the file says in which unit the lengths of a representation are. */
+  isGiven(rep: Entity | undefined): boolean {
+    return this.sizeOf(rep, "length") !== null;
+  }
 
   /** Metres per length unit of a representation, by its context. Millimetres when the file says nothing. */
   ofRepresentation(rep: Entity | undefined): number {
-    const ctx = asRef(rep?.args[2]);
-    if (ctx == null) return 1e-3;
-    const known = this.byContext.get(ctx);
-    if (known !== undefined) return known;
-    const units = asList(
-      part(this.ents.get(ctx), "GLOBAL_UNIT_ASSIGNED_CONTEXT")?.args[0],
-    );
-    let scale = 1e-3;
-    for (const u of units) {
-      const e = this.ents.get(asRef(u) ?? -1);
-      if (!part(e, "LENGTH_UNIT")) continue;
-      scale = unitSize(this.ents, asRef(u)) ?? scale;
-      break;
-    }
-    this.byContext.set(ctx, scale);
-    return scale;
+    return this.sizeOf(rep, "length") ?? MILLIMETRE;
   }
 }
 
@@ -190,10 +223,19 @@ export interface PlacedSolid {
   name: string;
   /** Solid coordinates (file units × scale) → the file's top frame [m]. */
   frame: Frame;
-  /** Metres per unit of the representation the solid is in. */
+  /** Metres per unit of the representation the solid is in, and radians per unit of angle. */
   scale: number;
+  angle: number;
+  /** The file does not say which unit that is: millimetres are taken. */
+  unitAssumed?: true;
   material?: StepMaterial;
 }
+
+/** More than a real file has: an assembly that doubles at each level has a billion after thirty. */
+const MOST_BODIES = 50_000;
+const MOST_PLACES = 500_000;
+/** Deeper than this an assembly holds itself. */
+const DEEPEST = 100;
 
 /**
  * kg/m³ of a density written with a DERIVED_UNIT, such as 0.42 g/cm³. Older
@@ -208,7 +250,7 @@ function densityOf(ents: Entities, item: Entity | undefined): number | null {
     const element = ents.get(asRef(ref) ?? -1);
     const base = asRef(element?.args[0]);
     const power = asNumber(element?.args[1]);
-    const size = unitSize(ents, base);
+    const size = unitAt(ents, base)?.size;
     if (size == null || power == null) return null;
     factor *= part(ents.get(base!), "MASS_UNIT")
       ? size / 1000
@@ -232,7 +274,7 @@ function materialsByProduct(
   for (const id of ids) {
     const e = ents.get(id)!;
     const of = asRef(ents.get(asRef(e.args[0]) ?? -1)?.args[2]);
-    const rep = ents.get(asRef(e.args[1]) ?? -1);
+    const rep = representation(ents.get(asRef(e.args[1]) ?? -1));
     if (of == null || !rep) continue;
     const pd = pdsOf.get(of) ?? of;
     const what = asString(rep.args[0]).toLowerCase();
@@ -272,6 +314,8 @@ export function placedSolids(ents: Entities): PlacedSolid[] {
       byType.set(p.type, list);
     }
   const all = (t: string) => byType.get(t) ?? [];
+  const itemsOf = (rep: number) =>
+    asList(representation(ents.get(rep))?.args[1]);
 
   // PRODUCT_DEFINITION_SHAPE → its definition (a PRODUCT_DEFINITION or an occurrence).
   const pdsOf = new Map<number, number>();
@@ -396,16 +440,14 @@ export function placedSolids(ents: Entities): PlacedSolid[] {
         if (!link) return IDENTITY;
         const parentRep = swapped ? link.child : link.parent;
         const op = ents.get(link.idt);
-        const cto = part(op, "CARTESIAN_TRANSFORMATION_OPERATOR_3D");
-        if (cto) {
-          // It carries rep_1 into rep_2's space.
-          const f = operatorFrame(
-            ents,
-            cto,
-            units.ofRepresentation(ents.get(link.parent)),
-          );
-          return swapped ? invert(f) : f;
-        }
+        // It carries rep_1 into rep_2's space.
+        const f = operatorFrame(
+          ents,
+          link.idt,
+          units.ofRepresentation(ents.get(link.child)),
+          units.ofRepresentation(ents.get(link.parent)),
+        );
+        if (f) return swapped ? invert(f) : f;
         if (op?.type !== "ITEM_DEFINED_TRANSFORMATION") return IDENTITY;
         // Each item belongs to the representation that lists it and the other
         // does not; one placement can sit in both (OpenCascade lists the
@@ -413,7 +455,7 @@ export function placedSolids(ents: Entities): PlacedSolid[] {
         // when neither item tells.
         const items = [asRef(op.args[2]), asRef(op.args[3])] as const;
         const lists = (rep: number, item: number | null) =>
-          asList(ents.get(rep)?.args[1]).some((x) => asRef(x) === item);
+          itemsOf(rep).some((x) => asRef(x) === item);
         const only = (item: number | null, rep: number, other: number) =>
           lists(rep, item) && !lists(other, item);
         const firstIsChild =
@@ -446,6 +488,17 @@ export function placedSolids(ents: Entities): PlacedSolid[] {
 
   const out: PlacedSolid[] = [];
   const seenRep = new Set<string>();
+  const inUnitsOf = (rep: Entity | undefined, times = 1) => ({
+    scale: units.ofRepresentation(rep) * times,
+    angle: units.angleOf(rep),
+    ...(!units.isGiven(rep) && { unitAssumed: true as const }),
+  });
+  let places = 0;
+  const visit = (depth: number) => {
+    if (depth > DEEPEST) throw new Part21Error("a part that holds itself");
+    if (++places > MOST_PLACES || out.length > MOST_BODIES)
+      throw new Part21Error("more parts than an assembly has");
+  };
 
   /** The solids of a representation and the ones linked to it without a transformation. */
   const walkRep = (
@@ -464,15 +517,18 @@ export function placedSolids(ents: Entities): PlacedSolid[] {
       group.push(r);
       for (const n of plainLinks.get(r) ?? []) queue.push(n);
     }
+    const { times, ...rigid } = frame;
     for (const r of group) {
-      const key = `${r}@${frame.o.join(",")}|${frame.x.join(",")}|${frame.z.join(",")}`;
+      visit(depth);
+      const { o, x, y, z } = rigid;
+      const key = `${r}@${[...o, ...x, ...y, ...z, times ?? 1].join(",")}`;
       if (seenRep.has(key)) continue;
       seenRep.add(key);
       const rep = ents.get(r);
       if (!rep) continue;
-      const scale = units.ofRepresentation(rep);
+      const measure = inUnitsOf(rep, times);
       let k = 0;
-      const items = asList(rep.args[1]);
+      const items = itemsOf(r);
       const many =
         items.filter((it) => SOLIDS.has(ents.get(asRef(it) ?? -1)?.type ?? ""))
           .length > 1;
@@ -487,19 +543,19 @@ export function placedSolids(ents: Entities): PlacedSolid[] {
             name:
               bodyName(asString(e.args[0])) ||
               (many || !label ? `${label || "Body"} ${k}` : label),
-            frame,
-            scale,
+            frame: rigid,
+            ...measure,
           });
-        } else if (e.type === "MAPPED_ITEM" && depth < 32) {
+        } else if (e.type === "MAPPED_ITEM") {
           const map = ents.get(asRef(e.args[1]) ?? -1);
           if (!map) continue;
           const mappedRep = asRef(map.args[1]);
-          const origin = placement(
-            ents,
-            asRef(map.args[0]),
-            units.ofRepresentation(ents.get(mappedRep ?? -1)),
-          );
-          const target = placement(ents, asRef(e.args[2]), scale);
+          const from = units.ofRepresentation(ents.get(mappedRep ?? -1));
+          const to = units.ofRepresentation(rep);
+          const origin = placement(ents, asRef(map.args[0]), from);
+          const at = asRef(e.args[2]);
+          const target =
+            operatorFrame(ents, at, from, to) ?? placement(ents, at, to);
           if (mappedRep != null)
             walkRep(
               mappedRep,
@@ -513,7 +569,7 @@ export function placedSolids(ents: Entities): PlacedSolid[] {
   };
 
   const walkPd = (pd: number, frame: Frame, label: string, depth: number) => {
-    if (depth > 32) return;
+    visit(depth);
     const first = out.length;
     for (const rep of repsOfPd.get(pd) ?? []) walkRep(rep, frame, label, depth);
     const material = materialOf.get(pd);
@@ -524,32 +580,31 @@ export function placedSolids(ents: Entities): PlacedSolid[] {
     }
   };
 
-  const roots = [...repsOfPd.keys(), ...children.keys()].filter(
-    (pd, i, a) => !isChild.has(pd) && a.indexOf(pd) === i,
-  );
-  for (const pd of roots) walkPd(pd, IDENTITY, productName(ents, pd), 0);
+  const roots = new Set([...repsOfPd.keys(), ...children.keys()]);
+  for (const pd of roots)
+    if (!isChild.has(pd)) walkPd(pd, IDENTITY, productName(ents, pd), 0);
 
   // Solids no product reaches: read in place.
   const placed = new Set(out.map((s) => s.id));
+  const repOfItem = new Map<number, Entity>();
+  for (const [type, ids] of byType)
+    if (type.endsWith("REPRESENTATION"))
+      for (const r of ids)
+        for (const item of itemsOf(r)) {
+          const id = asRef(item);
+          if (id != null && !repOfItem.has(id)) repOfItem.set(id, ents.get(r)!);
+        }
   for (const t of SOLIDS)
     for (const id of all(t))
-      if (!placed.has(id)) {
-        const rep = all("ADVANCED_BREP_SHAPE_REPRESENTATION")
-          .concat(
-            all("SHAPE_REPRESENTATION"),
-            all("MANIFOLD_SURFACE_SHAPE_REPRESENTATION"),
-          )
-          .map((r) => ents.get(r)!)
-          .find((r) => asList(r.args[1]).some((it) => asRef(it) === id));
+      if (!placed.has(id))
         out.push({
           id,
           name:
             bodyName(asString(ents.get(id)!.args[0])) ||
             `Body ${out.length + 1}`,
           frame: IDENTITY,
-          scale: units.ofRepresentation(rep),
+          ...inUnitsOf(repOfItem.get(id)),
         });
-      }
   return out;
 }
 
@@ -557,18 +612,26 @@ export function placedSolids(ents: Entities): PlacedSolid[] {
  * A CARTESIAN_TRANSFORMATION_OPERATOR_3D as a frame: axis1, axis2, the local
  * origin, a scale and axis3, made orthonormal the way ISO 10303-42's base_axis
  * does. Name and description come first, how many of them varies, so the
- * arguments are found from the origin. A scale other than 1 is not applied.
+ * arguments are found from the origin. `from` and `to` are the metres per unit
+ * on both sides of it. Nothing where `ref` is no operator.
  */
 function operatorFrame(
   ents: Entities,
-  op: { args: Param[] },
-  scale: number,
-): Frame {
+  ref: number | null,
+  from: number,
+  to: number,
+): Frame | null {
+  const op = part(ents.get(ref ?? -1), "CARTESIAN_TRANSFORMATION_OPERATOR_3D");
+  if (!op) return null;
   const at = op.args.findIndex(
     (a) => ents.get(asRef(a) ?? -1)?.type === "CARTESIAN_POINT",
   );
   if (at < 2) return IDENTITY;
-  const o = point(ents, asRef(op.args[at]), scale);
+  const o = point(ents, asRef(op.args[at]), to);
+  const given = asNumber(op.args[at + 1]) ?? 1;
+  // Between inches and millimetres 25.4 is no scale: both are read in metres.
+  const isUnit = from !== to && Math.abs((given * to) / from - 1) < 1e-4;
+  const times = isUnit || !(given > 0) ? 1 : given;
   const z = direction(ents, asRef(op.args[at + 2])) ?? [0, 0, 1];
   const flat = (v: V3, n: V3): V3 => {
     const k = dot(v, n);
@@ -580,7 +643,7 @@ function operatorFrame(
   const y2 = direction(ents, asRef(op.args[at - 1])) ?? cross(z, x);
   let y = unit(flat(flat(y2, z), x));
   if (Math.hypot(...y) < 0.5) y = cross(z, x);
-  return { o, x, y, z };
+  return { o, x, y, z, ...scaled(times) };
 }
 
 // SolidWorks names every body "Imported<n>": the part's name says more.

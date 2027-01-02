@@ -36,6 +36,8 @@ export const CHAT_APP_RESULTS_TOOL = "chat_app_results";
  * runs; above this many members it hands the user the link instead.
  */
 export const CHAT_SOLVE_MEMBER_LIMIT = 2000;
+/** The same for the elements of solid parts: some four seconds. */
+export const CHAT_SOLVE_SOLID_LIMIT = 5000;
 
 /** get_results may wait this long for the card to report (seconds). */
 export const CHAT_RESULTS_MAX_WAIT_S = 30;

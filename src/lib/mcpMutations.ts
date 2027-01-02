@@ -73,6 +73,8 @@ import {
   degreeOf,
   heatedMembers,
   heatedPlates,
+  heatedSolids,
+  SOLID_GRADIENT,
   materialsReached,
   materialsWithoutExpansion,
   targetName,
@@ -80,6 +82,7 @@ import {
   usualExpansion,
 } from "~/lib/temperatureLoads";
 import { getMemberSets, getPlateSurfaces } from "~/lib/modelTree";
+import { isOfSolids } from "~/lib/solid/model";
 import {
   carriedBy,
   carriersText,
@@ -339,7 +342,7 @@ function missingWithin(
  * arrives without an options block we seed these, or the solve dies with
  * `missing field ...` rather than anything an agent could act on.
  */
-const REQUIRED_OPTION_DEFAULTS = {
+export const REQUIRED_OPTION_DEFAULTS = {
   solve_loadcases: true,
   tolerance: 1e-6,
   max_iterations: 30,
@@ -796,19 +799,12 @@ export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
       `A load case named "${name}" already exists. Results are keyed by name, so names must be unique.`,
     );
   }
-  const id = nextId(cases);
-  const combinations = listOf(analysis, "load_combinations");
-  const automatic = mayRemake(analysis);
-  cases.push({ id, name, ...structuredClone(EMPTY_LOAD_ARRAYS) });
-  const note = automatic
-    ? makeAutomaticAgain(analysis)
-    : combinations.length &&
-      `In no combination yet: a new case goes in by itself only while the combinations are the automatic ones. ${onceLoaded(analysis)}`;
+  const { lc, automatic, note } = openLoadCase(analysis, name);
   return {
     ok: true,
     model: parsed.model,
     info: {
-      load_case_id: id,
+      load_case_id: lc.id as number,
       ...(automatic && {
         load_combinations: combinationRows(
           listOf(analysis, "load_combinations"),
@@ -816,6 +812,44 @@ export function addLoadCase(modelJson: unknown, name: unknown): MutationResult {
       }),
       ...(note && { note }),
     },
+  };
+}
+
+/** An empty case, in the combinations too as long as they are the automatic ones. */
+export function openLoadCase(
+  analysis: Doc,
+  name: string,
+): { lc: Doc; automatic: boolean; note: string } {
+  const cases = listOf(analysis, "load_cases");
+  const automatic = mayRemake(analysis);
+  const lc: Doc = {
+    id: nextId(cases),
+    name,
+    ...structuredClone(EMPTY_LOAD_ARRAYS),
+  };
+  cases.push(lc);
+  const note = automatic
+    ? makeAutomaticAgain(analysis)
+    : listOf(analysis, "load_combinations").length
+      ? `In no combination yet: a new case goes in by itself only while the combinations are the automatic ones. ${onceLoaded(analysis)}`
+      : "";
+  return { lc, automatic, note };
+}
+
+export function loadCaseOf(
+  analysis: Doc,
+  asked: unknown,
+): { ok: true; lc: Doc } | { ok: false; error: string } {
+  const id = coerceNumber(asked);
+  const cases = listOf(analysis, "load_cases");
+  const lc = cases.find((c) => c?.id === id);
+  if (lc) return { ok: true, lc };
+  const existing = cases.length
+    ? cases.map((c) => `${c.id} ("${c.name}")`).join(", ")
+    : "none — call add_load_case first";
+  return {
+    ok: false,
+    error: `${id === undefined ? "load_case_id is required" : `No load case with id ${String(asked)}`}. Existing: ${existing}.`,
   };
 }
 
@@ -880,7 +914,7 @@ function makeAutomaticAgain(analysis: Doc): string {
  * "Summer" is an imposed load until all it holds is temperatures. Taken before a load
  * goes in and called after it: makes the automatic combinations again if the kind changed.
  */
-function kindFollower(analysis: Doc, lc: Doc): () => string {
+export function kindFollower(analysis: Doc, lc: Doc): () => string {
   const automatic = areAutomatic(analysis);
   const before = en1990KindOf(lc);
   return () =>
@@ -989,6 +1023,8 @@ export interface AddLoadArgs {
   member_set_id?: unknown;
   delta_t_y?: unknown;
   delta_t_z?: unknown;
+  delta_t_formula?: unknown;
+  solid_body_id?: unknown;
 }
 
 export function addLoad(args: AddLoadArgs): MutationResult {
@@ -1005,18 +1041,14 @@ export function addLoad(args: AddLoadArgs): MutationResult {
     );
   }
 
-  const caseId = coerceNumber(args.load_case_id);
-  const cases = listOf(analysis, "load_cases");
-  const lc = cases.find((c) => c?.id === caseId);
-  if (!lc) {
+  if (kind !== "temperature" && isOfSolids(model as unknown as FERS))
     return fail(
-      `No load case with id ${String(args.load_case_id)}. Existing: ${
-        cases.length
-          ? cases.map((c) => `${c.id} ("${c.name}")`).join(", ")
-          : "none — call add_load_case first"
-      }.`,
+      `kind "${kind}" reaches no solid body: load it on its faces, with kind face_force, face_pressure, face_moment or face_pin and \`faces\`. validate_model lists them.`,
     );
-  }
+
+  const found = loadCaseOf(analysis, args.load_case_id);
+  if (!found.ok) return found;
+  const { lc } = found;
 
   if (kind === "temperature") return addTemperature(model, lc, args);
 
@@ -1234,7 +1266,7 @@ export function addLoad(args: AddLoadArgs): MutationResult {
       ...(each.length > 1 && {
         load_ids: `${record.id}–${Number(record.id) + each.length - 1}`,
       }),
-      added_to: `analysis.load_cases[id=${caseId}].${arrayKey}`,
+      added_to: `analysis.load_cases[id=${lc.id}].${arrayKey}`,
       ...told,
       ...(note && { note }),
       ...(kind === "plate_pressure"
@@ -1311,6 +1343,7 @@ const TEMPERATURE_TARGETS = [
     "plate_element_id",
     (plate_element_id) => ({ kind: "Element", plate_element_id }),
   ],
+  ["solid_body_id", (solid_body_id) => ({ kind: "SolidBody", solid_body_id })],
 ] as const satisfies [keyof AddLoadArgs, (id: number) => TemperatureTarget][];
 
 function addTemperature(
@@ -1323,7 +1356,9 @@ function addTemperature(
   const delta_t_y = number("delta_t_y") ?? 0;
   const delta_t_z = number("delta_t_z") ?? 0;
   const differs = delta_t_y !== 0 || delta_t_z !== 0;
-  if (!change && !differs)
+  const formula =
+    args.delta_t_formula == null ? "" : String(args.delta_t_formula).trim();
+  if (!change && !differs && !formula)
     return fail(
       'kind "temperature" requires `magnitude`: how much warmer, below zero how much cooler. Or delta_t_y / delta_t_z, where one face is warmer than the other.',
     );
@@ -1343,27 +1378,43 @@ function addTemperature(
     return fail(
       `A temperature takes no ${astray.join(", ")}: it heats a whole member, member_set_id or surface_id, or without one the whole model. Where one face is warmer than the other, use delta_t_y and delta_t_z.`,
     );
+  const data = model as unknown as FERS;
+  // No tool numbers a body 0: it is what a client fills in.
+  const isFiller = (key: string) =>
+    key === "solid_body_id" &&
+    number(key) === 0 &&
+    !(model.model?.solid_bodies as { id: number }[] | undefined)?.some(
+      ({ id }) => id === 0,
+    );
   const named = TEMPERATURE_TARGETS.filter(
-    ([key]) => number(key) !== undefined,
+    ([key]) => number(key) !== undefined && !isFiller(key),
   );
   if (named.length > 1)
     return fail(
       `Give one of ${named.map(([key]) => key).join(", ")}: a temperature load heats one thing. Loads on the same member add up.`,
     );
 
-  const data = model as unknown as FERS;
   const target: TemperatureTarget = named.length
     ? named[0][1](number(named[0][0])!)
     : { kind: "Model" };
   const members = model.model ? heatedMembers(data, target) : [];
   const plates = model.model ? heatedPlates(data, target) : [];
+  const solids = model.model ? heatedSolids(data, target) : [];
   // The mesher numbers a surface's elements, so this one may be on any of them.
   const meshed =
     target.kind === "Element" && !plates.length ? getPlateSurfaces(data) : [];
   const stretch = members.filter((m) => m.member_type !== "Rigid");
-  if (!stretch.length && !plates.length && !meshed.length)
+  if (!stretch.length && !plates.length && !meshed.length && !solids.length)
     return fail(
       `Nothing to heat in ${targetName(target)}: it is not in this model, or holds only Rigid links, which have no material.`,
+    );
+  if (differs && solids.length)
+    return fail(
+      `${SOLID_GRADIENT}, in ${data.settings?.unit_settings?.lengthUnit ?? "m"}.`,
+    );
+  if (formula && !solids.length)
+    return fail(
+      "delta_t_formula is for a solid body. On a member or a plate one face is warmer than the other by delta_t_y and delta_t_z.",
     );
   if (
     differs &&
@@ -1384,6 +1435,7 @@ function addTemperature(
     ...(change ? { delta_t: change } : {}),
     ...(delta_t_y ? { delta_t_y } : {}),
     ...(delta_t_z ? { delta_t_z } : {}),
+    ...(formula ? { delta_t_formula: formula } : {}),
   };
   loads.push(load);
 
@@ -1414,11 +1466,11 @@ function addTemperature(
   const warmer = (by: number) =>
     `${Math.abs(by)} ${degree} ${by < 0 ? "cooler" : "warmer"}`;
   const count = (n: number, what: string) =>
-    n ? [`${n} ${what}${n > 1 ? "s" : ""}`] : [];
+    n ? [`${n} ${n > 1 ? `${what.replace(/y$/, "ie")}s` : what}`] : [];
   const what =
     targetName(target) +
     (target.kind === "Model" || target.kind === "MemberSet"
-      ? ` (${[...count(stretch.length, "member"), ...count(plates.length, "plate")].join(", ")})`
+      ? ` (${[...count(stretch.length, "member"), ...count(plates.length, "plate"), ...count(solids.length, "solid body")].join(", ")})`
       : "");
   const isApart = en1990KindOf({ ...lc, action: undefined }) === "T";
   const again = followKind();
@@ -1442,6 +1494,8 @@ function addTemperature(
       added_to: `analysis.load_cases[id=${lc.id}].${LOAD_ARRAY.temperature}`,
       applied: [
         change && `${what} ${warmer(change)}`,
+        formula &&
+          `${what} ${change ? "and then" : "warmer by"} ${formula} ${degree}, with X, Y and Z in ${data.settings?.unit_settings?.lengthUnit ?? "m"}`,
         delta_t_y &&
           `${what}: the local +y face ${warmer(delta_t_y)} than the -y face`,
         delta_t_z &&

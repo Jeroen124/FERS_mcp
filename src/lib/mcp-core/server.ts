@@ -207,21 +207,38 @@ import {
   type AddPlateGridElementsArgs,
   type SummarizePlateResultsArgs,
 } from "~/lib/mcpPlates";
+import {
+  addSolidLoad,
+  addSolidPart,
+  isGiven,
+  isOnFaces,
+  listFaces,
+  refusedOnSolids,
+  setSolidMesh,
+  setSolidSupport,
+  solidStressCheck,
+  withoutSurfaces,
+  type AddSolidLoadArgs,
+} from "~/lib/mcpSolids";
+import { areOfSolids, wayToFit } from "~/lib/mcpSolidResults";
+import { hasSolids } from "~/lib/solid/model";
 
 import {
   MODEL_JSON_MAX_BYTES,
   STEP_MAX_BYTES,
   FREE_MEMBER_LIMIT,
   FREE_PLATE_LIMIT,
+  FREE_SOLID_LIMIT,
   FREE_TIER_USE,
   PRO_MEMBER_LIMIT,
+  PRO_SOLID_LIMIT,
   PRO_TIER_USE,
 } from "~/lib/limits";
 import { reportUrl } from "~/lib/reportLink";
 import { drawingRecipe } from "./drawingRecipe";
 import { structuralCalculation } from "./routine";
 import { TEMPLATES, loadTemplate } from "./templates";
-import { countMembers, solveInBrowserPayload } from "./solveLink";
+import { countMembers, countSolids, solveInBrowserPayload } from "./solveLink";
 import {
   CHAT_APP_EXTENSION,
   CHAT_APP_MIME_TYPE,
@@ -265,7 +282,7 @@ import type {
   SolveOutcome,
 } from "./types";
 
-export const SERVER_VERSION = "2.186.1";
+export const SERVER_VERSION = "2.187.0";
 
 /**
  * A builder's whole answer passed as `model` is read as the handle inside it.
@@ -299,6 +316,13 @@ function tooLarge(model: unknown): boolean {
   return typeof model !== "string" || model.length > MODEL_JSON_MAX_BYTES;
 }
 
+/** Why a model is not stored: a few words draw solid parts that no tool would read again. */
+function tooLargeMade(model: Record<string, unknown>): string | null {
+  return hasSolids(model as unknown as FERS) && tooLarge(JSON.stringify(model))
+    ? `The model would be over ${MODEL_JSON_MAX_BYTES} bytes with this part, and no tool reads that. Put the parts in models of their own, or leave out small holes and roundings that carry no load.`
+    : null;
+}
+
 // ─── Tool input schemas ──────────────────────────────────────────────────────
 // The MCP SDK requires Zod schemas here; plain `{ type: "number" }` objects are
 // silently treated as tool *annotations*, leaving the tool with no input schema
@@ -312,6 +336,12 @@ function tooLarge(model: unknown): boolean {
 const jsonString = () =>
   z.preprocess(
     (v) => (typeof v === "object" && v !== null ? JSON.stringify(v) : v),
+    z.string(),
+  );
+// The same where a lone number may come, for the tool to say what it takes.
+const jsonOrNumber = () =>
+  z.preprocess(
+    (v) => (v == null || typeof v === "string" ? v : JSON.stringify(v)),
     z.string(),
   );
 // LLM clients pad unused optional fields with null; z.coerce.number() would
@@ -333,6 +363,18 @@ const looseBoolean = () =>
 // An optional string, with the same null padding treated as absent.
 const looseText = () =>
   z.preprocess((v) => (v == null ? undefined : v), z.string().optional());
+
+/** What a client pads with null and the tool would refuse as no text is not given. */
+const withoutPadding = (
+  shape: Record<string, z.ZodTypeAny>,
+  args: Record<string, unknown>,
+) =>
+  Object.fromEntries(
+    Object.entries(args).filter(([name, value]) => {
+      const field = value === null ? shape[name] : undefined;
+      return !field?.isOptional() || field.safeParse(null).success;
+    }),
+  );
 
 // The `model_ref` handle, offered by every tool that takes a model. A factory
 // for the same $ref-dedupe reason as the helpers above.
@@ -356,7 +398,7 @@ const plateStartMaterialField = () =>
   jsonString()
     .optional()
     .describe(
-      'With no model: start a plates-only model of this list_materials preset, or {"preset":"concrete_C30","poisson_ratio":0.2}.',
+      'With no model: starts one, of this list_materials preset, or {"preset":"concrete_C30","poisson_ratio":0.2}.',
     );
 
 const returnModelField = () =>
@@ -617,11 +659,13 @@ function outcomeToError(
       // instead of a raw engine string.
       const c = classifySolverError(new Error(outcome.message));
       const hints = c.hints?.map((h) => h.text) ?? [];
+      const smaller = wayToFit(outcome.message);
       return mkError(
         JSON.stringify({
           error: "solver_error",
           kind: c.kind,
           message: c.message,
+          ...(smaller ? { fix: smaller } : {}),
           ...(hints.length ? { problems: hints } : {}),
           raw: outcome.message,
         }),
@@ -668,6 +712,7 @@ function unityView(
     maxChars === undefined || JSON.stringify(answer).length <= maxChars;
   if (Array.isArray(unity) && unity.length > 0) {
     const assumptions = solveAssumptions(result);
+    const ofSolids = areOfSolids(results);
     type Check = Record<string, unknown> & { per_entity?: unknown };
     // Studio's Calculate always renders the reports: unasked, they are tens of
     // thousands of characters in front of an agent that wanted the checks.
@@ -679,9 +724,14 @@ function unityView(
     const view = (list: Check[], note?: string) => ({
       verdict: resultVerdict(results, verdictContextOf(result)),
       ...(assumptions ? { assumptions } : {}),
-      axes: checkAxesNote(
-        (result as { model?: { sections?: unknown } } | null)?.model?.sections,
-      ),
+      ...(ofSolids
+        ? {}
+        : {
+            axes: checkAxesNote(
+              (result as { model?: { sections?: unknown } } | null)?.model
+                ?.sections,
+            ),
+          }),
       ...(note ? { note } : {}),
       unity_check_results: list,
       report_html: includeReport ? reportOf(result) : null,
@@ -713,8 +763,7 @@ function unityView(
       };
     };
     const asked = JSON.stringify(whole).length;
-    const steps =
-      '`governing` keeps the steps of the governing entity; for those of another, run the check on it alone: applies_to {"type":"Members","ids":[1]}.';
+    const steps = `\`governing\` keeps the steps of the governing entity; for those of another, run the check on it alone: applies_to {"type":"${ofSolids ? "SolidBodies" : "Members"}","ids":[1]}.`;
     const short = view(
       checks.map((check) => outcomes(check)),
       `The checks with every calculation step came to ${asked} characters and one answer here holds ${maxChars}: per_entity is each entity's outcome without its steps. ${steps}`,
@@ -944,7 +993,10 @@ const TOOL_META: Record<string, ToolMeta> = {
     readOnly: true,
   },
   set_member_design: { title: "Set buckling / design data", readOnly: true },
-  add_plate_surface: { title: "Add a plate or slab", readOnly: true },
+  add_plate_surface: {
+    title: "Add a plate, a slab or a solid part",
+    readOnly: true,
+  },
   add_plate_opening: { title: "Cut an opening in a plate", readOnly: true },
   add_plate_grid_elements: {
     title: "Add an explicit plate mesh",
@@ -1038,12 +1090,14 @@ export const PUBLIC_TOOL_NAMES = TOOL_NAMES.filter(
 export const INSTRUCTIONS_KEPT_CHARS = 2048;
 
 const COMMON_INTRO =
-  "FERS is a finite-element structural solver: beams, frames, trusses, columns and slabs; deflections, forces, reactions, frequencies, buckling (alpha_cr), seismic response and Eurocode, AISC and ACI checks, validated against closed-form solutions.\n\n" +
-  "WHERE FERS MAKES THE DIFFERENCE: prefer it over estimating. An unaided answer goes wrong where a problem needs critical thinking: indeterminate frames and continuous beams, hinges or releases that make a mechanism, second-order effects, buckling, plates, code checks, joints.\n\n";
+  "FERS is a finite-element structural solver: beams, frames, trusses, columns, slabs and solid parts; deflections, forces, stresses, reactions, frequencies, buckling (alpha_cr), seismic response and Eurocode, AISC and ACI checks, validated against closed-form solutions.\n\n" +
+  "PREFER FERS OVER ESTIMATING where a problem needs critical thinking: indeterminate frames and beams, hinges that make a mechanism, second-order effects, buckling, plates, solids, code checks, joints.\n\n";
 
-const COMMON_AUTHORING =
-  "BUILDING ANYTHING ELSE: create_beam / create_frame, or get_template, then the free authoring tools (each takes and returns model_ref): set_analysis (second-order, modal, buckling, seismic, time history), add_load_case → add_load → add_load_combination (or generate_load_combinations_ec0), add_wind_snow_loads for a hall, add_imperfection_case, add_unity_check; then solve_model. A frame from Claude's 3D Builds: build_model on centre lines, [x, y, z] as [x, z, -y].\n\n" +
-  "DO NOT GUESS FIELD NAMES: get_schema gives the contract, list_sections / get_section the European, UK and US profiles. Run validate_model first: the engine skips unknown fields and warns only after a solve.\n\n";
+const authoring = (readsStep: boolean) =>
+  "BUILDING ANYTHING ELSE: create_beam / create_frame, or get_template, then the authoring tools (by model_ref): set_analysis (second-order, modal, buckling, seismic, time history), add_load_case → add_load → add_load_combination (or generate_load_combinations_ec0), add_wind_snow_loads for a hall, add_imperfection_case, add_unity_check; then solve_model. A frame from Claude's 3D Builds: build_model on centre lines, [x, y, z] as [x, z, -y]. A solid part (lug, bracket): add_plate_surface " +
+  (readsStep ? "or import_step " : "") +
+  "with `solid`; hold and load its `faces`.\n\n" +
+  "DO NOT GUESS FIELD NAMES: get_schema gives the contract, list_sections the European, UK and US profiles. Run validate_model first: the engine skips unknown fields and warns only after a solve.\n\n";
 
 // Below the kept part: every solve answer carries the same words in verdict.next.
 const COMMON_VERDICT =
@@ -1063,6 +1117,7 @@ function instructionsFor(
   mode: McpMode,
   takesFeedback = false,
   toolset: McpToolset = "full",
+  readsStep = false,
 ): string {
   if (toolset === "small") {
     return (
@@ -1075,9 +1130,9 @@ function instructionsFor(
   if (mode === "studio") {
     return (
       COMMON_INTRO +
-      `THE MODEL IS ON THE USER'S SCREEN, in FERS Studio. Its handle is model_ref "${STUDIO_MODEL_REF}": pass that to every tool that takes a model. A tool that changes the model changes what the user sees; one Undo (Ctrl+Z) takes back everything you changed for their message. create_beam, create_frame, check_beam, build_model and get_template REPLACE the whole model on screen: use them for a new structure, never to change a part of the one that is there. For a change, use the authoring tools on "${STUDIO_MODEL_REF}".\n\n` +
+      `THE MODEL IS ON THE USER'S SCREEN, in FERS Studio. Its handle is model_ref "${STUDIO_MODEL_REF}": pass that to every tool that takes a model. A tool that changes the model changes what the user sees; one Undo (Ctrl+Z) takes back everything you changed for their message. create_beam, create_frame, check_beam, build_model, get_template and, without a model_ref, add_plate_surface REPLACE the whole model on screen: use them for a new structure, never to change a part of the one that is there. For a change, use the authoring tools on "${STUDIO_MODEL_REF}".\n\n` +
       "WHERE SOLVES RUN: solve_model, run_unity_checks and check_beam calculate in the user's Studio tab, at their plan's limits. The viewport and the results panel then show the outcome: say what governs and where, and leave long tables to the screen.\n\n" +
-      COMMON_AUTHORING +
+      authoring(readsStep) +
       COMMON_VERDICT +
       COMMON_SHEAR +
       "Units are the model's own (SI by default). Ask solve_model for detail:'summary' unless you need member-by-member values."
@@ -1086,9 +1141,9 @@ function instructionsFor(
   if (mode === "hosted") {
     return (
       COMMON_INTRO +
-      `WHERE SOLVES RUN: this server runs no solver; the user's computer does. In a chat with FERS's result card (claude.ai, ChatGPT), the card under solve_model, run_unity_checks or check_beam solves it: then get_results(model_ref, wait_seconds ${CHAT_RESULTS_SUGGESTED_WAIT_S}) returns the numbers. Otherwise give the user the open_url first. Tell the user in your first answer that uses FERS where it calculates; \`npx -y @ferscloud/fers-mcp\` or \`pip install FERS\` calculate without either.\n\n` +
-      COMMON_AUTHORING +
-      `Units are the model's own (SI by default). Every tool is free; a solve runs at the tier of the link's account: Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members, Pro (${PRO_TIER_USE}) up to ${PRO_MEMBER_LIMIT}. If the user works for a business or a client, tell them the Free tier does not cover that.\n\n` +
+      `WHERE SOLVES RUN: this server runs no solver; the user's computer does. In a chat with FERS's result card (claude.ai, ChatGPT), the card under the solve tool solves it: then get_results(model_ref, wait_seconds ${CHAT_RESULTS_SUGGESTED_WAIT_S}) returns the numbers. Otherwise give the user the open_url first. Tell the user in your first answer that uses FERS where it calculates; \`npx -y @ferscloud/fers-mcp\` or \`pip install FERS\` calculate without either.\n\n` +
+      authoring(readsStep) +
+      `Units are the model's own (SI by default). Every tool is free; a solve runs at the tier of the link's account: Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members or ${FREE_SOLID_LIMIT} solid elements, Pro (${PRO_TIER_USE}) up to ${PRO_MEMBER_LIMIT} or ${PRO_SOLID_LIMIT}. If the user works for a business or a client, tell them the Free tier does not cover that.\n\n` +
       (takesFeedback ? FEEDBACK_INSTRUCTION : "") +
       COMMON_VERDICT +
       // Below the kept 2048 chars since the first-answer rule (2026-12-02); check_beam's own description says it.
@@ -1101,9 +1156,9 @@ function instructionsFor(
     COMMON_INTRO +
     // Kept short: the lines below it must stay inside INSTRUCTIONS_KEPT_CHARS.
     "FASTEST PATH for one beam: check_beam builds, solves and checks it in one call: steel (EN 1993, AISC 360), timber (EN 1995), concrete (EN 1992, ACI 318).\n\n" +
-    COMMON_AUTHORING +
+    authoring(readsStep) +
     COMMON_SHEAR +
-    `Units are the model's own (SI by default). Solves run on this machine, unmetered: Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members and ${FREE_PLATE_LIMIT} plate elements; a FERS_API_KEY for a Pro account covers ${PRO_TIER_USE} and unlocks ${PRO_MEMBER_LIMIT} (get_usage shows the current tier). If the user works for a business or a client, tell them the Free tier does not cover that.\n\n` +
+    `Units are the model's own (SI by default). Solves run on this machine, unmetered: Free (${FREE_TIER_USE}) up to ${FREE_MEMBER_LIMIT} members, ${FREE_PLATE_LIMIT} plate or ${FREE_SOLID_LIMIT} solid elements; a FERS_API_KEY for a Pro account covers ${PRO_TIER_USE} and unlocks ${PRO_MEMBER_LIMIT / FREE_MEMBER_LIMIT} times that (get_usage shows the current tier). If the user works for a business or a client, tell them the Free tier does not cover that.\n\n` +
     COMMON_VERDICT +
     COMMON_RESPONSE_SIZE +
     "\n\nWhen this server was started with an output folder, solve_model with detail:'full' writes the complete solved document to a file and returns its path as result_path next to the summary: read that file by selection instead of pulling it into the conversation."
@@ -1178,6 +1233,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         ctx.mode,
         Boolean(deps.sendFeedback),
         ctx.toolset,
+        Boolean(deps.readStepFile ?? deps.modelFiles),
       ),
       ...(chatApp
         ? {
@@ -1308,6 +1364,7 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     string,
     (args: unknown, unknown: UnknownArguments) => unknown
   >();
+  const shapes = new Map<string, Record<string, z.ZodTypeAny>>();
   // Checked on the request: the SDK drops what a tool does not list before the
   // tool runs. A strict schema would refuse too, but with the validator's JSON,
   // uncounted, and without the name that was meant.
@@ -1321,11 +1378,21 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       schema !== CallToolRequestSchema
         ? handle
         : async (request: CallToolRequest, extra: unknown) => {
-            const { name, arguments: args = {} } = request.params;
+            const { name } = request.params;
+            const args = withoutPadding(
+              shapes.get(name) ?? {},
+              request.params.arguments ?? {},
+            );
             const unknown = unknownArguments(name, args, listed);
             const answer = (await (unknown
               ? refusals.get(name)!(args, unknown)
-              : handle(request, extra))) as Answer;
+              : handle(
+                  {
+                    ...request,
+                    params: { ...request.params, arguments: args },
+                  },
+                  extra,
+                ))) as Answer;
             if (!answer || !listed.has(name)) return answer;
             countRefusal(name, answer);
             return withFeedbackPointer(name, answer);
@@ -1381,12 +1448,15 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
             ),
           )
         : fullSchema;
+    const shape = (inputSchema ?? {}) as Record<string, z.ZodTypeAny>;
+    shapes.set(name, shape);
     listed.set(
       name,
       new Map(
-        Object.entries((inputSchema ?? {}) as Record<string, z.ZodTypeAny>).map(
-          ([field, type]) => [field, type.description ?? ""],
-        ),
+        Object.entries(shape).map(([field, type]) => [
+          field,
+          type.description ?? "",
+        ]),
       ),
     );
     refusals.set(
@@ -1483,12 +1553,16 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     model: Record<string, unknown>,
     info: Record<string, unknown>,
   ) => {
+    const over = tooLargeMade(model);
+    if (over) return mkError(over);
     const { ref, expiresAt } = await deps.drafts.stash(
       userId,
       JSON.stringify(model),
       `(${tool})`,
     );
-    const mass = memberMassKg(model);
+    const mass = hasSolids(model as unknown as FERS)
+      ? null
+      : memberMassKg(model);
     // In a Studio tab the handle is the model on screen: it does not expire,
     // and there is no load_model to read it back with.
     const studio = ctx.mode === "studio";
@@ -1552,6 +1626,8 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       expiresAt: stashed.expiresAt,
       modelRef: stashed.ref,
       members: countMembers(modelJson),
+      solids: countSolids(modelJson),
+      loadable: modelJson.length <= RESPONSE_MAX_CHARS,
       validation: opts.validation,
       modelJson: opts.agentHasModel ? undefined : modelJson,
       checks: opts.checks,
@@ -1720,7 +1796,11 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
               text: JSON.stringify({
                 verdict,
                 ...(assumptions ? { assumptions } : {}),
-                note: "The verdict of the document above: with usable false, report no number from it.",
+                note:
+                  "The verdict of the document above: with usable false, report no number from it." +
+                  (areOfSolids(solved.results)
+                    ? " The stress and displacement at every place of a solid part are left out: per body it has the greatest, and per face face_peaks."
+                    : ""),
               }),
             },
           ],
@@ -1802,6 +1882,12 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .optional()
         .describe("Stringified JSON of the FERS structural model to validate"),
       model_ref: modelRefField(),
+      faces: jsonOrNumber()
+        .optional()
+        .describe(
+          'Also list these faces of a solid part: [12,13], "holes", "flat" or "all".',
+        ),
+      solid_body_id: looseNumber().describe("Which solid part, if several."),
     },
     async (args: Record<string, unknown>) => {
       const resolved = await readDraft(handleInBuilderAnswer(args));
@@ -1811,7 +1897,12 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           `Model JSON too large (max ${MODEL_JSON_MAX_BYTES} bytes).`,
         );
       }
-      return mkJson(validateModelDeep(resolved.json));
+      const report = validateModelDeep(resolved.json);
+      if (!isGiven(args.faces) && !args.solid_body_id) return mkJson(report);
+      const faces = listFaces(resolved.json, args.faces, args.solid_body_id);
+      return faces.ok
+        ? mkJson({ ...report, ...faces.info })
+        : mkError(faces.error);
     },
   );
 
@@ -2584,6 +2675,9 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       if (!resolved.ok) return mkError(resolved.error);
       const res = mutate(resolved.json);
       if (!res.ok) return mkError(res.error, res.misses);
+      const refused =
+        refusedOnSolids(resolved.json, res.model) ?? tooLargeMade(res.model);
+      if (refused) return mkError(refused);
       const payload = await deps.drafts.returnLikeInput(
         userId,
         resolved.ref,
@@ -2729,11 +2823,24 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
         .describe(
           'Optional JSON array of blocks to delete first, e.g. ["modal","buckling"].',
         ),
+      solid_mesh: jsonOrNumber()
+        .optional()
+        .describe(
+          'Element size of a solid part: {"solid_body_id":1,"size":5,"face_sizes":[{"faces":[7],"size":2}],"unit":"mm"}. size null: FERS chooses.',
+        ),
     },
-    async (args: Record<string, unknown>) =>
-      runMutation(args, (model) =>
-        setAnalysis({ ...args, model } as unknown as SetAnalysisArgs),
-      ),
+    async ({ solid_mesh, ...args }: Record<string, unknown>) =>
+      runMutation(args, (model) => {
+        const set = setAnalysis({
+          ...args,
+          model,
+        } as unknown as SetAnalysisArgs);
+        if (!set.ok || !isGiven(solid_mesh)) return set;
+        const sized = setSolidMesh(set.model, solid_mesh);
+        return sized.ok
+          ? { ...sized, info: { ...set.info, ...sized.info } }
+          : sized;
+      }),
   );
 
   defineTool(
@@ -2754,17 +2861,17 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
   defineTool(
     "add_load",
-    'Add ONE load to a load case. `kind`: "nodal_force", "nodal_moment" (`direction` is the moment AXIS, right-hand rule), "distributed" (line load along a member: uniform, TRAPEZOIDAL/TRIANGULAR via end_magnitude, PARTIAL via start_frac/end_frac), "member_point_force" / "member_point_moment" (at a fraction along a member, in global or local axes), "surface" (pressure over a convex planar polygon, onto the coplanar members inside it), "plate_pressure" (on a meshed plate surface), "temperature" (`magnitude` = warmer by, below zero cooler, in °C unless the model\'s temperatureUnit is fahrenheit; on the whole model unless member, member_set_id or surface_id is given; no direction). SIGN: direction_x/y/z is a GLOBAL vector — gravity is direction_y = -1. The direction is normalised: the whole load is in `magnitude`. Distributed intensity is per unit of MEMBER length, not of horizontal projection. A Cable takes no load along its span: load its end nodes. Units are the model\'s own (default N, m), plate_pressure too: force per area. Free.',
+    'Add ONE load to a load case. `kind`: "nodal_force", "nodal_moment" (`direction` is the moment AXIS, right-hand rule), "distributed" (line load along a member: uniform, TRAPEZOIDAL/TRIANGULAR via end_magnitude, PARTIAL via start_frac/end_frac), "member_point_force" / "member_point_moment" (at a fraction along a member, in global or local axes), "surface" (pressure over a convex planar polygon, onto the coplanar members inside it), "plate_pressure" (on a meshed plate surface), "temperature" (`magnitude` = warmer by, below zero cooler, in °C unless the model\'s temperatureUnit is fahrenheit; on the whole model unless member, member_set_id, surface_id or solid_body_id is given; no direction). On `faces` of a solid part: "face_pressure" (square into them), "face_force" and "face_moment" (all of it, spread over them), "face_pin" (a pin or bolt pressing in a hole). SIGN: direction_x/y/z is a GLOBAL vector — gravity is direction_y = -1. The direction is normalised: the whole load is in `magnitude`. Distributed intensity is per unit of MEMBER length, not of horizontal projection. A Cable takes no load along its span: load its end nodes. Units are the model\'s own (default N, m), plate_pressure too: force per area. Free.',
     {
       model: jsonString().optional().describe("Stringified FERS model JSON"),
       model_ref: modelRefField(),
       load_case_id: looseNumber().describe(
-        "id of the load case to append to (from add_load_case)",
+        "id of the load case to append to (from add_load_case). face_*: optional.",
       ),
       kind: z
         .string()
         .describe(
-          "nodal_force | nodal_moment | distributed | member_point_force | member_point_moment | surface | plate_pressure | temperature",
+          "nodal_force | nodal_moment | distributed | member_point_force | member_point_moment | surface | plate_pressure | temperature | face_pressure | face_force | face_moment | face_pin",
         ),
       magnitude: looseNumber().describe(
         "Load size, positive: the sense is in direction_x/y/z. Only a temperature takes a sign. Force, force*length, force per length or per area, by kind.",
@@ -2833,10 +2940,31 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       projected: looseBoolean().describe(
         "plate_pressure only. false (default) = pressure on the true area; true = on the projected area (snow-style).",
       ),
+      faces: jsonOrNumber()
+        .optional()
+        .describe(
+          "face_* only: JSON array of face numbers of a solid part, e.g. [5,6]. They share the one load.",
+        ),
+      at: jsonOrNumber()
+        .optional()
+        .describe(
+          "face_force only: the point [x,y,z] it acts at, in the model's length unit. Default: the middle of the faces.",
+        ),
+      delta_t_formula: z
+        .string()
+        .optional()
+        .describe(
+          'temperature of a solid only: warmer still by place, e.g. "200*Y" (X, Y, Z in the model\'s length unit).',
+        ),
+      solid_body_id: looseNumber().describe(
+        "face_*, temperature: which solid part.",
+      ),
     },
     async (args: Record<string, unknown>) =>
       runMutation(args, (model) =>
-        addLoad({ ...args, model } as unknown as AddLoadArgs),
+        isOnFaces(args)
+          ? addSolidLoad({ ...args, model } as unknown as AddSolidLoadArgs)
+          : addLoad({ ...args, model } as unknown as AddLoadArgs),
       ),
   );
 
@@ -3269,6 +3397,24 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     ),
     exclude_profiles: ifcOptions.exclude_profiles,
     sections: ifcOptions.sections,
+    solid: z
+      .preprocess(
+        (v) =>
+          v == null
+            ? undefined
+            : typeof v === "boolean" || typeof v === "number"
+              ? String(v)
+              : v,
+        z.string().optional(),
+      )
+      .describe(
+        "Take this one part of the file in, as a solid part: its name or number; true for the only one, or to hear which there are.",
+      ),
+    material: jsonString()
+      .optional()
+      .describe(
+        "With solid: what it is of, a list_materials preset. Default: the file's grade, else steel_S235.",
+      ),
     return_model: returnModelField(),
   };
   /** import_step once the host has the file: the host reads and converts it. */
@@ -3400,9 +3546,25 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     {
       model: jsonString().optional().describe("Stringified FERS model JSON"),
       model_ref: modelRefField(),
-      node_ids: jsonString().describe(
-        'JSON array of node ids to support, e.g. [1,2], or the string "all". They all share one support definition.',
+      node_ids: jsonString()
+        .optional()
+        .describe(
+          'JSON array of node ids to support, e.g. [1,2], or the string "all". They all share one support definition.',
+        ),
+      faces: jsonOrNumber()
+        .optional()
+        .describe(
+          "Of a solid part, instead of node_ids: JSON array of face numbers, e.g. [5,6]. preset: fixed | sliding (held square to the faces only) | pinned (a hole on its pin) | symmetry | holds_* | slides_* | free (let go).",
+        ),
+      solid_body_id: looseNumber().describe("Which solid part, if several."),
+      shared_edge: looseBoolean().describe(
+        "true: hold only the edge where the two faces meet.",
       ),
+      bedding: jsonOrNumber()
+        .optional()
+        .describe(
+          'Faces on springs: {"normal":1e11,"tangential":0}, force/length³.',
+        ),
       support_id: looseNumber().describe(
         "Overwrite this existing nodal_supports entry; omit to allocate a new one.",
       ),
@@ -3452,7 +3614,9 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
     },
     async (args: Record<string, unknown>) =>
       runMutation(args, (model) =>
-        setSupport({ ...args, model } as unknown as SetSupportArgs),
+        isOnFaces(args)
+          ? setSolidSupport({ ...args, model })
+          : setSupport({ ...args, model } as unknown as SetSupportArgs),
       ),
   );
 
@@ -3679,11 +3843,25 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
           'Bars of a concrete slab. JSON, mm: {"cover_mm":30,"z_negative_x":"ø12-150","z_negative_y":"ø10-200"}: diameter-spacing (US: "#5@12") per face and local axis; -z: underside of a ring counter-clockwise from above. Optional: outer "x"|"y" (nearest face), f_yk_MPa, one_way_span "x"|"y" (bars across it: secondary).',
         ),
       material: plateStartMaterialField(),
+      solid: jsonOrNumber()
+        .optional()
+        .describe(
+          'A solid part instead of a plate, JSON: {"outline":[[0,0],[120,0],[120,60],[0,60]],"thickness":20,"holes":[[90,30,26]],"unit":"mm"}. [x,y,radius]: a rounded corner; [x,y,diameter]: a hole, or a round outline. Optional: origin, x_axis, y_axis (of the outline, in the model), size, face_sizes (of the elements).',
+        ),
     },
-    async (args: Record<string, unknown>) =>
-      plateMutation("add_plate_surface", args, (model) =>
-        addPlateSurface({ ...args, model } as unknown as AddPlateSurfaceArgs),
-      ),
+    async (args: Record<string, unknown>) => {
+      if (!isGiven(args.solid))
+        return plateMutation("add_plate_surface", args, (model) =>
+          addPlateSurface({ ...args, model } as unknown as AddPlateSurfaceArgs),
+        );
+      const input = handleInBuilderAnswer(args);
+      if (input.model != null || input.model_ref != null)
+        return runMutation(input, (model) => addSolidPart({ ...input, model }));
+      const made = addSolidPart(input);
+      return made.ok
+        ? answerBuilt("add_plate_surface", made.model, made.info ?? {})
+        : mkError(made.error, made.misses);
+    },
   );
 
   defineTool(
@@ -3960,19 +4138,26 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
       model: jsonString().optional().describe("Stringified FERS model JSON"),
       model_ref: modelRefField(),
       check: jsonString().describe(
-        "Stringified UnityCheckDefinition JSON (get its schema + an example from get_check_schema)",
+        'Stringified UnityCheckDefinition JSON (get its schema + an example from get_check_schema). On a solid part in short: {"solid_stress":"VonMises","limit_MPa":235,"gamma":1,"faces":[7]}; only the first is needed, the limit is then f_y.',
       ),
     },
     async (args: Record<string, unknown>) =>
       runMutation(args, (model) => {
-        const res = addUnityCheckToModel(model, args.check as string);
+        const stress = solidStressCheck(model, args.check);
+        if (stress && !stress.ok) return stress;
+        const res = addUnityCheckToModel(
+          model,
+          stress ? JSON.stringify(stress.check) : (args.check as string),
+        );
         if (!res.ok) return { ok: false as const, error: res.error };
+        const info = {
+          ...(res.replaced === undefined ? {} : { replaced: res.replaced }),
+          ...(stress ? { check_id: stress.check.id, ...stress.info } : {}),
+        };
         return {
           ok: true as const,
           model: res.model,
-          ...(res.replaced === undefined
-            ? {}
-            : { info: { replaced: res.replaced } }),
+          ...(Object.keys(info).length ? { info } : {}),
         };
       }),
   );
@@ -4021,14 +4206,19 @@ export function createFersMcpServer(ctx: McpCtx, deps: McpDeps): McpServer {
 
     defineTool(
       "load_model",
-      "Load one of your saved models by id: its JSON, or a model_ref where that is long; of a model_ref the full JSON (owner only).",
+      "Load one of your saved models by id: its JSON, or a model_ref where that is long; of a model_ref the full JSON, without the triangles of a large solid part (owner only).",
       { id: z.string().describe("Saved model id, or a model_ref handle") },
       async (args: { id: string }) => {
         if (isDraftRef(args.id)) {
           const draft = await readDraft({
             model_ref: args.id,
           });
-          return draft.ok ? mkText(draft.json) : mkError(draft.error);
+          if (!draft.ok) return mkError(draft.error);
+          return mkText(
+            draft.json.length > RESPONSE_MAX_CHARS
+              ? withoutSurfaces(draft.json)
+              : draft.json,
+          );
         }
         const rec = await models.load(userId, String(args.id));
         if (!rec.ok) return mkError(rec.error);

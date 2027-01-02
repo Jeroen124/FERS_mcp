@@ -22,6 +22,12 @@ function cornerIn(text: string): number[] {
   return (parts.length > 1 ? parts : bare.split(",")).map(numberIn);
 }
 
+/** The three numbers of a place or a direction, or null where the text has no three. */
+export function readTriple(text: string): number[] | null {
+  const read = cornerIn(text);
+  return read.length === 3 && read.every(Number.isFinite) ? read : null;
+}
+
 /** As the connector and older versions of the table write them. */
 function cornersInJson(text: string): number[][] | null {
   try {

@@ -13,7 +13,8 @@ type Doc = Record<string, unknown>;
 
 export interface SolveAssumptions {
   order: string;
-  shear_deformation: string;
+  /** Left out for a model of solid bodies, which has no members. */
+  shear_deformation?: string;
   self_weight: string;
   /** Only where a support does not do what a check reads into it. */
   lateral_torsional_buckling?: string;
@@ -91,14 +92,18 @@ export function solveAssumptions(doc: unknown): SolveAssumptions | undefined {
   if (!options || typeof options !== "object" || Array.isArray(options)) {
     return undefined;
   }
-  const sections = (d.model as Doc | undefined)?.sections;
+  const { sections, solid_bodies } = (d.model ?? {}) as Doc;
   const twist = twistText(d);
   return {
     order: orderText(options as Doc),
-    shear_deformation: shearText(
-      options as Doc,
-      Array.isArray(sections) ? (sections as Doc[]) : [],
-    ),
+    ...(Array.isArray(solid_bodies) && solid_bodies.length
+      ? {}
+      : {
+          shear_deformation: shearText(
+            options as Doc,
+            Array.isArray(sections) ? (sections as Doc[]) : [],
+          ),
+        }),
     self_weight: selfWeightText(options as Doc),
     ...(twist ? { lateral_torsional_buckling: twist } : {}),
   };

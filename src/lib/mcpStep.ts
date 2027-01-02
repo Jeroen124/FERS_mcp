@@ -31,13 +31,30 @@ import {
   nearestCatalogueName,
 } from "~/lib/step/catalogueMatch";
 import { Part21Error } from "~/lib/step/part21";
-import { extractStep, loadStep, upAxisOf } from "~/lib/step/readStep";
+import {
+  extractStep,
+  isUnitAssumed,
+  loadStep,
+  upAxisOf,
+  type StepFile,
+} from "~/lib/step/readStep";
 
-import { stepReadOptions, type ImportStepArgs } from "./mcpStepTool";
+import { importStepPart, solidInstead, UNIT_ASSUMED } from "./mcpStepSolid";
+import {
+  asksForSolid,
+  precheckSolid,
+  stepReadOptions,
+  type ImportStepArgs,
+} from "./mcpStepTool";
 
-type StepFileOutcome =
-  | { ok: true; fileName: string; step: StepExtract; up: UpAxis }
-  | { ok: false; error: string };
+interface StepRead {
+  ok: true;
+  fileName: string;
+  file: StepFile;
+  step: StepExtract;
+  up: UpAxis;
+}
+type StepFileOutcome = StepRead | { ok: false; error: string };
 
 const BODY_REASON: Record<
   Exclude<StepBody["verdict"], "member" | "rejected"> | RejectReason,
@@ -110,10 +127,8 @@ function bodiesLeftOut(bodies: StepBody[]) {
   return [...counts].map(([why, count]) => ({ count, what: "parts", why }));
 }
 
-export async function importStep(
-  step: StepExtract,
-  fileName: string,
-  up: UpAxis,
+async function importStep(
+  { file, step, fileName, up }: StepRead,
   args: ImportStepArgs,
 ): Promise<MutationResult> {
   const welded = !(args.welded === false || args.welded === "false");
@@ -155,7 +170,7 @@ export async function importStep(
       ? ` Left out: ${left.map((r) => `${r.count} × ${r.what} (${r.why})`).join(", ")}.`
       : "";
     return fail(
-      `No straight members came out of ${fileName}, so there is no model.${why}${up === "Y" ? " If the file draws Z up, try up_axis 'Z'." : ""}`,
+      `No straight members came out of ${fileName}, so there is no model of a frame.${why}${solidInstead(step.bodies)}`,
     );
   }
 
@@ -166,6 +181,7 @@ export async function importStep(
     .filter((m) => m.assumed)
     .map((m) => ({ in_file: m.name, used: m.used, bars: m.members }));
   const stepNotes = [
+    ...(isUnitAssumed(file) ? [UNIT_ASSUMED] : []),
     ...materialNotes(report),
     ...notes(report, options, "exclude_profiles brings"),
   ];
@@ -176,6 +192,10 @@ export async function importStep(
   if (loose)
     stepNotes.push(
       `${loose} of ${groups.length} welded groups have no support, directly or through rigid links: the model is a mechanism until they are connected (build_model or set_support).${welded ? " A frame drawn on centre lines whose members do not touch, such as a building, joins with welded false." : ""}`,
+    );
+  if (step.bodies.some(({ verdict }) => verdict !== "member"))
+    stepNotes.push(
+      "A part that was left out can be calculated by itself as a solid part, for its stresses: import_step again with solid true lists them.",
     );
   if (report.profiles.some((p) => p.sectionName?.startsWith(APPROX)))
     stepNotes.push(
@@ -278,6 +298,7 @@ function readStepBytes(
       ok: true,
       fileName,
       up,
+      file,
       step: extractStep(file, {
         up,
         match: nearestCatalogueName,
@@ -307,16 +328,25 @@ export async function importStepFile(
 ): Promise<StepImportOutcome> {
   const how = stepReadOptions(args as ImportStepArgs);
   if (!how.ok) return how;
+  const astray = precheckSolid(args as ImportStepArgs);
+  if (astray) return { ok: false, error: astray };
   const read = readStepBytes(bytes, fileName, how);
   if (!read.ok) return read;
+  if (asksForSolid(args as ImportStepArgs))
+    return {
+      ok: true,
+      fileName: read.fileName,
+      result: importStepPart(
+        read.file,
+        read.step.bodies,
+        read.fileName,
+        read.up,
+        args as ImportStepArgs,
+      ),
+    };
   return {
     ok: true,
     fileName: read.fileName,
-    result: await importStep(
-      read.step,
-      read.fileName,
-      read.up,
-      args as ImportStepArgs,
-    ),
+    result: await importStep(read, args as ImportStepArgs),
   };
 }

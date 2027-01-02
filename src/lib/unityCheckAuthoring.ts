@@ -118,7 +118,7 @@ export function getUnityCheckSchema() {
   if (!cachedSchema) {
     cachedSchema = {
       root: ROOT,
-      note: 'Author a UnityCheckDefinition against schemas.UnityCheckDefinition (and its referenced schemas), then pass it to add_unity_check. spec is an externally-tagged union: {"Generic": {...}}, {"Ec3Steel": {...}} (EN 1993-1-1), {"Ec5Timber": {...}} (EN 1995-1-1, timber rectangles) or {"Ec2Concrete": {...}} (EN 1992-1-1: concrete rectangles, circles and other outlines with Section.reinforcement, and with applies_to {"type":"AllPlates"} slabs with the plate\'s reinforcement, punching at each column and point support included; one check per limit state, ULS and SLS), {"Aci318Concrete": {...}} (ACI 318-19: rectangles and the same slabs, f\'c from the material\'s concrete.fc_prime or its class, one check per limit state; give the permanent load cases action "Dead", for the deflection of live load; mesh a slab with two or more elements between walls and six or more from column to column, or it reads NotChecked or low) or {"Aisc360Steel": {...}} (AISC 360-22, design_method Lrfd or Asd; the section needs a profile with its plate thicknesses, which library sections and those made from dimensions carry; Lrfd reads ULS combinations, Asd those with design_basis AllowableStress, so leave limit_state out) or {"Ec3Joint": {"joint": {...}}} (EN 1993-1-8: bolts, plates and welds of an end plate, fin plate, angle cleats, gusset or base plate, with applies_to {"type":"MemberEnds"}; call get_schema with root "JointDesign" for its fields and one example of each). applies_to is internally tagged, e.g. {"type":"AllMembers"}.',
+      note: 'Author a UnityCheckDefinition against schemas.UnityCheckDefinition (and its referenced schemas), then pass it to add_unity_check. spec is an externally-tagged union: {"Generic": {...}}, {"Ec3Steel": {...}} (EN 1993-1-1), {"Ec5Timber": {...}} (EN 1995-1-1, timber rectangles) or {"Ec2Concrete": {...}} (EN 1992-1-1: concrete rectangles, circles and other outlines with Section.reinforcement, and with applies_to {"type":"AllPlates"} slabs with the plate\'s reinforcement, punching at each column and point support included; one check per limit state, ULS and SLS), {"Aci318Concrete": {...}} (ACI 318-19: rectangles and the same slabs, f\'c from the material\'s concrete.fc_prime or its class, one check per limit state; give the permanent load cases action "Dead", for the deflection of live load; mesh a slab with two or more elements between walls and six or more from column to column, or it reads NotChecked or low) or {"Aisc360Steel": {...}} (AISC 360-22, design_method Lrfd or Asd; the section needs a profile with its plate thicknesses, which library sections and those made from dimensions carry; Lrfd reads ULS combinations, Asd those with design_basis AllowableStress, so leave limit_state out) or {"Ec3Joint": {"joint": {...}}} (EN 1993-1-8: bolts, plates and welds of an end plate, fin plate, angle cleats, gusset or base plate, with applies_to {"type":"MemberEnds"}; call get_schema with root "JointDesign" for its fields and one example of each). The stress in solid parts: a Generic check whose variable reads SolidStress, with applies_to {"type":"AllSolids"} or {"type":"SolidBodies","ids":[1]}; add_unity_check writes it from {"solid_stress":"VonMises"}, or "PrincipalMax", "PrincipalMin" (compression), with as you like limit_MPa (else f_y of the material), gamma (else 1), faces, solid_body_ids, exclude_singularities (else true), limit_state (else ULS), id and name. applies_to is internally tagged, e.g. {"type":"AllMembers"}.',
       schemas: schemaClosure(ROOT, JOINT_ROOT),
       example: UNITY_CHECK_EXAMPLE,
     };
@@ -152,7 +152,7 @@ const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
   {
     root: "Model",
     topic: "geometry",
-    what: "Nodes, members, member sets, materials, sections, supports, hinges, plates.",
+    what: "Nodes, members, member sets, materials, sections, supports, hinges, plates, or solid bodies in a model of their own.",
   },
   {
     root: "Node",
@@ -177,7 +177,7 @@ const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
   {
     root: "Material",
     topic: "geometry",
-    what: "Isotropic material: e_mod, g_mod, density, yield_stress, in the model's units, and the thermal_expansion a temperature load needs.",
+    what: "Isotropic material: e_mod, g_mod, density, yield_stress, in the model's units, and the thermal_expansion a temperature load needs. Of a solid body g_mod lies between e_mod / 3 and e_mod / 2.",
   },
   {
     root: "NodalSupport",
@@ -200,9 +200,19 @@ const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
     what: "A meshed plate/shell surface: boundary nodes, thickness, openings, mesh settings, theory and behavior.",
   },
   {
+    root: "SolidBody",
+    topic: "geometry",
+    what: "A part solved in three dimensions (lug, bracket, base plate, casting), in model.solid_bodies: its outside in triangles, counterclockwise seen from outside, each with the number of its face; element sizes; supports on faces. Let add_plate_surface or import_step with `solid` write it, and set_support hold it.",
+  },
+  {
     root: "LoadCase",
     topic: "loads",
-    what: "One load case and every load kind it can hold: nodal, moments, distributed (incl. partial and trapezoidal), member point loads, surface loads, plate pressures, temperatures.",
+    what: "One load case and every load kind it can hold: nodal, moments, distributed (incl. partial and trapezoidal), member point loads, surface loads, plate pressures, temperatures, loads on faces of solids.",
+  },
+  {
+    root: "SolidLoad",
+    topic: "loads",
+    what: "A load on faces of a solid body, in solid_loads of a load case: Pressure (above zero into the body), Force (acts at `at`, else at the middle of the faces), Moment, or Pin (a pin or bolt that presses in a hole). See add_load.",
   },
   {
     root: "LoadCombination",
@@ -242,12 +252,17 @@ const SCHEMA_GUIDE: Array<{ root: string; topic: string; what: string }> = [
   {
     root: "UnityCheckDefinition",
     topic: "checks",
-    what: "Code checks (EC3 or AISC 360 steel, EC5 timber, EC2 or ACI 318 concrete, EN 1993-1-8 joints, or a Generic formula). Prefer get_check_schema, which adds a worked example.",
+    what: "Code checks (EC3 or AISC 360 steel, EC5 timber, EC2 or ACI 318 concrete, EN 1993-1-8 joints, or a Generic formula, also of the stress in a solid). Prefer get_check_schema, which adds a worked example.",
   },
   {
     root: JOINT_ROOT,
     topic: "checks",
     what: "Steel joints to EN 1993-1-8, the `joint` of an Ec3Joint check: bolted end plate, fin plate, angle cleats, gusset, column base plate. With an example of each.",
+  },
+  {
+    root: "SolidResult",
+    topic: "results",
+    what: "What a solve gives for a solid body per load case and combination, in solid_results by its id: the greatest von Mises and principal stresses with place, faces and mesh_error, `singular` where the stress only grows with smaller elements, peaks_elsewhere and face_peaks, the displacement, and the reaction of each support on faces.",
   },
 ];
 

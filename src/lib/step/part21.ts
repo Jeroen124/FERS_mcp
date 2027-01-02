@@ -73,6 +73,25 @@ function decodeString(raw: string): string {
     .replace(/\\\\/g, "\\");
 }
 
+/** Where the records begin: a name or a remark in the header can say DATA as well. */
+function startOfData(text: string): number {
+  const opens = /\s*(?:\([^;]{0,300}?\)\s*)?;/y;
+  // A loose apostrophe in a name turns what is in names around: then without that.
+  for (const word of [/\bDATA\b|'|\/\*/g, /\bDATA\b|\/\*/g, /\bDATA\b/g])
+    for (let found; (found = word.exec(text)); ) {
+      if (found[0] !== "DATA") {
+        const close = found[0] === "'" ? "'" : "*/";
+        const end = text.indexOf(close, word.lastIndex);
+        if (end < 0) break;
+        word.lastIndex = end + close.length;
+        continue;
+      }
+      opens.lastIndex = word.lastIndex;
+      if (opens.test(text)) return opens.lastIndex;
+    }
+  throw new Part21Error("no DATA section");
+}
+
 /**
  * Every record of the DATA section, by id. Throws a Part21Error when the text
  * is not a Part 21 file at all; a single record it cannot read is skipped.
@@ -80,12 +99,11 @@ function decodeString(raw: string): string {
 export function parsePart21(text: string): Map<number, Entity> {
   if (!/^\s*ISO-10303-21\s*;/.test(text))
     throw new Part21Error("not an ISO-10303-21 file");
-  const data = text.search(/\bDATA\b\s*(\([^)]*\))?\s*;/);
-  if (data < 0) throw new Part21Error("no DATA section");
 
   const out = new Map<number, Entity>();
   const n = text.length;
-  let i = text.indexOf(";", data) + 1;
+  let i = startOfData(text);
+  const lineEnd = /;\r?\n/g;
 
   const skipSpace = () => {
     for (;;) {
@@ -147,6 +165,7 @@ export function parsePart21(text: string): Map<number, Entity> {
     if (c === '"') {
       // Binary: not used by geometry, kept as its hex text.
       const end = text.indexOf('"', i + 1);
+      if (end < 0) fail("open binary");
       const s = text.slice(i + 1, end);
       i = end + 1;
       return s;
@@ -226,11 +245,10 @@ export function parsePart21(text: string): Map<number, Entity> {
       out.set(id, { ...parts[0]!, parts });
     } catch (e) {
       // One record the reader does not understand must not lose the file.
-      const end = text.indexOf(";\n", recordStart);
-      const alt = text.indexOf(";\r\n", recordStart);
-      const stop = [end, alt].filter((x) => x >= 0);
-      if (!stop.length) throw e;
-      i = Math.min(...stop) + 1;
+      lineEnd.lastIndex = recordStart;
+      const end = lineEnd.exec(text);
+      if (!end) throw e;
+      i = end.index + 1;
     }
   }
   return out;

@@ -118,6 +118,8 @@ function readFaces(
   if (!shell) throw new Reject("unreadable", "no shell");
 
   const toWorld = (p: V3) => applyPoint(frame, p);
+  // Seen in a mirror, a curve runs the other way round its normal.
+  const mirrored = dot(cross(frame.x, frame.y), frame.z) < 0;
   const vertex = (ref: number | null): V3 => {
     const v = ents.get(ref ?? -1);
     return toWorld(point(ents, asRef(v?.args[1]), scale));
@@ -215,7 +217,7 @@ function readFaces(
           start: forward ? a : b,
           end: forward ? b : a,
           curve: curveOf(asRef(ec.args[3])),
-          ccw: asBool(ec.args[4]) === forward,
+          ccw: (asBool(ec.args[4]) === forward) !== mirrored,
         });
       }
       loops.push(edges);
@@ -228,27 +230,32 @@ function readFaces(
   return faces;
 }
 
+/** Ways of the flat faces, and of the cylinders, that are looked at. */
+const NORMALS = 40;
+const AXES = 200;
+/** Flat faces across its axis that a member can have. */
+const CUTS = 1000;
+
 /** Directions to try as the axis: cylinder axes and crossings of plane normals. */
 function candidates(faces: Face[]): V3[] {
+  const isIn = (list: V3[], d: V3) =>
+    list.some((o) => norm(cross(o, d)) < ANGLE_TOL);
   const out: V3[] = [];
-  const add = (d: V3) => {
-    const u = unit(d);
-    if (norm(u) === 0) return;
-    if (!out.some((o) => norm(cross(o, u)) < ANGLE_TOL)) out.push(u);
-  };
   const normals: V3[] = [];
-  for (const f of faces) {
-    if (f.surface.kind === "cylinder") add(f.surface.a);
-    else if (
-      !normals.some(
-        (n) => norm(cross(n, (f.surface as { n: V3 }).n)) < ANGLE_TOL,
-      )
-    )
-      normals.push(f.surface.n);
+  for (const { surface } of faces) {
+    if (surface.kind === "plane") {
+      if (normals.length < NORMALS && !isIn(normals, surface.n))
+        normals.push(surface.n);
+      continue;
+    }
+    const a = unit(surface.a);
+    if (out.length < AXES && norm(a) > 0 && !isIn(out, a)) out.push(a);
   }
-  const few = normals.slice(0, 40);
-  for (let i = 0; i < few.length; i++)
-    for (let j = i + 1; j < few.length; j++) add(cross(few[i]!, few[j]!));
+  for (let i = 0; i < normals.length; i++)
+    for (let j = i + 1; j < normals.length; j++) {
+      const d = unit(cross(normals[i]!, normals[j]!));
+      if (norm(d) > 0 && !isIn(out, d)) out.push(d);
+    }
   return out;
 }
 
@@ -265,7 +272,7 @@ function split(faces: Face[], d: V3): Split | null {
   for (const f of faces) {
     if (f.surface.kind === "plane") {
       if (Math.abs(dot(f.surface.n, d)) < ANGLE_TOL) sides.add(f);
-      else crossing.push(f);
+      else if (crossing.push(f) > CUTS) return null;
     } else if (norm(cross(f.surface.a, d)) < ANGLE_TOL) sides.add(f);
     // A hollow cylinder across the axis is a drilled hole; a solid one (a
     // bolt's shank) is not.

@@ -49,6 +49,7 @@ import { getMemberSets } from "~/lib/modelTree";
 import { withEndsOfToday } from "~/lib/olderModels";
 import { parseReleaseAxes, withSchemaVersionAtLeast } from "~/lib/releaseAxes";
 import { assignScissorHinge, clearScissorHinge } from "~/lib/scissorHingeOps";
+import { hasSolids } from "~/lib/solid/model";
 import { springTexts, springUnit } from "~/lib/springUnits";
 import { supportsIn } from "~/lib/straightRuns";
 import { restraintsTurned, turnRestraints } from "~/lib/turnedRestraints";
@@ -371,15 +372,15 @@ export interface SetSupportArgs {
   keep_axial_slack?: unknown;
 }
 
-export const SET_SUPPORT_TOOL_DOC = `Write a nodal support (boundary condition) and point one or more nodes at it: creates or overwrites an entry in model.nodal_supports and sets node.nodal_support on every node you name.
+export const SET_SUPPORT_TOOL_DOC = `Write a support (an entry in model.nodal_supports) and point one or more nodes at it; or hold the \`faces\` of a solid part.
 
-All 7 DOFs are set independently, in the GLOBAL frame: X/Y/Z (translations), RX/RY/RZ (rotations about the global axes) and warping (the 7th DOF, only live when analysis.options.include_warping is true and the section has i_w). Condition types are case-sensitive: Fixed (rigid), Free (no restraint), Spring (needs the matching <DOF>_stiffness > 0, in the model's own units: force/length for translations, force*length/rad for rotations, force*length^2/rad for warping), PositiveOnly (one-way: may only push in the +global direction, i.e. lift-off) and NegativeOnly (the mirror image). A one-way condition may also carry a <DOF>_stiffness, the bedding stiffness it acts through while in contact. Released, it is free regardless.
+At a node the 7 DOFs are set independently, in the GLOBAL frame: X/Y/Z, RX/RY/RZ (rotations about the global axes) and warping (live only with analysis.options.include_warping and a section with i_w). Conditions: Fixed, Free, Spring (needs the matching <DOF>_stiffness > 0), PositiveOnly (one-way: may only push in the +global direction, i.e. lift-off) and NegativeOnly (the mirror image). A one-way condition may carry a <DOF>_stiffness too, the bedding it acts through while in contact.
 
-THERE IS NO "FREE BY OMISSION". Once a node references a support, any DOF you leave out is treated by the solver as FULLY FIXED: a support of literally {"id":1} is an encastre. This tool therefore always writes all six translation/rotation conditions explicitly, and anything you do not name is written as Free. Use \`preset\` to fill them in one go: fixed (encastre), pinned (X/Y/Z fixed, rotations free), free, holds_x/holds_y/holds_z (ONLY that translation fixed, everything else free), slides_x/slides_y/slides_z (free along that axis, the other two translations fixed; roller_x|y|z means holds_* here but slides_* in build_model, so use the new names), ground_contact_y (X/Z fixed, Y PositiveOnly, rotations free — a base plate that can lift off). Per-DOF fields are applied on top of the preset. Warping is the one exception: leaving it out really does mean free.
+What you do not name is written as Free. (In model JSON of your own it is the other way round: a DOF left out of a support is FULLY FIXED, but for warping.) \`preset\` fills them in one go: fixed (encastre), pinned (X/Y/Z fixed, rotations free), free, holds_x|y|z (ONLY that translation fixed), slides_x|y|z (free along that axis, the other two translations fixed; roller_x|y|z means holds_* here but slides_* in build_model), ground_contact_y (X/Z fixed, Y PositiveOnly: a base plate that can lift off). The DOF fields go on top of the preset.
 
-ONE-WAY SUPPORTS have a prerequisite this tool checks for you: analysis.options.rigid_strategy must be RigidMember (LinearMpc is a hard validation error). Tension/Compression members are fine alongside them. There is also a SILENT one: the release tolerance is 0.5*axial_slack in N in every model, so a coarse axial_slack leaves the DOF engaged while still reporting its reaction as 0, and the printed reactions stop summing to the applied load. This tool lowers axial_slack to 1e-3 when it writes a one-way condition (set keep_axial_slack to skip that). Beware that a support which lifts off can leave the structure unrestrained, and that a one-way support can break an eigen solve if the model also has a modal or buckling block.
+ONE-WAY SUPPORTS need analysis.options.rigid_strategy RigidMember (checked for you); Tension/Compression members are fine beside them. They let go within 0.5*axial_slack in N: with a coarse axial_slack the DOF stays engaged while its reaction reads 0, and the reactions no longer sum to the load. So this tool lowers axial_slack to 1e-3 with a one-way condition (keep_axial_slack skips that). A support that lifts off can leave the structure unrestrained, and a one-way support can break the eigen solve of a modal or buckling block.
 
-Reactions use ONE SIGN CONVENTION for every support type: each row is the force the support applies to the structure, so they sum against the applied load. A stiffness curve (stiffness_curves) makes the spring load-dependent and forces the DOF to Spring. Under a LINEAR order each load case and combination is solved at its own load with the curve iterated to its secant, so results do not superpose: a combination is not the sum of its load cases. NONLINEAR adds second-order effects on top. Its driver (depends_on) is a reaction component of this support, by its size unless signed is true.`;
+A reaction is the force the support applies to the structure, for every type: they sum against the applied load. stiffness_curves make a spring load-dependent. Also with order LINEAR each load case and combination is then solved at its own load, so a combination is not the sum of its load cases. The driver (depends_on) is a reaction component of this support, by its size unless signed is true.`;
 
 /** Of a set that ends free, the checks count a support on its way only where the set names it. */
 function holdsToName(data: FERS, nodes: number[]): string[] {
@@ -424,7 +425,11 @@ export function setSupport(args: SetSupportArgs): MutationResult {
   const doc = withEndsOfToday(parsed.model);
   const nodes = nodesOf(doc);
   if (!nodes.length)
-    return fail("This model has no nodes, so there is nothing to support.");
+    return fail(
+      hasSolids(doc as unknown as FERS)
+        ? 'A solid part has no nodes: hold it by its faces, e.g. faces [5,6]. validate_model with faces "all" lists them.'
+        : "This model has no nodes, so there is nothing to support.",
+    );
 
   const nodeIds = idSelector(
     args.node_ids,
@@ -1415,7 +1420,7 @@ export interface SetScissorHingeArgs {
 
 export const SET_SCISSOR_HINGE_TOOL_DOC = `Let a continuous beam turn or slide on the members it crosses (a scissor hinge), with no link member or extra node: a rail resting on beams, a bracing pair crossing at a bolt. Name the beam by member_ids (or an existing member_set_id) and give the releases. Returns the model.
 
-releases is an object over tx, ty, tz (translations) and rx, ry, rz (rotations): 0.0 FREES that axis, a positive number is a spring between the beam and the node (in the model's units: force/length for t*, force*length/rad for r*), and an axis you do not name is HELD — the same tristate as a member hinge. {"rz":0.0} lets a beam in the XY plane turn on what it crosses; {"tx":0.0} lets it slide along X.
+releases is an object over tx, ty, tz (translations) and rx, ry, rz (rotations), with the tristate of a member hinge: 0.0 FREES the axis, a positive number is a spring between the beam and the node, and an axis you do not name is HELD.
 
 The hinge goes on a MEMBER SET and applies wherever one of the set's members meets a member OUTSIDE the set (or a plate). Inside the set the members stay joined to each other, so the beam stays continuous. A set holding every member meets nothing and the solver refuses it, so when no set holds exactly these members they leave their sets for a new one; info lists the sets they were taken from. at_nodes limits the hinge to those nodes of the beam (a rail that slides over its first post only); omit it for every crossing.
 

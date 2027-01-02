@@ -1,5 +1,11 @@
-import { FREE_MEMBER_LIMIT, limitOfError } from "~/lib/limits";
+import {
+  FREE_MEMBER_LIMIT,
+  isFreeLimit,
+  limitOfError,
+  type OverLimit,
+} from "~/lib/limits";
 import type { SolveFailure } from "~/lib/solveFailures";
+import type { SolidFaceSize } from "~/types";
 
 /**
  * Shared classification of solver failures into actionable, human messages.
@@ -15,6 +21,16 @@ export type SolverErrorKind =
   | "trap"
   | "timeout"
   | "stale-deploy";
+
+/** Larger elements with which a solid stays within a limit, in the model's length unit. */
+export interface SolidFits {
+  body: number;
+  size: number;
+  /** Where its faces have sizes of their own that have to grow as well. */
+  faceSizes: SolidFaceSize[];
+  /** How many elements there are then. */
+  elements: number;
+}
 
 /** One rewritten validation problem: English default plus its i18next key. */
 export interface SolverErrorHint {
@@ -53,6 +69,8 @@ export interface ClassifiedSolverError {
    * the plan the user already has helps nobody.
    */
   upgradeHelps?: boolean;
+  /** On a limit of solid elements, with `fits` where a size stays within it. */
+  solids?: { fits?: SolidFits };
 }
 
 /** Rewrites of common engine validation lines into actionable instructions. */
@@ -68,7 +86,13 @@ const VALIDATION_REWRITES: Array<{
       "a node references a support that no longer exists — open Structure → Nodes and re-assign or clear its Nodal Support",
   },
   {
-    test: /references missing (section|material)/i,
+    test: /solid body [^;]*? references missing material/i,
+    key: "solverError.hint.solidMaterial",
+    rewrite:
+      "a solid has a material that no longer exists — choose its material under Structure → Solids",
+  },
+  {
+    test: /(?<!solid body [^;]*?)references missing (section|material)/i,
     key: "solverError.hint.missingSectionOrMaterial",
     rewrite:
       "a member references a section or material that no longer exists — check Structure → Members and Sections",
@@ -144,6 +168,108 @@ const TIME_HISTORY_REFUSALS: Array<{ test: RegExp; key: string }> = [
     key: "solverError.timeHistoryDamping",
   },
 ];
+
+/** What a solid body is refused for most, in the same way. */
+const SOLID_REFUSALS: Array<{ test: RegExp; key: string }> = [
+  {
+    test: /supports of solid body (?<id>\d+).* do not hold it: it can still slide in every direction/,
+    key: "solverError.solidLoose",
+  },
+  {
+    test: /supports of solid body (?<id>\d+).* do not hold it: it can still slide along (?<way>.+)/,
+    key: "solverError.solidSlides",
+  },
+  {
+    test: /supports of solid body (?<id>\d+).* do not hold it: it can still turn/,
+    key: "solverError.solidTurns",
+  },
+  {
+    test: /a model with solid bodies takes no members/,
+    key: "solverError.solidWithMembers",
+  },
+  {
+    test: /a model with solid bodies takes no plates/,
+    key: "solverError.solidWithPlates",
+  },
+  {
+    test: /solid body (?<a>\d+)\b.* and solid body (?<b>\d+)\b.* meet at/,
+    key: "solverError.solidsMeet",
+  },
+  {
+    test: /analysis\.\w+ does not take solid bodies/,
+    key: "solverError.solidAnalysis",
+  },
+  {
+    test: /a pin presses square to the wall of its hole, and (?<part>\d+) % of its force/,
+    key: "solverError.solidPinAslant",
+  },
+  {
+    test: /The equations of solid body (?<id>\d+).* take (?<memory>[\d.]+) GB of memory/,
+    key: "solverError.solidMemory",
+  },
+];
+
+/** "0.009 on face 8, 0.004 on faces 3 and 4": a number of the next size is no face. */
+const SIZE_ON_FACES = /(\S+) on faces? ((?:\d+(?![\d.e]| on )(?:, | and )?)+)/g;
+
+function sizesThatFit(message: string): SolidFits | undefined {
+  const [, body, size, onFaces = "", elements] =
+    /solid body (\d+).*\. At size (\S+?)(?:, and (.+),)? there are (\d+)/.exec(
+      message,
+    ) ?? [];
+  if (!body) return undefined;
+  return {
+    body: Number(body),
+    size: Number(size),
+    faceSizes: [...onFaces.matchAll(SIZE_ON_FACES)].map(([, at, faces]) => ({
+      faces: faces!.match(/\d+/g)!.map(Number),
+      size: Number(at),
+    })),
+    elements: Number(elements),
+  };
+}
+
+function overSolidLimit(
+  message: string,
+  hit: OverLimit,
+): ClassifiedSolverError {
+  const upgradeHelps = isFreeLimit(hit);
+  const fits = sizesThatFit(message);
+  const shown = (n: number) => n.toLocaleString("en-US");
+  const [count, limit] = [shown(hit.count), shown(hit.max)];
+  const over = {
+    kind: "limit",
+    fatalTrap: false,
+    upgradeHelps,
+    solids: { fits },
+  } as const;
+  if (fits)
+    return {
+      ...over,
+      messageKey: upgradeHelps
+        ? "solverError.limitSolids"
+        : "solverError.limitPlanSolids",
+      messageParams: { count, limit },
+      message: upgradeHelps
+        ? `At this size there are about ${count} elements, and the free tier calculates up to ${limit}. Larger elements fit, with stresses that are less exact.`
+        : `At this size there are about ${count} elements, and your plan calculates up to ${limit}. Use larger elements, or contact us about a larger plan.`,
+    };
+  if (/the bodies before it have/.test(message))
+    return {
+      ...over,
+      messageKey: "solverError.limitSolidsTogether",
+      messageParams: { count, limit },
+      message: `Together the solids have about ${count} elements, and the limit is ${limit}. Each solid is calculated by itself, so put them in models of their own: the results stay the same.`,
+    };
+  const least = /It takes about (\d+) elements at least/.exec(message)?.[1];
+  const most = shown(Number(least ?? hit.count));
+  return {
+    ...over,
+    messageKey: "solverError.limitSolidsLeast",
+    messageParams: { least: most, limit },
+    message: `However large its elements are, this solid takes about ${most} of them, and the limit is ${limit}. Small roundings and holes take the most: leave out those that carry no load.`,
+  };
+}
 
 /**
  * `model.nodes`: the solved model's node count, named in an out-of-memory
@@ -237,6 +363,7 @@ export function classifySolverError(
     // 10000"), which is the plan the solve really ran on.
     const hit = limitOfError(message);
     const limit = hit?.max ?? FREE_MEMBER_LIMIT;
+    if (hit?.of === "solid elements") return overSolidLimit(message, hit);
     const plates = hit?.of === "plate elements";
     if (limit > FREE_MEMBER_LIMIT) {
       const shown = limit.toLocaleString("en-US");
@@ -314,14 +441,24 @@ export function classifySolverError(
 
   // `message` stays the engine's: it names the fields of the model and what to
   // give, for the AI agents it reaches.
-  for (const { test, key } of [...SEISMIC_REFUSALS, ...TIME_HISTORY_REFUSALS]) {
+  for (const { test, key } of [
+    ...SEISMIC_REFUSALS,
+    ...TIME_HISTORY_REFUSALS,
+    ...SOLID_REFUSALS,
+  ]) {
     const found = test.exec(message);
     if (!found) continue;
     return {
       kind: "input",
       fatalTrap: false,
       messageKey: key,
-      messageParams: { ...found.groups },
+      messageParams: {
+        ...found.groups,
+        // "X and Z": that word is English in every language.
+        ...(found.groups?.way && {
+          way: found.groups.way.replace(" and ", ", "),
+        }),
+      },
       message,
     };
   }

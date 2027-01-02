@@ -48,6 +48,9 @@ An agent that you offer to other people needs its own agreement: info@ferscloud.
 - **Models:** 3D frames, trusses and beams, with end releases, hinges, rigid offsets and cables, and plates or
   shells with openings. Built from a few numbers (`create_beam`, `create_frame`), from any node and member graph
   (`build_model`), or from an IFC file exported by a BIM program (`import_ifc`).
+- **Solid parts:** one part of any shape, from a STEP file (`import_step`) or from an outline, its holes and a
+  thickness (`add_plate_surface`). It is held and loaded by its faces, and the answer gives its stresses in three
+  dimensions: the greatest, where they are and how far they may be off.
 - **Analyses:** first- and second-order (P-Delta) statics, natural frequencies, linear buckling (α_cr), and
   seismic to EN 1998-1 (response spectrum or lateral force), and a time history under artificial or measured ground
   motions.

@@ -26,6 +26,16 @@ import {
 } from "./bucklingRuns";
 import { concreteDigest } from "./ec2Summary";
 import {
+  digestedReactions,
+  governingSolids,
+  readWarnings,
+  solidReaderOf,
+  stressOnFaces,
+  withoutSolidFields,
+  withoutSolidPlaces,
+  type SolidSetDigest,
+} from "./mcpSolidResults";
+import {
   stressFieldsOn,
   stressModelOf,
   type StressField,
@@ -243,6 +253,13 @@ export function keepResultBlocks(
               ? {}
               : { displacement_nodes: {} }),
             ...(keep.has("reactions") ? {} : { reaction_nodes: {} }),
+            ...(rowCount(res.solid_results)
+              ? {
+                  solid_results: withoutSolidFields(
+                    res.solid_results as NonNullable<Results["solid_results"]>,
+                  ),
+                }
+              : {}),
             ...(members && typeof members === "object" && dropped.length
               ? {
                   member_results: Object.fromEntries(
@@ -421,6 +438,7 @@ export function resolveSelection(
   const notFound: SelectionMiss[] = [];
   let empty = false;
   let sets = [...combos, ...cases];
+  const holdsSolids = sets.some(([, res]) => rowCount(res?.solid_results));
   let keys: SetKeys | undefined;
   let failed: string[] = [];
   let shared: SharedIds | undefined;
@@ -477,13 +495,19 @@ export function resolveSelection(
     const tokens = [...new Set(asked.map((id) => id.trim()))];
     // A filter can leave a block out of the document: then nothing is known
     // about its ids, and none of them is wrong.
-    const found = known.size ? tokens.filter((id) => known.has(id)) : tokens;
+    const found =
+      known.size || holdsSolids ? tokens.filter((id) => known.has(id)) : tokens;
     applied[kind] = found;
     if (found.length < tokens.length) {
       notFound.push({
         kind,
         asked: tokens.filter((id) => !known.has(id)),
         has: `${kind} ${listed([...known])}`,
+        ...(holdsSolids
+          ? {
+              reason: `a solid body has faces and no ${kind}; solid_bodies has the greatest of each result set and the face it is on`,
+            }
+          : {}),
       });
     }
     if (!found.length) empty = true;
@@ -1043,6 +1067,7 @@ interface HoistedMessage {
  * warning repeated in each of a few hundred combinations.
  */
 function hoistMessages(sets: [label: string, res: Record<string, unknown>][]) {
+  const isRead = readWarnings(sets.map(([, res]) => res));
   const collect = (kind: "errors" | "warnings"): HoistedMessage[] => {
     const byKey = new Map<string, HoistedMessage>();
     for (const [label, res] of sets) {
@@ -1053,6 +1078,7 @@ function hoistMessages(sets: [label: string, res: Record<string, unknown>][]) {
       for (const m of list as { code?: unknown; message?: unknown }[]) {
         const code = String(m?.code ?? "");
         const message = String(m?.message ?? "");
+        if (!isRead(res, code, message)) continue;
         const key = `${code}\u0000${sameFinding(message)}`;
         const seen = byKey.get(key);
         if (seen) seen.in.push(label);
@@ -1073,6 +1099,11 @@ function hoistMessages(sets: [label: string, res: Record<string, unknown>][]) {
   };
   return { errors: collect("errors"), warnings: collect("warnings") };
 }
+
+type FrameDigest = ReturnType<typeof digestOneResult>;
+
+const isOfSolids = (d: SolidSetDigest | FrameDigest): d is SolidSetDigest =>
+  "solid_bodies" in d;
 
 /**
  * Reduce a full solve result to something an agent can read in one breath:
@@ -1146,17 +1177,24 @@ export function digestSolveResult(
       : [`member_displacement_peaks (${peaks} members)`];
   const stresses = stressReaderOf(opts.solved ?? result);
   const readPlates = plateReaderOf(opts.solved ?? result, results);
+  const solids = solidReaderOf(
+    opts.solved ?? result,
+    results,
+    tableSets.length,
+  );
   const digestMap = (entries: Entry[], withTables: boolean) =>
     Object.fromEntries(
       entries.map(([name, res]) => [
         name,
-        digestOneResult(
-          res,
-          withTables ? tables : undefined,
-          pick,
-          withTables ? stresses : null,
-          withTables ? readPlates : null,
-        ),
+        // A solid stands by itself: beside it there are no nodes, members or plates.
+        solids?.read(res, withTables) ??
+          digestOneResult(
+            res,
+            withTables ? tables : undefined,
+            pick,
+            withTables ? stresses : null,
+            withTables ? readPlates : null,
+          ),
       ]),
     );
 
@@ -1253,10 +1291,12 @@ export function digestSolveResult(
         },
       }
     : {};
-  const digests = [
+  const everyDigest = [
     ...Object.values(caseDigests),
     ...Object.values(comboDigests),
   ];
+  const ofSolids = everyDigest.filter(isOfSolids);
+  const digests = everyDigest.filter((d) => !isOfSolids(d)) as FrameDigest[];
   const hasStress = digests.some((d) => d.member_stress);
   const hasPlates = digests.some((d) => d.peak_plate_results);
   const noStress =
@@ -1289,7 +1329,7 @@ export function digestSolveResult(
           units: {
             length: unitSettings.lengthUnit,
             force: unitSettings.forceUnit,
-            ...(hasStress || hasPlates
+            ...(hasStress || hasPlates || solids
               ? { stress: unitSettings.pressureUnit ?? "Pa" }
               : {}),
           },
@@ -1298,6 +1338,12 @@ export function digestSolveResult(
     ...(hasAxial ? { sign_convention: AXIAL_SIGN_CONVENTION } : {}),
     ...(hasStress ? { stress_convention: STRESS_CONVENTION } : {}),
     ...(hasPlates ? { plate_convention: PLATE_CONVENTION } : {}),
+    ...(solids
+      ? {
+          solid_convention: solids.convention(ofSolids),
+          solid_meshes: solids.meshes,
+        }
+      : {}),
     ...(noStress.length
       ? {
           no_stress_for: {
@@ -1335,7 +1381,12 @@ export function digestSolveResult(
           tables_left_out: `${[...leftOut, ...peaksLeftOut].join(" and ")} over ${tableSets.length} result sets: ${maxRows > 0 ? `past ${maxRows} rows` : "left out to fit one answer"}.${leftOut.length ? " Name the combinations, nodes or members you need and they fit." : ""}`,
         }
       : {}),
-    note: 'Read `verdict` first: with usable false, no number here may be reported. Extremes, with the reaction at every support that carries one (support_reactions) and each member\'s end forces in its own axes (member_end_forces) on the combinations, or on the load cases of a model without any. reaction_sum is every support reaction added up: minus the load that was applied. An end force acts on the member at that end, so the moment over a support is the end moment of a member that meets it. For one value, name it: nodes:[5] adds those nodes\' displacements (node_displacements), combinations and members narrow the rest. detail:"standard" adds per-member envelopes, detail:"full" section forces and the complete internal-force series.',
+    note: solids
+      ? 'Read `verdict` first: with usable false, no number here may be reported. reaction_sum is every reaction of the solid bodies added up: minus the load that was applied. For one result set, name it in combinations. detail:"standard" adds the greatest von Mises stress on each face.' +
+        (unityHeadline.length
+          ? ""
+          : ' No check compares the stress with a limit yet: add_unity_check {"solid_stress":"VonMises"} does, with f_y unless it has a limit_MPa.')
+      : 'Read `verdict` first: with usable false, no number here may be reported. Extremes, with the reaction at every support that carries one (support_reactions) and each member\'s end forces in its own axes (member_end_forces) on the combinations, or on the load cases of a model without any. reaction_sum is every support reaction added up: minus the load that was applied. An end force acts on the member at that end, so the moment over a support is the end moment of a member that meets it. For one value, name it: nodes:[5] adds those nodes\' displacements (node_displacements), combinations and members narrow the rest. detail:"standard" adds per-member envelopes, detail:"full" section forces and the complete internal-force series.',
   };
 }
 
@@ -1370,6 +1421,44 @@ export function governingOverSets(
   const combos = Object.entries((digest.load_combinations ?? {}) as Digests);
   const cases = Object.entries((digest.load_cases ?? {}) as Digests);
   const sets = combos.length ? combos : cases;
+  // Where the ULS moves most, no deflection can be read.
+  const { load_combinations } = (solved.analysis ?? {}) as {
+    load_combinations?: { name?: string; limit_state?: string | null }[];
+  };
+  const isSls = new Set(
+    load_combinations
+      ?.filter((c) => c.limit_state === "SLS")
+      .map((c) => c.name),
+  );
+  const serviceable = combos.filter(([name]) => isSls.has(name));
+  const serviceability = (greatest: (among: typeof sets) => object) =>
+    serviceable.length && serviceable.length < sets.length
+      ? {
+          serviceability: {
+            over: `${serviceable.length} SLS combinations`,
+            ...greatest(serviceable),
+          },
+        }
+      : {};
+  const everySet = `${sets.length} ${combos.length ? "load combinations" : "load cases"}`;
+  if (sets.some(([, set]) => set.solid_bodies)) {
+    const held: Record<string, Largest> = {};
+    const rows = (digestedReactions(sets) ?? []).map(
+      ({ component, ...row }): [string, Largest] => [component, row],
+    );
+    for (const [component, row] of rows)
+      if (Math.abs(row.value) > Math.abs(held[component]?.value ?? 0))
+        held[component] = row;
+    for (const [component, row] of rows) putOtherWay(held[component], row);
+    return {
+      over: everySet,
+      solid_bodies: governingSolids(sets),
+      ...(rows.length ? { reactions: held } : {}),
+      ...serviceability((among) => ({
+        displacement: governingSolids(among).displacement,
+      })),
+    };
+  }
   const over = (
     peakKey: string,
     atKey: string,
@@ -1460,18 +1549,8 @@ export function governingOverSets(
       }
     }
   }
-  // Where the ULS moves most, no deflection can be read.
-  const { load_combinations } = (solved.analysis ?? {}) as {
-    load_combinations?: { name?: string; limit_state?: string | null }[];
-  };
-  const isSls = new Set(
-    load_combinations
-      ?.filter((c) => c.limit_state === "SLS")
-      .map((c) => c.name),
-  );
-  const serviceable = combos.filter(([name]) => isSls.has(name));
   return {
-    over: `${sets.length} ${combos.length ? "load combinations" : "load cases"}`,
+    over: everySet,
     member_forces: memberForces,
     ...(maxStress && minStress
       ? { member_stress: { max: maxStress, min: minStress } }
@@ -1479,14 +1558,7 @@ export function governingOverSets(
     ...(Object.keys(plates).length ? { plate_results: plates } : {}),
     ...displacements(sets),
     reactions,
-    ...(serviceable.length && serviceable.length < sets.length
-      ? {
-          serviceability: {
-            over: `${serviceable.length} SLS combinations`,
-            ...displacements(serviceable),
-          },
-        }
-      : {}),
+    ...serviceability(displacements),
   };
 }
 
@@ -1912,6 +1984,12 @@ function rounded(value: unknown): unknown {
   return value;
 }
 
+interface Kept {
+  endForces: boolean;
+  stations: boolean;
+  sectionForces: boolean;
+}
+
 /**
  * One result set as an agent reads it. The engine writes 17 digits and every
  * component: on a 20-node plane frame a node's displacement was 177
@@ -1924,13 +2002,14 @@ function rounded(value: unknown): unknown {
 function leanSet(
   res: Record<string, unknown>,
   pick: ReturnType<typeof pickOf>,
-  keep: { endForces: boolean; stations: boolean; sectionForces: boolean },
+  keep: Kept & { facesOfSolids: number },
 ): Record<string, unknown> {
   const {
     displacement_nodes,
     reaction_nodes,
     member_results,
     plate_results,
+    solid_results,
     summary: _counts,
     errors_and_warnings,
     solver_diagnostics,
@@ -2019,7 +2098,12 @@ function leanSet(
     ...(rowCount(plate_results) && !pick.nodes && !pick.members
       ? { plate_results }
       : {}),
-    ...(messages?.errors?.length || messages?.warnings?.length
+    ...(rowCount(solid_results)
+      ? { solid_results: stressOnFaces({ solid_results }, keep.facesOfSolids) }
+      : {}),
+    // Those on solids are long, and all of them are at the top of the answer.
+    ...(messages?.errors?.length ||
+    (messages?.warnings?.length && !rowCount(solid_results))
       ? { errors_and_warnings }
       : {}),
     ...(solver_diagnostics
@@ -2036,9 +2120,9 @@ function leanSet(
  * and their headlines are in the digest above.
  */
 function leanResults(
-  results: Record<string, unknown>,
+  { solid_meshes, ...results }: Record<string, unknown>,
   selected: ResolvedSelection | undefined,
-  keep: { endForces: boolean; stations: boolean; sectionForces: boolean },
+  kept: Kept,
 ): Record<string, unknown> {
   const sets = selected?.sets;
   const cases = asEntries(results.loadcases).filter(
@@ -2048,6 +2132,12 @@ function leanResults(
     ([key]) => !sets || sets.loadcombinations.includes(key),
   );
   const pick = pickOf(selected?.applied);
+  const solids =
+    (cases.length + combos.length) * Math.max(1, rowCount(solid_meshes));
+  const keep = {
+    ...kept,
+    facesOfSolids: Math.max(10, Math.floor(TABLE_MAX_ROWS / solids)),
+  };
   const lean = (entries: Entry[]) =>
     Object.fromEntries(
       entries.map(([name, res]) => [name, leanSet(res, pick, keep)]),
@@ -2117,7 +2207,10 @@ export function shapeSolveResult(
     const { report_html: _dropped, ...rest } = results;
     results = rest;
   }
-  if (detail === "full") return results ? { ...result, results } : result;
+  if (detail === "full")
+    return results
+      ? { ...result, results: withoutSolidPlaces(results) }
+      : result;
   const { note: _summaryNote, ...digest } = digestSolveResult(
     result,
     digestOpts,
@@ -2128,10 +2221,11 @@ export function shapeSolveResult(
   return {
     ...digest,
     detail: "standard",
-    note:
-      "Read `verdict` first: with usable false, no number here may be reported. The fields above are the solve reduced to its extremes, the reaction at every support that carries one (support_reactions) and each member's end forces in its own axes (member_end_forces); an end force acts on the member at that end, so the moment over a support is the end moment of a member that meets it. `results` below holds every member envelope, node displacement and reaction at six significant digits; a component that is zero throughout a result set is left out, and so is a reaction for a node that carries none." +
-      rawFx +
-      ' The input model is not repeated here: load_model returns it. combinations, nodes and members narrow the answer to what you name. detail:"full" adds section forces and the complete internal-force series.',
+    note: digest.solid_meshes
+      ? "Read `verdict` first: with usable false, no number here may be reported. reaction_sum is every reaction of the solid bodies added up: minus the load that was applied. `results` below has the greatest von Mises stress on each face, away from sharp places. combinations narrows the answer to the result sets you name."
+      : "Read `verdict` first: with usable false, no number here may be reported. The fields above are the solve reduced to its extremes, the reaction at every support that carries one (support_reactions) and each member's end forces in its own axes (member_end_forces); an end force acts on the member at that end, so the moment over a support is the end moment of a member that meets it. `results` below holds every member envelope, node displacement and reaction at six significant digits; a component that is zero throughout a result set is left out, and so is a reaction for a node that carries none." +
+        rawFx +
+        ' The input model is not repeated here: load_model returns it. combinations, nodes and members narrow the answer to what you name. detail:"full" adds section forces and the complete internal-force series.',
     results: results
       ? leanResults(results, selected, {
           endForces: opts.keepEndForces ?? false,

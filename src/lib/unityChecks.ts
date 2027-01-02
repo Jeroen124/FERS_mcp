@@ -10,7 +10,7 @@ import {
   PLATE_CHECK_LAYER,
   type PlateCheckContour,
 } from "~/lib/plateStress";
-import { QUICK_CHECKS_CARRIER_ID } from "~/lib/resultVerdict";
+import { isEndless, QUICK_CHECKS_CARRIER_ID } from "~/lib/resultVerdict";
 import type {
   EntityRef,
   EntityUnityResult,
@@ -107,6 +107,7 @@ export function entityLabel(entity: EntityRef): string {
   if ("memberset_id" in entity) return `Set ${entity.memberset_id}`;
   if ("plate_element_id" in entity) return `Plate ${entity.plate_element_id}`;
   if ("plate_surface_id" in entity) return `Surface ${entity.plate_surface_id}`;
+  if ("solid_body_id" in entity) return `Solid ${entity.solid_body_id}`;
   if ("node_id" in entity) return `Node ${entity.node_id}`;
   return "—";
 }
@@ -134,6 +135,9 @@ export function entityMemberSetId(entity: EntityRef): number | null {
 export function entityNodeId(entity: EntityRef): number | null {
   return "node_id" in entity ? entity.node_id : null;
 }
+
+export const entitySolidId = (entity: EntityRef): number | null =>
+  "solid_body_id" in entity ? entity.solid_body_id : null;
 
 /** What a check says of one thing, the same in every view. */
 export interface Verdict {
@@ -180,8 +184,8 @@ export const worstFirst = (a: Verdict, b: Verdict): number =>
   (b.utilization ?? 0) - (a.utilization ?? 0);
 
 /**
- * "0.42", "≥ 0.42" where combinations were left out, "—" where nothing was read.
- * 0.996 passes and 1.004 fails: what rounds to 1.00 gets a third decimal.
+ * "0.42", "≥ 0.42" where combinations were left out, "—" where nothing was read, "∞" against no
+ * capacity. 0.996 passes and 1.004 fails: what rounds to 1.00 gets a third decimal.
  */
 export function utilizationText(
   { status, utilization, leftOut }: Verdict,
@@ -189,6 +193,7 @@ export function utilizationText(
 ): string {
   if (utilization === null || (status === "NotChecked" && !utilization))
     return "—";
+  if (isEndless(utilization)) return "∞";
   const rounded = utilization.toFixed(digits);
   const text =
     Number(rounded) === 1 ? utilization.toFixed(Math.max(digits, 3)) : rounded;
@@ -252,6 +257,7 @@ export interface UnityRow extends Verdict {
   /** A joint: the member whose end it is at. The member itself is not checked. */
   jointAt: MemberEndRef | null;
   nodeId: number | null;
+  solidId: number | null;
   demand: number;
   capacity: number | null;
   governingCombo: number | null;
@@ -289,6 +295,7 @@ export function unityRows(
         memberSetId: null,
         jointAt: null,
         nodeId: null,
+        solidId: null,
         demand: 0,
         capacity: null,
         governingCombo: null,
@@ -308,6 +315,7 @@ export function unityRows(
         memberSetId: entityMemberSetId(e.entity),
         jointAt: entityMemberEnd(e.entity),
         nodeId: entityNodeId(e.entity),
+        solidId: entitySolidId(e.entity),
         demand: e.demand,
         capacity: e.capacity ?? null,
         governingCombo: e.governing_combination_id ?? null,

@@ -2,14 +2,8 @@
 // and saved models under ~/.fers, and the licence token as the only call home.
 import fs from "node:fs/promises";
 import path from "node:path";
-import {
-  ENTERPRISE_MEMBER_LIMIT,
-  FREE_MEMBER_LIMIT,
-  FREE_TIER_USE,
-  PRO_MEMBER_LIMIT,
-  PRO_TIER_USE,
-} from "~/lib/limits";
-import { memberLimitOf } from "~/lib/plan";
+import { FREE_TIER_USE, PRO_TIER_USE } from "~/lib/limits";
+import { memberLimitOf, solidLimitOf, type Plan } from "~/lib/plan";
 import type { McpDeps } from "~/lib/mcp-core/types";
 import { fileDrafts } from "./fileDrafts";
 import { fileModels } from "./fileModels";
@@ -28,15 +22,14 @@ export interface LocalDepsOptions {
   now?: () => number;
 }
 
+const upTo = (plan: Plan) =>
+  `up to ${memberLimitOf(plan)} members, as many plate elements or ${solidLimitOf(plan)} solid elements`;
+
 /** Explains the tier that ran, for get_usage and the member-limit error. */
 export function tierHint(licence: Licence): string {
   const s = licence.status();
-  if (s.tier === "enterprise") {
-    return `This run used the Enterprise tier (up to ${ENTERPRISE_MEMBER_LIMIT} members).`;
-  }
-  if (s.tier === "premium") {
-    return `This run used the Pro tier (up to ${PRO_MEMBER_LIMIT} members and as many plate elements).`;
-  }
+  if (s.tier !== "free")
+    return `This run used the ${s.tier === "premium" ? "Pro" : "Enterprise"} tier (${upTo(s.tier)}).`;
   const why =
     s.state === "no_key"
       ? "no FERS_API_KEY is set"
@@ -45,7 +38,7 @@ export function tierHint(licence: Licence): string {
         : s.state === "offline"
           ? "the licence could not be checked (offline)"
           : "the API key belongs to a Free account";
-  return `This run used the Free tier (${FREE_TIER_USE}, up to ${FREE_MEMBER_LIMIT} members and as many plate elements) because ${why}. A Pro key in FERS_API_KEY covers commercial use and raises both limits to ${PRO_MEMBER_LIMIT}.`;
+  return `This run used the Free tier (${FREE_TIER_USE}, ${upTo("free")}) because ${why}. A Pro key in FERS_API_KEY covers commercial use, ${upTo("premium")}.`;
 }
 
 export function localDeps(o: LocalDepsOptions): McpDeps {
@@ -79,6 +72,7 @@ export function localDeps(o: LocalDepsOptions): McpDeps {
           engine_version: await o.engine.version(),
           tier: licence.tier,
           member_limit: memberLimitOf(licence.tier),
+          solid_element_limit: solidLimitOf(licence.tier),
           use: licence.tier === "free" ? FREE_TIER_USE : PRO_TIER_USE,
           tier_note: tierHint(o.licence),
           licence,

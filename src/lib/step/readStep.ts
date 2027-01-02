@@ -56,6 +56,10 @@ export function loadStep(text: string): StepFile {
   return { writerUp: writerUpAxis(text), ents, solids: placedSolids(ents) };
 }
 
+/** The file does not say which unit it is drawn in, and is read as millimetres. */
+export const isUnitAssumed = (file: StepFile): boolean =>
+  file.solids.some((s) => s.unitAssumed);
+
 export const upAxisOf = (file: StepFile, asked?: UpAxis): UpAxis =>
   asked ?? file.writerUp ?? "Y";
 
